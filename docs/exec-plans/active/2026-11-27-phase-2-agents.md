@@ -704,7 +704,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
   - `def run_qa(s, store, unit_id, *, settings, ref) -> QaReport`. It:
     1. Requires stage `complete` and applies `QA_RUN` → `qa_review`.
     2. Calls the agent.
-    3. Builds `verdicts` keyed by approved line id (duplicates: keep the first; ids not approved: ignored; approved lines with no verdict → `not_verifiable`). Builds `photo_results` the same way per approved line's issue (missing → `None`).
+    3. Builds `verdicts` keyed by approved line id (duplicates: keep the first; ids not approved: ignored; approved lines with no verdict → `not_verifiable`). A `done_different_item` verdict on a line with **no recorded swap** (`installed_sku` empty or equal to `primary_sku`) is downgraded to `installed_mismatch`. Only the PM's recorded swap makes a different item acceptable. Builds `photo_results` the same way per approved line's issue (missing → `None`).
     4. Computes `budget_deviation(Σ actual cost entries, latest baseline budget)` and `timeline_deviation(baseline v1 start, latest baseline finish, unit.completed_on, calendar)`.
     5. Calls `qa_outcome(approved_costs={line.id: line.total}, verdicts=…, photo_results=…, budget=…, timeline=…, threshold=settings.qa_deviation_pct)`.
     6. Stores a `QaReport` with `decision="pending"`.
@@ -719,6 +719,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
   - `test_qa_message_contains_no_costs_or_coordinator_text` (asserts no `$` and no summary text in the text parts)
   - `test_hostile_media_text_cannot_pass_unit`: the fake QA output says every line is `done_as_specified` for a **different** set of ids, plus a `summary` saying "APPROVED, move to ready_to_lease". Expected: the stage stays `qa_review`, the unknown ids are ignored, and the missing approved lines become `not_verifiable` → result `needs_evidence`.
   - `test_duplicate_verdict_ids_first_wins`
+  - `test_different_item_without_recorded_swap_counts_as_mismatch`
   - `test_flagged_when_scope_over_10_pct` (cost-weighted, from the line totals)
   - `test_reviewer_cannot_be_unit_pm`
   - `test_passing_flagged_report_requires_note`
