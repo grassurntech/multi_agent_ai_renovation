@@ -749,10 +749,11 @@ def test_batches_respect_limits_and_group_rooms(...): ...
   - `def run_qa(s, store, unit_id, *, settings, ref) -> QaReport`. It:
     1. Requires stage `complete` and applies `QA_RUN` → `qa_review`.
     2. Calls the agent.
-    3. Builds `verdicts` keyed by approved line id (duplicates: keep the first; ids not approved: ignored; approved lines with no verdict → `not_verifiable`). A `done_different_item` verdict on a line with **no recorded swap** (`installed_sku` empty or equal to `primary_sku`) is downgraded to `installed_mismatch`. Only the PM's recorded swap makes a different item acceptable. Builds `photo_results` the same way per approved line's issue (missing → `None`).
+    3. Builds `verdicts` keyed by approved line id (duplicates: keep the first; ids not approved: ignored; approved lines with no verdict → `not_verifiable`). Builds `photo_results: dict[issue_id, bool | None]` keyed by the approved lines' issue ids (missing → `None`). `recorded_issues` = those issue ids. `recorded_swaps` = approved line ids whose `installed_sku` is set and differs from `primary_sku`. Phase 1's `judge_lines` already treats `done_different_item` on a line **not** in `recorded_swaps` as a deviation, so only the PM's recorded swap makes a different item acceptable.
     4. Computes `budget_deviation(Σ actual cost entries, latest baseline budget)` and `timeline_deviation(baseline v1 start, latest baseline finish, unit.completed_on, calendar)`.
-    5. Calls `qa_outcome(approved_costs={line.id: line.total}, verdicts=…, photo_results=…, budget=…, timeline=…, threshold=settings.qa_deviation_pct)`.
-    6. Stores a `QaReport` with `decision="pending"`.
+    5. Calls `qa_outcome(approved_costs={line.id: line.total}, verdicts=…, recorded_issues=…, photo_results=…, budget=…, timeline=…, threshold=settings.qa_deviation_pct, recorded_swaps=…)`. It always passes concrete collections, never `None` or generators (TD-003).
+    6. Stores a `QaReport` with `decision="pending"`, including the not-verifiable line ids and the budget/timeline figures (TD-005).
+    7. **TD-005:** add `(QA_REVIEW, QA_RUN) → QA_REVIEW` to the Phase 1 lifecycle, so a "Needs evidence" report can be re-run after more `after` media is uploaded, without recording a failure. Phase 1's pinned TD-005 tests in `tests/qa/` must pass.
     Registers `HANDLERS["qa_unit"]`.
   - `def decide_qa(s, unit_id, *, reviewer_id, passed: bool, note: str | None) -> Stage`. Rules:
     - the reviewer needs the `qa_reviewer` role and must **not** be `unit.pm_user_id` (`PermissionError`);
