@@ -66,3 +66,25 @@ def test_required_public_repo_files_exist() -> None:
         ".github/workflows/ci.yml",
     ]:
         assert (ROOT / name).is_file(), name
+
+
+def test_gitignore_blocks_key_and_credential_files() -> None:
+    lines = set((ROOT / ".gitignore").read_text().splitlines())
+    assert {"*.pem", "*.key", "*service-account*.json", "*.p12"} <= lines
+
+
+def test_ci_actions_are_pinned_by_commit_sha() -> None:
+    uses = re.findall(r"uses:\s*(\S+)", (ROOT / ".github/workflows/ci.yml").read_text())
+    assert uses
+    for ref in uses:
+        assert re.fullmatch(r"[\w.\-]+/[\w.\-]+@[0-9a-f]{40}", ref), ref
+
+
+def test_ci_verifies_gitleaks_checksum() -> None:
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "sha256sum -c" in ci
+    assert re.search(r"[0-9a-f]{64}\s+gitleaks\.tar\.gz", ci)
+
+
+def test_license_has_project_copyright() -> None:
+    assert "[yyyy]" not in (ROOT / "LICENSE").read_text()
