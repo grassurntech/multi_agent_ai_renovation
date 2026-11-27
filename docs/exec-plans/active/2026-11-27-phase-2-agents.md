@@ -18,12 +18,35 @@ Agent runs execute as database-backed background jobs processed by a worker.
 Alembic, Pillow + pillow-heif, ffmpeg/ffprobe (system binaries), plus Phase 1's stack.
 
 **Spec:** [docs/design-docs/reno-agents-system.md](../../design-docs/reno-agents-system.md)
-**Builds on:** [Phase 1 plan](2026-11-27-phase-1-domain-core.md), on branch `claude/phase-1-domain-core-69b815`.
+**Builds on:** [Phase 1 plan](../completed/2026-11-27-phase-1-domain-core.md), merged in PR #2.
 
-## Prerequisite (do first)
+**Execution:** subagent-driven, **one session per wave** (below). Each session implements its
+tasks test-first, has a fresh reviewer subagent check each task before moving on, and reports
+back. The coordinating session checks each wave and merges its branches into the integration
+branch `phase-2-agents` (with the user's OK) before starting the next wave.
 
-Phase 1 must be **merged into `main`**. Branch from `main` after the merge. Then re-check the Phase 1
-names this plan uses, because Phase 1 was still in QA when this plan was written:
+| Wave | Tasks | Starts from |
+|---|---|---|
+| 0 | Task 0 (tech debt) + Task 1 + Task 2 | `main` |
+| 1 (parallel) | Task 3 · Tasks 4+5 · Task 6 · Task 7 | `phase-2-agents` after wave 0 |
+| 2 (parallel) | Task 8 · Task 9 | after wave 1 merge |
+| 3 | Task 10 | after wave 2 merge |
+| 4 (parallel) | Task 11 · Task 12 | after wave 3 merge |
+| 5 | Task 13 + Task 14 | after wave 4 merge |
+
+To keep parallel sessions from colliding, each one touches only its own task's files. Shared
+files (`pyproject.toml`, `config.py`, `tests/conftest.py`, `db/models.py`, the migration) are
+owned by wave 0. A later task that needs a shared-file change adds a **new** file instead: its own
+`tests/<area>/conftest.py`, or a new Alembic revision. Handler registration uses a
+`@register("kind")` decorator in each service module (Task 6), so `worker.py` is not edited by
+later waves.
+
+## Prerequisite (done)
+
+Phase 1 is merged. The interface names below were re-checked on `main` at `b35e10f`. One
+signature changed after this plan was first drafted, and Task 12 is updated for it:
+`qa_outcome(approved_costs=, verdicts=, recorded_issues=, photo_results: Mapping[issue_id, bool | None], budget=, timeline=, threshold=, recorded_swaps=)`.
+The names this plan relies on are:
 `Settings`, `get_settings`, `Stage`, `Event`, `Grade`, `Tier`, `Severity`, `LineVerdict` (including
 `INSTALLED_MISMATCH`), `QaResult.PASS_`, `EscalationKind`, `TransitionContext`, `transition`,
 `GuardFailed`, `InvalidTransition`, `load_tier_rules`, `apply_floor`, `rules_as_prompt_text`,
@@ -142,6 +165,27 @@ src/reno_agents/notify/base.py            Notifier, MemoryNotifier, LogNotifier
 tests/fakes.py                            FakeLlm, make_media helpers
 tests/fixtures/media/                     tiny generated test images/videos (made by a script, no people)
 ```
+
+---
+
+### Task 0: Phase 1 tech debt that blocks Phase 2
+
+The rows come from `docs/exec-plans/tech-debt-tracker.md`. Their pinned tests live in `tests/qa/`
+as strict xfail. Fixing a row makes its xfail tests pass. Remove the `xfail` marks, delete the
+tracker row, and name the row in the commit message.
+
+- [ ] **TD-002 (severity floor), must be fixed before the Planner.** Make the safety floor
+  non-negotiable in code: `system_level` and `safety` map to `high` regardless of the TOML. The
+  TOML may only *raise* other floors. `TierRules` is immutable after load (frozen dataclass with
+  `MappingProxyType`). Tier strings are normalised like severities, and str-keyed or str-subclass
+  bypasses are rejected. Run `uv run pytest tests/qa -k TD002`. Expected: the previously xfail tests pass.
+- [ ] **TD-004 (CI/repo).** Pin GitHub Actions by commit SHA. Verify the gitleaks download
+  checksum. Add `*.pem`, `*.key`, `*service-account*.json` and `*.p12` to `.gitignore`. Add
+  commit-author email scanning to the hygiene test (allow GitHub `noreply` addresses and
+  `example.com`). Add the project copyright line to LICENSE's appendix notice. Run CI locally (`uv run pytest`) → PASS.
+- [ ] **Commit** `fix: TD-002 severity floor and TD-004 repo hardening`.
+
+TD-003 is handled in Tasks 11/12 where the wiring happens. TD-005 is handled in Task 12. TD-001 stays for Phase 3.
 
 ---
 
@@ -437,7 +481,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
   - `@dataclass(frozen=True) class WorkerContext: settings: Settings; store: MediaStore; ref: Reference; notifier: Notifier; today: Callable[[], date]`
   - `def default_context() -> WorkerContext`. Uses `get_settings()`, `LocalMediaStore`, `load_reference` and `LogNotifier`.
   - `Handler = Callable[[Session, Job, WorkerContext], None]`
-  - `HANDLERS: dict[str, Handler]`, filled by Tasks 8, 9, 11 and 12 with `assess_unit`, `plan_unit`, `qa_unit`, `daily_run`.
+  - `HANDLERS: dict[str, Handler]` and `def register(kind: str) -> Callable[[Handler], Handler]` (a decorator; registering a duplicate kind raises). Tasks 8, 9, 11 and 12 decorate their handlers `assess_unit`, `plan_unit`, `daily_run` and `qa_unit` in their own service modules. `worker.py` imports `reno_agents.services` so the registrations run, and later tasks never edit it.
   - `def run_once(factory: sessionmaker[Session], ctx: WorkerContext, worker_id: str, now: Callable[[], datetime] = utcnow) -> bool`. Requeues stale jobs, claims one, runs its handler in its own transaction, and calls complete/fail. An unknown kind fails without retry. Returns whether a job ran.
   - `def main() -> None`. Loops `run_once` with a 2 s sleep when idle, handles SIGTERM cleanly, and logs the job id/kind/status but never the payload contents.
 
@@ -670,6 +714,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
     6. Renders the body: highlights plus code-rendered tables. Only codes in `watch_units` that exist are kept.
     7. Stores `DailySummary` and sends it to every active user with `asset_manager` or `pm` role.
     Registers `HANDLERS["daily_run"]`.
+    **TD-003 wiring:** pass alert inputs as `Decimal` values quantized to cents, unit ids as their DB ids, and `blocked_since` as a concrete dict. Resolve the TD-003 rows this touches (overspend precision, zero approved budget, id normalisation) and their pinned tests.
 
 - [ ] **Step 1: Failing tests**:
   - `test_escalation_sent_immediately_to_pm_and_deduped_next_day` (same slip → not resent; a worse slip → resent)
