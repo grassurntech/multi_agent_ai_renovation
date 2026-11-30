@@ -110,6 +110,16 @@ use the real one and note the difference in this plan's Decisions section.
   sees all flags.
 - **One retry** for any agent output that fails validation, with the validation error appended to
   the message. A second failure fails the job, which is retried by the queue's normal backoff.
+- **Wave 1 changes (2026-11-30):**
+  - **Notifier moved from Task 11 to Task 6.** `WorkerContext` needs it. Task 11 only uses `notify/base.py`.
+  - **Handler discovery.** `worker.load_handlers()` imports every module in `reno_agents.services`, and `main()` calls it. `services/__init__.py` stays empty.
+  - **Handler contract.** Handlers write through the given session and never commit. On SQLite, do model calls and media IO before the first write: the first flush holds the write lock until the worker commits. `claim_next`, `try_acquire` and `release` commit; the other queue functions don't.
+  - **Job dedupe.** Migration 0002 adds a partial unique index `jobs(unit_id, kind)` for queued/running jobs. `enqueue` returns the existing job on conflict.
+  - **ADK 2.15.1 facts.**
+    - Invalid structured output raises out of `Runner.run_async`; it doesn't land in state.
+    - `run_structured` validates the final raw text, and needs `agent.output_schema is schema`.
+    - `{name}` in a string instruction is filled from session state, so JSON examples and facts go in message parts, never in instructions.
+  - **Task 11 lock.** Use a stable holder (e.g. the job id) for `try_acquire`. The lock commits immediately and survives a handler rollback.
 
 ## Review Focus
 
@@ -692,7 +702,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
 ### Task 11: Daily run (projections, escalations, portfolio summary)
 
 **Files:**
-- Create: `src/reno_agents/agents/coordinator.py`, `src/reno_agents/services/daily.py`, `src/reno_agents/notify/__init__.py`, `notify/base.py`
+- Create: `src/reno_agents/agents/coordinator.py`, `src/reno_agents/services/daily.py` (uses `notify/base.py` from Task 6)
 - Test: `tests/services/test_daily.py`
 
 **Interfaces:**
