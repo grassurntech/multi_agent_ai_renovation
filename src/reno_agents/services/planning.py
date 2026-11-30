@@ -1,0 +1,489 @@
+"""Planning: run the Planner, reconcile its lines, then the PM's scope submission and AM decision.
+
+The Planner's answer is untrusted. Reconciliation is the boundary (Review Focus 3): a line for an
+issue that is not one of this unit's open issues is dropped; a group that is not in the active
+catalog becomes "procurement needed"; unknown task codes and mismatched units are flagged; every
+item pick and every cost is done here in code. Stage changes go only through ``apply_event``.
+
+These functions flush but never commit: the caller (or the job worker) owns the transaction.
+"""
+
+import asyncio
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from reno_agents.agents.planner import (
+    PlannerLineOut,
+    PlannerOutput,
+    build_planner_agent,
+    planner_message,
+)
+from reno_agents.agents.runtime import run_with_retry
+from reno_agents.calc.costing import LineCost, MissingEstimate, line_cost
+from reno_agents.calc.money import to_money
+from reno_agents.config import Settings
+from reno_agents.db.base import utcnow
+from reno_agents.db.models import Approval, Issue, Job, ScopeLine, Unit, User
+from reno_agents.domain.enums import Event, Stage, Tier
+from reno_agents.domain.lifecycle import InvalidTransition, TransitionContext, allowed_events
+from reno_agents.domain.tiers import apply_floor
+from reno_agents.inventory.schema import InventoryItem, LaborRate
+from reno_agents.jobs.worker import WorkerContext, register
+from reno_agents.reference import Reference
+from reno_agents.services.units import apply_event
+
+# More lines than this for one issue is model noise; the extra lines are dropped and flagged.
+MAX_LINES_PER_ISSUE = 5
+# DecimalType holds 12 integer digits; a larger scope total is refused before anything is written.
+MAX_SCOPE_TOTAL = Decimal("999999999999.99")
+DESCRIPTION_MAX = 300
+NOTE_MAX = 300
+UNIT_MAX = 32
+
+FLAG_UNIT_MISMATCH = "unit_mismatch"
+FLAG_LABOR_MISSING = "labor_rate_missing"
+FLAG_FALLBACK_SHORTFALL = "fallback_shortfall"
+FLAG_NOT_PLANNED = "not_planned_by_agent"
+FLAG_QTY_DIFFERS = "qty_differs_from_issue"
+FLAG_LINES_CAPPED = "lines_capped"
+
+PM_ROLE = "pm"
+AM_ROLE = "asset_manager"
+
+# A line the model left out starts in the tier its issue's severity suggests (then the floor).
+_PLACEHOLDER_TIER = {"minor": Tier.LOW, "moderate": Tier.MEDIUM, "major": Tier.HIGH}
+
+_QTY_STEP = Decimal("0.000001")  # DecimalType stores at most 6 decimal places
+_ZERO_MONEY = to_money(Decimal("0"))
+
+
+@dataclass(frozen=True)
+class ScopeSelection:
+    """The PM's choice: which proposed lines to include, item swaps and procurement estimates.
+
+    ``swaps`` maps a line id to a SKU, which must be that line's primary or one of its fallbacks.
+    ``estimates`` maps a procurement-needed line id to the PM's materials estimate.
+    """
+
+    included_line_ids: frozenset[str]
+    swaps: Mapping[str, str]
+    estimates: Mapping[str, Decimal]
+
+
+# --- planning ----------------------------------------------------------------------------------
+
+
+def run_planning(
+    s: Session,
+    unit_id: str,
+    *,
+    settings: Settings,
+    ref: Reference,
+    today: date,
+    actor_id: str | None = None,
+) -> list[ScopeLine]:
+    """Plan the unit's open issues and replace its previous proposed lines. Returns the new lines.
+
+    Raises ``LookupError`` for an unknown unit and ``InvalidTransition`` if the unit cannot be
+    planned in its stage, both before the model is called. A unit with no open issues gets no
+    lines and no model call. The model call happens before the first write (SQLite holds the
+    write lock from the first flush until the caller commits).
+    """
+    unit = _unit(s, unit_id)
+    _require_event(unit, Event.PLANNER_RUN)
+    issues = list(
+        s.scalars(select(Issue).where(Issue.unit_id == unit_id, Issue.removed.is_(False)))
+    )
+    issues.sort(key=lambda i: (i.created_at, i.id))
+    lines: list[ScopeLine] = []
+    if issues:
+        parts = planner_message(issues, ref, today)
+        answer = asyncio.run(
+            run_with_retry(
+                lambda: build_planner_agent(settings.planner_model), parts, PlannerOutput
+            )
+        )
+        lines = _reconcile(unit_id, issues, answer, settings=settings, ref=ref, today=today)
+
+    # First write: lock the unit and re-check its stage, then replace the proposed lines.
+    apply_event(s, unit_id, Event.PLANNER_RUN, actor_id=actor_id)
+    old = s.scalars(
+        select(ScopeLine).where(
+            ScopeLine.unit_id == unit_id,
+            ScopeLine.status == "proposed",
+            ScopeLine.is_change_request.is_(False),
+        )
+    ).all()
+    for line in old:
+        s.delete(line)
+    s.add_all(lines)
+    s.flush()
+    return lines
+
+
+@register("plan_unit")
+def plan_unit(s: Session, job: Job, ctx: WorkerContext) -> None:
+    """Job handler: plan ``job.unit_id``. Writes through ``s``; the worker commits."""
+    if job.unit_id is None:
+        raise ValueError("a plan_unit job needs a unit")
+    run_planning(s, job.unit_id, settings=ctx.settings, ref=ctx.ref, today=ctx.today())
+
+
+def _reconcile(
+    unit_id: str,
+    issues: list[Issue],
+    answer: PlannerOutput,
+    *,
+    settings: Settings,
+    ref: Reference,
+    today: date,
+) -> list[ScopeLine]:
+    by_id = {issue.id: issue for issue in issues}
+    groups = {name.casefold(): name for name in ref.catalog.groups(today)}
+    tasks = {code.casefold(): code for code in ref.labor}
+    counts: dict[str, int] = {}
+    capped: set[str] = set()
+    lines: list[ScopeLine] = []
+
+    for out in answer.lines:
+        issue = by_id.get(out.issue_id)
+        if issue is None:
+            continue  # not one of this unit's open issues: never stored
+        if counts.get(issue.id, 0) >= MAX_LINES_PER_ISSUE:
+            capped.add(issue.id)
+            continue
+        qty = out.measured_qty.quantize(_QTY_STEP, rounding=ROUND_HALF_UP)
+        if qty <= 0:
+            continue
+        counts[issue.id] = counts.get(issue.id, 0) + 1
+        lines.append(
+            _priced_line(
+                unit_id, issue, out, qty, groups, tasks, settings=settings, ref=ref, today=today
+            )
+        )
+
+    for line in lines:
+        if line.issue_id in capped:
+            line.flags = [*line.flags, FLAG_LINES_CAPPED]
+    for issue in issues:
+        if issue.id not in counts:
+            lines.append(_placeholder(unit_id, issue, ref))
+    return lines
+
+
+def _priced_line(
+    unit_id: str,
+    issue: Issue,
+    out: PlannerLineOut,
+    qty: Decimal,
+    groups: Mapping[str, str],
+    tasks: Mapping[str, str],
+    *,
+    settings: Settings,
+    ref: Reference,
+    today: date,
+) -> ScopeLine:
+    flags: list[str] = []
+    group = (
+        groups.get(out.substitution_group.strip().casefold()) if out.substitution_group else None
+    )
+    pick = ref.catalog.pick(group, settings.preferred_grade, today) if group else None
+    task_code = tasks.get(out.task_code.strip().casefold()) if out.task_code else None
+    labor = ref.labor[task_code] if task_code else None
+    qty_unit = _norm_unit(out.qty_unit)
+
+    if _unit_mismatch(qty_unit, pick.primary if pick else None, labor):
+        flags.append(FLAG_UNIT_MISMATCH)
+    if labor is None:
+        flags.append(FLAG_LABOR_MISSING)
+    if pick is not None and pick.fallback_shortfall > 0:
+        flags.append(FLAG_FALLBACK_SHORTFALL)
+    issue_qty = _issue_qty(issue)
+    if (
+        issue_qty is not None
+        and qty_unit == _norm_unit(issue.quantity_unit or "")
+        and qty != issue_qty
+    ):
+        flags.append(FLAG_QTY_DIFFERS)
+
+    if pick is None:
+        purchase_qty, materials, labor_cost, total = None, _ZERO_MONEY, _ZERO_MONEY, _ZERO_MONEY
+    else:
+        cost = line_cost(qty, pick.primary, labor)
+        purchase_qty, materials, labor_cost, total = (
+            cost.purchase_qty,
+            cost.materials,
+            cost.labor,
+            cost.total,
+        )
+
+    note = _clean(out.procurement_note or "")[:NOTE_MAX] or None
+    return ScopeLine(
+        unit_id=unit_id,
+        issue_id=issue.id,
+        tier=_tier(out.tier, issue, ref).value,
+        description=(_clean(out.description) or issue.description)[:DESCRIPTION_MAX],
+        task_code=task_code,
+        substitution_group=group if pick is not None else None,
+        primary_sku=pick.primary.sku if pick else None,
+        fallback_skus=[item.sku for item in pick.fallbacks] if pick else [],
+        fallback_shortfall=pick.fallback_shortfall if pick else 0,
+        measured_qty=qty,
+        qty_unit=qty_unit or "unknown",
+        purchase_qty=purchase_qty,
+        materials=materials,
+        labor=labor_cost,
+        total=total,
+        procurement_needed=pick is None,
+        procurement_note=note if pick is None else None,
+        pm_estimate=None,
+        flags=flags,
+        included=True,
+        status="proposed",
+    )
+
+
+def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
+    """A procurement-needed line for an issue the model left out, so the PM sees every issue."""
+    qty = _issue_qty(issue)
+    if qty is None or not qty.is_finite() or qty <= 0:
+        qty = Decimal("1")
+    start = _PLACEHOLDER_TIER.get(issue.severity, Tier.HIGH)
+    return ScopeLine(
+        unit_id=unit_id,
+        issue_id=issue.id,
+        tier=_tier(start, issue, ref).value,
+        description=issue.description[:DESCRIPTION_MAX],
+        task_code=None,
+        substitution_group=None,
+        primary_sku=None,
+        fallback_skus=[],
+        fallback_shortfall=0,
+        measured_qty=qty,
+        qty_unit=_norm_unit(issue.quantity_unit or "") or "each",
+        purchase_qty=None,
+        materials=_ZERO_MONEY,
+        labor=_ZERO_MONEY,
+        total=_ZERO_MONEY,
+        procurement_needed=True,
+        procurement_note=None,
+        pm_estimate=None,
+        flags=[FLAG_NOT_PLANNED],
+        included=True,
+        status="proposed",
+    )
+
+
+def _tier(proposed: Tier, issue: Issue, ref: Reference) -> Tier:
+    return apply_floor(proposed, issue.severity, ref.tier_rules)
+
+
+def _issue_qty(issue: Issue) -> Decimal | None:
+    """The issue's quantity: the confirmed one when there is one, else the estimate."""
+    if issue.confirmed_quantity is not None:
+        return issue.confirmed_quantity
+    return issue.est_quantity
+
+
+def _clean(text: str) -> str:
+    """Model text as one line: control and other non-printing characters removed."""
+    printable = "".join(ch if ch.isprintable() else (" " if ch.isspace() else "") for ch in text)
+    return " ".join(printable.split())
+
+
+def _norm_unit(unit: str) -> str:
+    """``"Sq Ft"``, ``"sq-ft"`` and ``"sq_ft"`` all become ``"sq_ft"``."""
+    words = _clean(unit).casefold().replace("-", " ").replace("_", " ").split()
+    return "_".join(words)[:UNIT_MAX]
+
+
+def _unit_mismatch(qty_unit: str, item: InventoryItem | None, labor: LaborRate | None) -> bool:
+    """The quantity's unit differs from the item's coverage unit or the labor rate's unit."""
+    return (item is not None and qty_unit != _norm_unit(item.coverage_unit)) or (
+        labor is not None and qty_unit != _norm_unit(labor.unit)
+    )
+
+
+# --- scope submission and the asset manager's decision -----------------------------------------
+
+
+def submit_scope(
+    s: Session,
+    unit_id: str,
+    selection: ScopeSelection,
+    *,
+    actor_id: str,
+    settings: Settings,
+    ref: Reference,
+) -> Stage:
+    """Apply the PM's selection, price it in code and submit it. Returns the new stage.
+
+    Everything is validated before anything is written: ids must be this unit's proposed lines,
+    swaps must be the line's primary or a fallback, every included procurement-needed line needs
+    an estimate (``MissingEstimate``), and estimates are only for procurement-needed lines.
+    ``actor_id`` must be an active PM, and the unit's own PM when it has one (``PermissionError``).
+    A total strictly over ``settings.approval_threshold`` waits for the asset manager.
+    """
+    unit = _unit(s, unit_id)
+    actor = _active_user_with_role(s, actor_id, PM_ROLE)
+    if actor is None or (unit.pm_user_id is not None and unit.pm_user_id != actor.id):
+        raise PermissionError("only the unit's PM can submit its scope")
+    _require_event(unit, Event.SCOPE_SUBMITTED)
+    lines = {
+        line.id: line
+        for line in s.scalars(
+            select(ScopeLine).where(
+                ScopeLine.unit_id == unit_id,
+                ScopeLine.status == "proposed",
+                ScopeLine.is_change_request.is_(False),
+            )
+        )
+    }
+    included = set(selection.included_line_ids)
+    for line_id in (*included, *selection.swaps, *selection.estimates):
+        if not isinstance(line_id, str) or line_id not in lines:
+            raise ValueError(f"{line_id!r} is not a proposed line of this unit")
+
+    approved_items = _approved_items(ref)
+    costs: dict[str, LineCost] = {}
+    for line_id, sku in selection.swaps.items():
+        line = lines[line_id]
+        options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
+        if sku not in options:
+            raise ValueError(
+                f"swap to {sku!r} is not the primary or a fallback of line {line_id!r}"
+            )
+        if sku not in approved_items:
+            raise ValueError(f"swap to {sku!r} is no longer an approved item")
+        costs[line_id] = line_cost(line.measured_qty, approved_items[sku], _labor(line, ref))
+    for line_id, estimate in selection.estimates.items():
+        line = lines[line_id]
+        if not line.procurement_needed:
+            raise ValueError(f"line {line_id!r} is priced from inventory and takes no estimate")
+        costs[line_id] = line_cost(line.measured_qty, None, _labor(line, ref), estimate=estimate)
+    for line_id in sorted(included):
+        if lines[line_id].procurement_needed and line_id not in selection.estimates:
+            raise MissingEstimate(f"line {line_id!r} needs a PM cost estimate to be included")
+    total = to_money(
+        sum((costs[i].total if i in costs else lines[i].total for i in included), Decimal("0"))
+    )
+    if total > MAX_SCOPE_TOTAL:
+        raise ValueError(f"scope total {total} is too large to store")
+
+    # Everything is valid: write.
+    for line_id, cost in costs.items():
+        line = lines[line_id]
+        line.purchase_qty = cost.purchase_qty
+        line.materials, line.labor, line.total = cost.materials, cost.labor, cost.total
+        if line_id in selection.estimates:
+            line.pm_estimate = cost.materials
+    for line_id, sku in selection.swaps.items():
+        line = lines[line_id]
+        assert line.primary_sku is not None
+        options = [line.primary_sku, *line.fallback_skus]
+        line.primary_sku = sku
+        line.fallback_skus = [other for other in options if other != sku]  # new list: JSON column
+        mismatch = _unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
+        line.flags = _with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
+    for line in lines.values():
+        line.included = line.id in included
+        if not line.included:
+            line.approval_id = None  # it is not part of the approval this submission writes
+    s.flush()
+    stage = apply_event(
+        s,
+        unit_id,
+        Event.SCOPE_SUBMITTED,
+        actor_id=actor_id,
+        ctx=TransitionContext(scope_total=total, approval_threshold=settings.approval_threshold),
+    )
+    auto = stage is Stage.APPROVED
+    approval = Approval(
+        unit_id=unit_id,
+        kind="scope",
+        total=total,
+        requested_by=actor_id,
+        decision="auto" if auto else "pending",
+        decided_by=actor_id if auto else None,
+        decided_at=utcnow() if auto else None,
+    )
+    s.add(approval)
+    s.flush()
+    for line_id in included:
+        lines[line_id].approval_id = approval.id
+    s.flush()
+    return stage
+
+
+def decide_am_approval(
+    s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None
+) -> Stage:
+    """The asset manager approves or rejects the unit's pending scope. Returns the new stage.
+
+    Raises ``PermissionError`` unless the approver is an active user with the ``asset_manager``
+    role, and ``LookupError`` if the unit has no pending scope approval.
+    """
+    if _active_user_with_role(s, approver_id, AM_ROLE) is None:
+        raise PermissionError("only an active asset manager can decide a scope approval")
+    pending = s.scalars(
+        select(Approval).where(
+            Approval.unit_id == unit_id, Approval.kind == "scope", Approval.decision == "pending"
+        )
+    ).all()
+    if not pending:
+        raise LookupError(f"unit {unit_id!r} has no pending scope approval")
+    approval = max(pending, key=lambda a: (a.created_at, a.id))
+
+    event = Event.AM_APPROVED if approve else Event.AM_REJECTED
+    stage = apply_event(s, unit_id, event, actor_id=approver_id, note=note)
+    approval.decision = "approved" if approve else "rejected"
+    approval.decided_by = approver_id
+    approval.decided_at = utcnow()
+    approval.note = note
+    s.flush()
+    return stage
+
+
+# --- helpers -----------------------------------------------------------------------------------
+
+
+def _unit(s: Session, unit_id: str) -> Unit:
+    unit = s.get(Unit, unit_id)
+    if unit is None:
+        raise LookupError(f"unit {unit_id!r} not found")
+    return unit
+
+
+def _active_user_with_role(s: Session, user_id: str, role: str) -> User | None:
+    user = s.get(User, user_id) if isinstance(user_id, str) else None
+    if user is None or not user.active:
+        return None
+    roles = user.roles
+    return user if isinstance(roles, list) and role in roles else None
+
+
+def _require_event(unit: Unit, event: Event) -> None:
+    """Refuse up front, before any model call or write, an event the stage does not allow."""
+    stage = Stage(unit.stage)
+    if event not in allowed_events(stage):
+        raise InvalidTransition(stage, event)
+
+
+def _labor(line: ScopeLine, ref: Reference) -> LaborRate | None:
+    return ref.labor.get(line.task_code) if line.task_code else None
+
+
+def _approved_items(ref: Reference) -> dict[str, InventoryItem]:
+    """Approved items by SKU, whatever their ``approved_until``: a line's options were active
+    when it was planned, and ``submit_scope`` has no date to re-check expiry against."""
+    return {item.sku: item for item in ref.catalog.active(date.min)}
+
+
+def _with_flag(flags: Iterable[str], flag: str, present: bool) -> list[str]:
+    rest = [f for f in flags if f != flag]
+    return [*rest, flag] if present else rest
