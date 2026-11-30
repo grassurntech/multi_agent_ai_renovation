@@ -26,6 +26,8 @@ def try_acquire(
     Succeeds when the lock is free, expired (``expires_at <= now``), or already held by ``holder``
     (which extends it, so a retried job with the same holder can take it again).
     """
+    if ttl_s <= 0:
+        raise ValueError(f"ttl_s must be positive, got {ttl_s}")
     now = now or utcnow()
     expires = now + timedelta(seconds=ttl_s)
     dialect = s.get_bind().dialect.name

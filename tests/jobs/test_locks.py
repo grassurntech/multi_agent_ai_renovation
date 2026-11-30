@@ -3,6 +3,7 @@
 import threading
 from datetime import timedelta
 
+import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.db.base import utcnow
@@ -115,3 +116,9 @@ def test_concurrent_takeover_of_expired_lock_has_one_winner(
         t.join(timeout=60)
     assert not errors
     assert len(wins) == 1
+
+
+@pytest.mark.parametrize("ttl", [0, -10])
+def test_non_positive_ttl_is_rejected(session: Session, ttl: int) -> None:
+    with pytest.raises(ValueError, match="ttl_s"):
+        try_acquire(session, "n", "a", ttl)

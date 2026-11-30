@@ -299,3 +299,12 @@ def test_serve_sleeps_when_idle_and_survives_errors(
     monkeypatch.setattr(worker, "run_once", fake_run_once)
     worker.serve(file_factory, ctx, "w1", stop=stop, idle_sleep_s=0.01)
     assert len(calls) == 3
+
+
+def test_sqlite_worker_engine_waits_longer_for_the_write_lock(tmp_path: Path) -> None:
+    eng = worker.make_worker_engine(f"sqlite:///{tmp_path / 'w.sqlite3'}")
+    try:
+        with eng.connect() as conn:
+            assert conn.exec_driver_sql("PRAGMA busy_timeout").scalar() == 30_000
+    finally:
+        eng.dispose()

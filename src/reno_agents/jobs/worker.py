@@ -23,6 +23,8 @@ from datetime import date, datetime
 from types import FrameType
 from typing import TYPE_CHECKING
 
+from sqlalchemy import Engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings, get_settings
@@ -39,6 +41,7 @@ log = logging.getLogger(__name__)
 
 SERVICES_PACKAGE = "reno_agents.services"
 IDLE_SLEEP_S = 2.0
+SQLITE_BUSY_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,10 @@ def register(kind: str) -> Callable[[Handler], Handler]:
 
     A handler does its writes in the session it is given and never commits: the worker commits
     them together with marking the job done, or rolls them all back if the handler raises.
+
+    On SQLite the first write (any flush, including autoflush before a query) takes the database
+    write lock until that commit. So do slow work (model calls, media IO) before the first write,
+    or under ``s.no_autoflush``; otherwise other workers and the app wait on the lock.
     """
 
     def decorate(fn: Handler) -> Handler:
@@ -87,6 +94,13 @@ def load_handlers(package: str = SERVICES_PACKAGE) -> list[str]:
     for name in names:
         importlib.import_module(name)
     return names
+
+
+def make_worker_engine(url: str) -> Engine:
+    """The worker's engine. On SQLite it waits up to 30 s for the write lock (default 5 s)."""
+    if make_url(url).get_backend_name() == "sqlite":
+        return make_engine(url, connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S})
+    return make_engine(url)
 
 
 def default_context() -> WorkerContext:
@@ -161,7 +175,7 @@ def run_once(
 
         try:
             handler(s, job, ctx)
-            complete(s, job)
+            complete(s, job, now())
             s.commit()
         except ClaimLost:
             s.rollback()
@@ -202,7 +216,7 @@ def main() -> None:
     settings = get_settings()
     load_handlers()
     ctx = default_context()
-    engine = make_engine(settings.database_url)
+    engine = make_worker_engine(settings.database_url)
     factory = make_session_factory(engine)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()

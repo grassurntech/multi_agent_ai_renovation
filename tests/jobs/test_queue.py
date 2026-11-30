@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.db.base import utcnow
 from reno_agents.db.models import Job, Unit
 from reno_agents.jobs.queue import (
+    MAX_BACKOFF_S,
     ClaimLost,
     claim_next,
     complete,
@@ -352,3 +353,53 @@ def test_requeue_stale_leaves_queued_and_done_jobs(session: Session) -> None:
     session.expire_all()
     got = session.get(Job, queued.id)
     assert got is not None and got.status == "queued"
+
+
+# --- review fixes ----------------------------------------------------------------------------
+
+
+def test_fail_after_rolled_back_complete_does_not_steal_new_claim(
+    file_factory: sessionmaker[Session],
+) -> None:
+    """complete() then a failed commit: the claim snapshot must survive for the fail() guard."""
+    t0 = utcnow() - timedelta(hours=1)
+    later = t0 + timedelta(hours=1)
+    with file_factory() as a, file_factory() as b:
+        _due_job(a, "x", t0)
+        job = claim_next(a, "w-a", t0)
+        assert job is not None
+        job_id = job.id
+        complete(a, job)
+        a.rollback()  # as if the commit had failed
+        requeue_stale(b, later, 900)
+        b.commit()
+        assert claim_next(b, "w-b", later) is not None
+        with pytest.raises(ClaimLost):
+            fail(a, job, "commit failed", later)
+        a.rollback()
+    with file_factory() as s:
+        got = s.get(Job, job_id)
+        assert got is not None and (got.status, got.locked_by) == ("running", "w-b")
+
+
+def test_backoff_is_capped_at_high_attempt_counts(session: Session) -> None:
+    now = utcnow()
+    job = _due_job(session, "x", now, max_attempts=100)
+    job.attempts = 44
+    session.commit()
+    claimed = claim_next(session, "w", now)
+    assert claimed is not None and claimed.attempts == 45
+    fail(session, claimed, "again", now)
+    session.commit()
+    assert claimed.status == "queued"
+    assert claimed.run_after == now + timedelta(seconds=MAX_BACKOFF_S)
+
+
+def test_complete_uses_given_time(session: Session) -> None:
+    t = utcnow() - timedelta(minutes=5)
+    _due_job(session, "x", t)
+    job = claim_next(session, "w", t)
+    assert job is not None
+    complete(session, job, t + timedelta(seconds=7))
+    session.commit()
+    assert job.finished_at == t + timedelta(seconds=7)

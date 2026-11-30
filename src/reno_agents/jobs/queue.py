@@ -21,12 +21,14 @@ from reno_agents.db.models import Job
 UNFINISHED = ("queued", "running")
 MAX_ERROR_CHARS = 2000
 BASE_BACKOFF_S = 60
+MAX_BACKOFF_S = 60 * 60 * 24  # one day
 
 _jobs: Table = Job.__table__  # type: ignore[assignment]
 
 # The (attempts, locked_by) of each claim this process made, per Job instance. A rollback expires
 # and reloads ORM attributes, which may by then show another worker's claim of the same job, so
-# complete/fail guard on this snapshot instead.
+# complete/fail guard on this snapshot instead. It is kept after complete/fail (their caller's
+# commit can still fail) and replaced by the next claim; entries die with the instance.
 _CLAIMS: WeakKeyDictionary[Job, tuple[int, str | None]] = WeakKeyDictionary()
 
 
@@ -110,24 +112,26 @@ def _finish_claim(s: Session, job: Job, **values: Any) -> None:
     )
     if cast(CursorResult[Any], result).rowcount != 1:
         raise ClaimLost(f"job {job.id} is no longer held by this claim")
-    _CLAIMS.pop(job, None)
     s.refresh(job)
 
 
-def complete(s: Session, job: Job) -> None:
+def complete(s: Session, job: Job, now: datetime | None = None) -> None:
     """Mark a claimed job done. Raises ``ClaimLost`` if the claim went stale."""
-    _finish_claim(s, job, status="done", finished_at=utcnow(), locked_by=None, locked_at=None)
+    _finish_claim(
+        s, job, status="done", finished_at=now or utcnow(), locked_by=None, locked_at=None
+    )
 
 
 def fail(s: Session, job: Job, error: str, now: datetime, *, retry: bool = True) -> None:
-    """Record a failure: requeue with backoff ``60·2^(attempts-1)`` s, or fail at the limit.
+    """Record a failure: requeue with backoff ``60·2^(attempts-1)`` s (at most a day), or fail.
 
     ``retry=False`` fails the job at once (e.g. an unknown kind). Raises ``ClaimLost`` if the claim
     went stale.
     """
     error = error[:MAX_ERROR_CHARS]
     if retry and job.attempts < job.max_attempts:
-        delay = timedelta(seconds=BASE_BACKOFF_S * 2 ** max(job.attempts - 1, 0))
+        exponent = min(max(job.attempts - 1, 0), 32)  # 2**32 already exceeds the cap
+        delay = timedelta(seconds=min(BASE_BACKOFF_S * 2**exponent, MAX_BACKOFF_S))
         _finish_claim(
             s,
             job,
