@@ -25,5 +25,5 @@ build/
 
 # Local data
 *.sqlite3
-media/
+/media/
 data/local/
