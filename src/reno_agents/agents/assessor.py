@@ -1,0 +1,126 @@
+"""The Reno Assessor: finds issues in a unit's ``before`` photos and videos (design §5.1).
+
+Two tool-free agents, each making one structured-output call:
+
+- the **assessor** looks at one batch of labelled media and lists issues with evidence;
+- the **consolidator** reads a text list of issues from several batches and groups the refs that
+  describe the same issue.
+
+Nothing the model says is stored as given: ``services.assessment`` reconciles every answer
+against the database first.
+"""
+
+from decimal import Decimal
+from typing import Literal
+
+from google.adk.agents import LlmAgent
+from pydantic import BaseModel, Field
+
+from reno_agents.agents.runtime import SAFETY_PREAMBLE, build_model
+from reno_agents.domain.enums import Severity
+
+IssueCategory = Literal[
+    "paint",
+    "flooring",
+    "appliance",
+    "electrical",
+    "plumbing",
+    "hardware",
+    "fixture",
+    "cabinetry",
+    "hvac",
+    "structural",
+    "other",
+]
+
+
+class EvidenceOut(BaseModel):
+    media_id: str
+    ts_s: float | None = None
+
+
+class AssessorIssueOut(BaseModel):
+    ref: str
+    room: str
+    category: IssueCategory
+    description: str = Field(max_length=500)
+    severity: Severity
+    est_quantity: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    quantity_unit: str | None
+    confidence: float = Field(ge=0, le=1)
+    evidence: list[EvidenceOut] = Field(min_length=1)
+
+
+class AssessorOutput(BaseModel):
+    issues: list[AssessorIssueOut]
+
+
+class ConsolidationOutput(BaseModel):
+    groups: list[list[str]]
+
+
+# Plain strings with no "{" or "}": ADK fills {name} placeholders in instructions from state.
+ASSESSOR_INSTRUCTION = (
+    SAFETY_PREAMBLE
+    + "\n\n"
+    + "You are the Reno Assessor. You inspect photos and videos of an apartment unit before "
+    "renovation and list every problem a renovation would need to fix.\n\n"
+    "Each photo, video or video frame is preceded by a label line of the form "
+    "MEDIA id=<id> room=<room> kind=<photo or video> and, for a video frame, t=<seconds>s.\n\n"
+    "For each issue give:\n"
+    "- ref: your own short label for the issue, unique in your answer (for example r1, r2).\n"
+    "- room: the room tag from the label; if the room is unknown, the room you infer.\n"
+    "- category: one of paint, flooring, appliance, electrical, plumbing, hardware, fixture, "
+    "cabinetry, hvac, structural, other.\n"
+    "- description: what is wrong, in one or two plain sentences.\n"
+    "- severity: one of\n"
+    "  minor (cosmetic, small),\n"
+    "  moderate (clearly visible wear or damage that needs repair),\n"
+    "  major (a large repair or replacement of a finish, fixture or appliance),\n"
+    "  system_level (a whole building system is failing or at risk: electrical panel, "
+    "plumbing main or supply, HVAC, structure),\n"
+    "  safety (a hazard to people: exposed wiring, missing or broken smoke detector, broken "
+    "entry lock, trip or fall hazard, water near electrics).\n"
+    "- est_quantity and quantity_unit: estimate measurable quantities when you can see them, "
+    "using sq_ft for areas, linear_ft for lengths and each for counted items. Use null for "
+    "both when you cannot estimate. A quantity must be greater than zero.\n"
+    "- confidence: from 0 to 1, how sure you are the issue is real. Report low confidence "
+    "honestly; a human checks low-confidence issues.\n"
+    "- evidence: at least one item citing the MEDIA id where the issue is visible, exactly "
+    "as written in its label. For a video, also give ts_s, the time in seconds where it is "
+    "visible; for a photo, ts_s is null.\n\n"
+    "Report the same issue once, citing all the media that show it. If you see no issues, "
+    "return an empty issues list."
+)
+
+CONSOLIDATOR_INSTRUCTION = (
+    SAFETY_PREAMBLE
+    + "\n\n"
+    + "You merge duplicate findings from a renovation inspection. The issues were found in "
+    "separate batches of photos, so the same problem may be listed more than once.\n\n"
+    "You get one issue per line in the form: ref | room | category | description. "
+    "Return groups: each group is a list of two or more refs that describe the same physical "
+    "problem in the same room. Use only refs from the list, exactly as written. Put each ref "
+    "in at most one group, and leave out issues that have no duplicate. If there are no "
+    "duplicates, return an empty groups list."
+)
+
+
+def build_assessor_agent(model: str) -> LlmAgent:
+    return LlmAgent(
+        name="reno_assessor",
+        model=build_model(model),
+        instruction=ASSESSOR_INSTRUCTION,
+        output_schema=AssessorOutput,
+        output_key="assessment",
+    )
+
+
+def build_consolidator_agent(model: str) -> LlmAgent:
+    return LlmAgent(
+        name="reno_assessor_consolidator",
+        model=build_model(model),
+        instruction=CONSOLIDATOR_INSTRUCTION,
+        output_schema=ConsolidationOutput,
+        output_key="groups",
+    )

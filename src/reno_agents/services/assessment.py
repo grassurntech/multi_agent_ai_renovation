@@ -1,0 +1,607 @@
+"""Run the Assessor on a unit's ``before`` media and store its issues; human issue edits.
+
+``run_assessment`` gathers the media, asks the model once per batch (plus one text-only
+consolidation call when there are several batches), then **reconciles** every answer against
+the database before writing anything. Reconciliation is the security boundary: a media id
+outside the batch, a video timestamp outside the clip, a room that contradicts the media's tag,
+or a quantity without a known unit never reaches the database as the model gave it.
+
+All model calls and media IO happen before the first write of this run. The one exception is
+the video frame cache, which ``media_parts`` writes in a SAVEPOINT; on SQLite (pysqlite emits no
+BEGIN before it) that savepoint commits on release, so no write lock is held during model calls.
+``test_no_database_write_lock_is_held_during_model_calls`` guards this. Functions here flush
+but never commit.
+"""
+
+import asyncio
+import logging
+import math
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from typing import get_args
+
+from google.genai import types
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from reno_agents.agents.assessor import (
+    AssessorIssueOut,
+    AssessorOutput,
+    ConsolidationOutput,
+    IssueCategory,
+    build_assessor_agent,
+    build_consolidator_agent,
+)
+from reno_agents.agents.runtime import run_with_retry
+from reno_agents.config import Settings
+from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
+from reno_agents.domain.enums import Event, Severity, Stage
+from reno_agents.domain.lifecycle import transition
+from reno_agents.jobs.worker import WorkerContext, register
+from reno_agents.media import MB, MediaRejected
+from reno_agents.media.adapter import batches, media_parts
+from reno_agents.media.store import MediaStore
+from reno_agents.services.units import apply_event
+
+MAX_ROOM_CHARS = 60
+MAX_DESCRIPTION_CHARS = 500
+MAX_QUANTITY = Decimal("1000000")
+MAX_ISSUES_PER_BATCH = 100
+MAX_EVIDENCE_PER_ISSUE = 20
+QUANTITY_UNITS = frozenset({"sq_ft", "linear_ft", "each"})
+_UNIT_ALIASES = {
+    "sq ft": "sq_ft",
+    "sqft": "sq_ft",
+    "sf": "sq_ft",
+    "ft2": "sq_ft",
+    "ft²": "sq_ft",
+    "square feet": "sq_ft",
+    "square foot": "sq_ft",
+    "linear ft": "linear_ft",
+    "lin ft": "linear_ft",
+    "lf": "linear_ft",
+    "linear feet": "linear_ft",
+    "linear foot": "linear_ft",
+    "ea": "each",
+    "count": "each",
+}
+CATEGORIES = frozenset(get_args(IssueCategory))
+EDITABLE_STAGES = frozenset({Stage.ASSESSED, Stage.PLANNED})
+UNKNOWN_ROOM = "unknown"
+
+_QTY_PLACES = Decimal("0.01")
+_TS_PLACES = Decimal("0.1")
+_SEVERITY_RANK = {sev: rank for rank, sev in enumerate(Severity)}  # minor … safety
+
+log = logging.getLogger(__name__)
+
+
+class IssueEditBlocked(ValueError):
+    """Issues can be edited, added or removed only while the unit is assessed or planned."""
+
+
+@dataclass
+class _Found:
+    """One reconciled issue, ready to store. ``ref`` is assigned by code, not the model."""
+
+    ref: str
+    batch: int
+    room: str
+    category: str
+    description: str
+    severity: Severity
+    est_quantity: Decimal | None
+    quantity_unit: str | None
+    confidence: float
+    evidence: list[tuple[str, Decimal | None]] = field(default_factory=list)
+
+
+# --- run ----------------------------------------------------------------------------------------
+
+
+def run_assessment(
+    s: Session,
+    store: MediaStore,
+    unit_id: str,
+    *,
+    settings: Settings,
+    actor_id: str | None = None,
+) -> list[Issue]:
+    """Assess ``unit_id`` from its ``before`` media and return the newly stored issues.
+
+    Previous assessor issues nobody edited are replaced; manual and edited issues are kept
+    (a re-run may still report one of them again as a new issue). Media that can't be read
+    (missing file, corrupt video) is skipped and logged. The unit moves by ``ASSESSOR_RUN``
+    (draft or assessed → assessed). Raises ``LookupError`` for an unknown unit,
+    ``InvalidTransition`` (before any model call) if the stage doesn't allow a run, and
+    ``ValueError`` if there is no ``before`` media, or none of it is usable.
+    """
+    unit = s.get(Unit, unit_id)
+    if unit is None:
+        raise LookupError(f"unit {unit_id!r} not found")
+    transition(Stage(unit.stage), Event.ASSESSOR_RUN)  # fail fast, before any model spend
+
+    media = sorted(
+        s.scalars(select(Media).where(Media.unit_id == unit_id, Media.phase == "before")),
+        key=lambda m: (m.created_at, m.id),
+    )
+    if not media:
+        raise ValueError("no before media")
+
+    model = settings.assessor_model
+    parts_by_id: dict[str, list[types.Part]] = {}
+    for m in media:
+        try:
+            parts_by_id[m.id], _refs = media_parts(s, store, [m], model=model, settings=settings)
+        except (MediaRejected, OSError) as exc:
+            log.warning("assessment skipped media id=%s: %s", m.id, type(exc).__name__)
+    usable = [m for m in media if m.id in parts_by_id]
+    if not usable:
+        raise ValueError("no usable before media")
+
+    groups = batches(
+        usable, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * MB
+    )
+    header = _unit_header(unit)
+    requests: list[list[types.Part]] = []
+    for n, batch in enumerate(groups, start=1):
+        intro = types.Part.from_text(
+            text=f"{header}\nBatch {n} of {len(groups)}. List the issues visible in the media "
+            "below."
+        )
+        requests.append([intro, *(p for m in batch for p in parts_by_id[m.id])])
+
+    answers = asyncio.run(_assess_batches(model, requests))
+    found: list[_Found] = []
+    for n, (batch, answer) in enumerate(zip(groups, answers, strict=True), start=1):
+        found.extend(_reconcile(answer, batch, n))
+
+    if len({f.batch for f in found}) > 1:
+        listing = asyncio.run(
+            run_with_retry(
+                lambda: build_consolidator_agent(model),
+                [types.Part.from_text(text=_listing(found))],
+                ConsolidationOutput,
+            )
+        )
+        found = _merge(found, listing.groups)
+
+    # --- writes start here. The stage moves first: apply_event locks the unit row and re-checks
+    # the stored stage before any issue is replaced. ---
+    apply_event(s, unit_id, Event.ASSESSOR_RUN, actor_id=actor_id)
+    _delete_replaceable(s, unit_id)
+    return _insert(s, unit_id, found, settings.low_confidence_threshold)
+
+
+@register("assess_unit")
+def assess_unit(s: Session, job: Job, ctx: WorkerContext) -> None:
+    """Worker handler: assess ``job.unit_id``. The worker commits; this never does."""
+    if job.unit_id is None:
+        raise ValueError("assess_unit job has no unit_id")
+    run_assessment(
+        s, ctx.store, job.unit_id, settings=ctx.settings, actor_id=_payload_actor(s, job)
+    )
+
+
+def _payload_actor(s: Session, job: Job) -> str | None:
+    """The user who asked for the run, if the payload names a real one; else the system."""
+    actor = job.payload.get("actor_id") if isinstance(job.payload, dict) else None
+    if isinstance(actor, str) and s.get(User, actor) is not None:
+        return actor
+    return None
+
+
+async def _assess_batches(model: str, requests: list[list[types.Part]]) -> list[AssessorOutput]:
+    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit.
+    return [
+        await run_with_retry(lambda: build_assessor_agent(model), parts, AssessorOutput)
+        for parts in requests
+    ]
+
+
+def _unit_header(unit: Unit) -> str:
+    facts = [f"UNIT code={_clean(unit.code, 40)}"]
+    if unit.bedrooms is not None:
+        facts.append(f"bedrooms={unit.bedrooms}")
+    if unit.bathrooms is not None:
+        facts.append(f"bathrooms={unit.bathrooms}")
+    if unit.sq_ft is not None:
+        facts.append(f"sq_ft={unit.sq_ft}")
+    return " ".join(facts)
+
+
+# --- reconciliation -----------------------------------------------------------------------------
+
+
+def _reconcile(answer: AssessorOutput, batch: Sequence[Media], batch_no: int) -> list[_Found]:
+    """Keep only what checks out against this batch's media; label survivors ``b<n>-<i>``."""
+    by_id = {m.id: m for m in batch}
+    kept: list[_Found] = []
+    for raw in answer.issues:
+        if len(kept) >= MAX_ISSUES_PER_BATCH:
+            log.warning("assessor batch %d: issues beyond %d dropped", batch_no, len(kept))
+            break
+        evidence = _valid_evidence(raw, by_id)[:MAX_EVIDENCE_PER_ISSUE]
+        if not evidence:
+            continue  # no evidence from this batch: the issue can't be traced to a photo
+        tags = [by_id[mid].room for mid, _ in evidence if by_id[mid].room]
+        room = tags[0] if tags else (_clean(raw.room, MAX_ROOM_CHARS) or UNKNOWN_ROOM)
+        quantity, unit = _model_quantity(raw.est_quantity, raw.quantity_unit)
+        kept.append(
+            _Found(
+                ref=f"b{batch_no}-{len(kept) + 1}",
+                batch=batch_no,
+                room=str(room),
+                category=raw.category,
+                description=_clean(raw.description, MAX_DESCRIPTION_CHARS)
+                or "No description given",
+                severity=Severity(raw.severity),
+                est_quantity=quantity,
+                quantity_unit=unit,
+                confidence=float(raw.confidence),
+                evidence=evidence,
+            )
+        )
+    return kept
+
+
+def _valid_evidence(
+    raw: AssessorIssueOut, by_id: dict[str, Media]
+) -> list[tuple[str, Decimal | None]]:
+    out: dict[tuple[str, Decimal | None], None] = {}
+    for ev in raw.evidence:
+        m = by_id.get(ev.media_id)
+        if m is None:
+            continue  # another batch, another phase, another unit, or invented
+        out[(m.id, _video_ts(m, ev.ts_s))] = None
+    return list(out)
+
+
+def _video_ts(m: Media, ts: float | None) -> Decimal | None:
+    """The timestamp if it lies inside the clip, else None (the media link itself is kept)."""
+    if ts is None or m.kind != "video" or m.duration_s is None:
+        return None
+    if not math.isfinite(ts) or ts < 0 or ts > float(m.duration_s):
+        return None
+    return Decimal(repr(ts)).quantize(_TS_PLACES, rounding=ROUND_DOWN)
+
+
+def _model_quantity(
+    quantity: Decimal | None, unit: str | None
+) -> tuple[Decimal | None, str | None]:
+    """A quantity is kept only with a known unit and a sane size; otherwise both are dropped."""
+    if quantity is None or unit is None:
+        return None, None
+    norm = _unit_name(unit)
+    if norm is None or not quantity.is_finite() or quantity > MAX_QUANTITY:
+        return None, None
+    q = quantity.quantize(_QTY_PLACES, rounding=ROUND_HALF_UP)
+    if q <= 0:
+        return None, None
+    return q, norm
+
+
+def _unit_name(unit: str) -> str | None:
+    """``sq_ft``, ``linear_ft`` or ``each`` for a known spelling of one of them, else None."""
+    key = re.sub(r"[\s_.]+", " ", unit.strip().lower()).strip()
+    name = _UNIT_ALIASES.get(key, key.replace(" ", "_"))
+    return name if name in QUANTITY_UNITS else None
+
+
+def _one_line(text: str) -> str:
+    """Control characters removed (tabs and newlines become spaces), whitespace collapsed."""
+    visible = "".join(
+        " " if ch in "\t\n\r" else ch
+        for ch in text
+        if ch in "\t\n\r" or not unicodedata.category(ch).startswith("C")
+    )
+    return " ".join(visible.split())
+
+
+def _clean(text: str, limit: int) -> str:
+    """One line of text, clipped to ``limit`` characters."""
+    return _one_line(text)[:limit].strip()
+
+
+# --- consolidation ------------------------------------------------------------------------------
+
+
+def _listing(found: Sequence[_Found]) -> str:
+    lines = [f"{f.ref} | {f.room} | {f.category} | {f.description}" for f in found]
+    return "Issues found across batches, one per line (ref | room | category | description):\n" + (
+        "\n".join(lines)
+    )
+
+
+def _merge(found: list[_Found], groups: Sequence[Sequence[str]]) -> list[_Found]:
+    """Merge each group of known refs (two or more, each ref used once; unknown refs ignored)."""
+    by_ref = {f.ref: f for f in found}
+    used: set[str] = set()
+    merged_at: dict[str, _Found] = {}
+    for group in groups:
+        refs = list(dict.fromkeys(r.strip() for r in group))
+        refs = [r for r in refs if r in by_ref and r not in used]
+        if refs:  # only the same room and category can be one physical problem
+            anchor = _merge_key(by_ref[refs[0]])
+            refs = [r for r in refs if _merge_key(by_ref[r]) == anchor]
+        if len(refs) < 2:
+            continue
+        used.update(refs)
+        merged_at[refs[0]] = _combine([by_ref[r] for r in refs])
+    out: list[_Found] = []
+    for f in found:
+        if f.ref in merged_at:
+            out.append(merged_at[f.ref])
+        elif f.ref not in used:
+            out.append(f)
+    return out
+
+
+def _merge_key(f: _Found) -> tuple[str, str]:
+    return f.room.casefold(), f.category
+
+
+def _combine(members: list[_Found]) -> _Found:
+    """Highest severity, longest description, max confidence, union of evidence.
+
+    Room and category come from the most severe (then most confident) member; the quantity too,
+    or from the first member that has one.
+    """
+    primary = max(members, key=lambda f: (_SEVERITY_RANK[f.severity], f.confidence))
+    with_qty = [primary, *members]
+    qty_source = next((f for f in with_qty if f.est_quantity is not None), primary)
+    evidence = dict.fromkeys(e for f in members for e in f.evidence)
+    return _Found(
+        ref=members[0].ref,
+        batch=members[0].batch,
+        room=primary.room,
+        category=primary.category,
+        description=max(members, key=lambda f: len(f.description)).description,
+        severity=primary.severity,
+        est_quantity=qty_source.est_quantity,
+        quantity_unit=qty_source.quantity_unit,
+        confidence=max(f.confidence for f in members),
+        evidence=list(evidence)[:MAX_EVIDENCE_PER_ISSUE],
+    )
+
+
+# --- writes -------------------------------------------------------------------------------------
+
+
+def _delete_replaceable(s: Session, unit_id: str) -> None:
+    """Delete earlier assessor issues nobody edited (removals count as edits, so they stay)."""
+    stale = list(
+        s.scalars(
+            select(Issue).where(
+                Issue.unit_id == unit_id, Issue.source == "assessor", Issue.edited_by.is_(None)
+            )
+        )
+    )
+    if not stale:
+        return
+    ids = [i.id for i in stale]
+    for ev in s.scalars(select(IssueEvidence).where(IssueEvidence.issue_id.in_(ids))):
+        s.delete(ev)
+    s.flush()
+    for i in stale:
+        s.delete(i)
+    s.flush()
+
+
+def _insert(s: Session, unit_id: str, found: Sequence[_Found], threshold: float) -> list[Issue]:
+    issues = [
+        Issue(
+            unit_id=unit_id,
+            room=f.room,
+            category=f.category,
+            description=f.description,
+            severity=f.severity.value,
+            est_quantity=f.est_quantity,
+            quantity_unit=f.quantity_unit,
+            confidence=f.confidence,
+            needs_review=f.confidence < threshold,
+            source="assessor",
+        )
+        for f in found
+    ]
+    s.add_all(issues)
+    s.flush()
+    s.add_all(
+        IssueEvidence(issue_id=issue.id, media_id=mid, ts_s=ts)
+        for issue, f in zip(issues, found, strict=True)
+        for mid, ts in f.evidence
+    )
+    s.flush()
+    return issues
+
+
+# --- human edits (design §5.1: edit, add or remove issues before planning) ----------------------
+
+
+def edit_issue(
+    s: Session,
+    issue_id: str,
+    *,
+    actor_id: str,
+    description: str | None = None,
+    severity: Severity | None = None,
+    confirmed_quantity: Decimal | None = None,
+    room: str | None = None,
+    quantity_unit: str | None = None,
+) -> Issue:
+    """Change an issue's text, severity, confirmed quantity (and its unit) or room.
+
+    Marks it edited. A confirmed quantity needs a unit: the issue's own, or ``quantity_unit``.
+    Everything is validated before anything changes.
+    """
+    issue = _live_issue(s, issue_id)
+    _editable_unit(s, issue.unit_id)
+    actor = _actor(s, actor_id)
+    new_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)
+    new_room = _human_text(room, "room", MAX_ROOM_CHARS)
+    new_severity = Severity(severity) if severity is not None else None
+    new_quantity = _human_quantity(confirmed_quantity)
+    new_unit = _human_unit(quantity_unit)
+    unit_after = new_unit or issue.quantity_unit
+    if (new_quantity is not None or issue.confirmed_quantity is not None) and unit_after is None:
+        raise ValueError("a confirmed quantity needs a quantity_unit")
+    if new_description is not None:
+        issue.description = new_description
+    if new_room is not None:
+        issue.room = new_room
+    if new_severity is not None:
+        issue.severity = new_severity.value
+    if new_quantity is not None:
+        issue.confirmed_quantity = new_quantity
+    if new_unit is not None:
+        issue.quantity_unit = new_unit
+    issue.edited_by = actor
+    s.flush()
+    return issue
+
+
+def add_issue(
+    s: Session,
+    unit_id: str,
+    *,
+    actor_id: str,
+    room: str,
+    category: str,
+    description: str,
+    severity: Severity,
+    confirmed_quantity: Decimal | None,
+    quantity_unit: str | None,
+    evidence: Sequence[tuple[str, float | None]],
+) -> Issue:
+    """Add a manual issue (confidence 1.0). Evidence media must belong to this unit.
+
+    Evidence may be empty: an inspector can report something no photo shows (a smell, a noise).
+    """
+    _editable_unit(s, unit_id)
+    actor = _actor(s, actor_id)
+    clean_room = _human_text(room, "room", MAX_ROOM_CHARS)
+    clean_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)
+    assert clean_room is not None and clean_description is not None
+    if category not in CATEGORIES:
+        raise ValueError(f"unknown category {category!r}")
+    sev = Severity(severity)
+    quantity = _human_quantity(confirmed_quantity)
+    unit_name = _human_unit(quantity_unit)
+    if quantity is not None and unit_name is None:
+        raise ValueError("a confirmed quantity needs a quantity_unit")
+    rows = _human_evidence(s, unit_id, evidence)
+
+    issue = Issue(
+        unit_id=unit_id,
+        room=clean_room,
+        category=category,
+        description=clean_description,
+        severity=sev.value,
+        confirmed_quantity=quantity,
+        quantity_unit=unit_name,
+        confidence=1.0,
+        needs_review=False,
+        source="manual",
+        edited_by=actor,
+    )
+    s.add(issue)
+    s.flush()
+    s.add_all(IssueEvidence(issue_id=issue.id, media_id=mid, ts_s=ts) for mid, ts in rows)
+    s.flush()
+    return issue
+
+
+def remove_issue(s: Session, issue_id: str, *, actor_id: str) -> None:
+    """Mark an issue removed. The row stays (a re-run never deletes or revives it), but a
+    re-run may report the same problem again as a new issue."""
+    issue = _live_issue(s, issue_id)
+    _editable_unit(s, issue.unit_id)
+    actor = _actor(s, actor_id)
+    issue.removed = True
+    issue.edited_by = actor
+    s.flush()
+
+
+def _editable_unit(s: Session, unit_id: str) -> Unit:
+    unit = s.get(Unit, unit_id)
+    if unit is None:
+        raise LookupError(f"unit {unit_id!r} not found")
+    if unit.stage not in EDITABLE_STAGES:
+        raise IssueEditBlocked(
+            f"issues can be changed only while the unit is assessed or planned "
+            f"(stage is {unit.stage})"
+        )
+    return unit
+
+
+def _live_issue(s: Session, issue_id: str) -> Issue:
+    issue = s.get(Issue, issue_id)
+    if issue is None:
+        raise LookupError(f"issue {issue_id!r} not found")
+    if issue.removed:
+        raise ValueError(f"issue {issue_id!r} was removed")
+    return issue
+
+
+def _actor(s: Session, actor_id: str) -> str:
+    """The acting user's id, if it names an active user. (Role checks belong to the web app.)"""
+    user = s.get(User, actor_id) if isinstance(actor_id, str) and actor_id else None
+    if user is None or not user.active:
+        raise ValueError("an edit needs an active user's id")
+    return user.id
+
+
+def _human_unit(value: str | None) -> str | None:
+    if value is None:
+        return None
+    name = _unit_name(value)
+    if name is None:
+        raise ValueError(f"quantity_unit must be one of {sorted(QUANTITY_UNITS)}")
+    return name
+
+
+def _human_text(value: str | None, name: str, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = _one_line(value)
+    if not text:
+        raise ValueError(f"{name} must not be blank")
+    if len(text) > limit:
+        raise ValueError(f"{name} is longer than {limit} characters")
+    return text
+
+
+def _human_quantity(value: Decimal | None) -> Decimal | None:
+    if value is None:
+        return None
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError("confirmed_quantity must be a finite Decimal")
+    if value <= 0 or value > MAX_QUANTITY:
+        raise ValueError(f"confirmed_quantity must be greater than 0 and at most {MAX_QUANTITY}")
+    q = value.quantize(_QTY_PLACES, rounding=ROUND_HALF_UP)
+    if q <= 0:
+        raise ValueError("confirmed_quantity rounds to 0")
+    return q
+
+
+def _human_evidence(
+    s: Session, unit_id: str, evidence: Sequence[tuple[str, float | None]]
+) -> list[tuple[str, Decimal | None]]:
+    rows: dict[tuple[str, Decimal | None], None] = {}
+    for media_id, ts in evidence:
+        m = s.get(Media, media_id)
+        if m is None or m.unit_id != unit_id:
+            raise ValueError(f"evidence media {media_id!r} does not belong to this unit")
+        if ts is None:
+            rows[(m.id, None)] = None
+            continue
+        if m.kind != "video":
+            raise ValueError("a timestamp can only be given for a video")
+        checked = _video_ts(m, float(ts))
+        if checked is None:
+            raise ValueError(f"timestamp {ts!r} is outside the video")
+        rows[(m.id, checked)] = None
+    return list(rows)
