@@ -120,6 +120,13 @@ use the real one and note the difference in this plan's Decisions section.
     - `run_structured` validates the final raw text, and needs `agent.output_schema is schema`.
     - `{name}` in a string instruction is filled from session state, so JSON examples and facts go in message parts, never in instructions.
   - **Task 11 lock.** Use a stable holder (e.g. the job id) for `try_acquire`. The lock commits immediately and survives a handler rollback.
+- **Wave 2 changes (2026-11-30):**
+  - **No self-approval.** `decide_am_approval` raises `PermissionError` when the approver is the approval's `requested_by`, even if they hold both roles.
+  - **Swap expiry.** `submit_scope` takes `today: date` and refuses a swap to an item past its `approved_until` on that day.
+  - **Manual issues may have no evidence** (a smell, a noise). Assessor issues still need at least one valid evidence item.
+  - **Consolidation** uses `settings.assessor_model`.
+  - **Task 10 wiring.** Lines stay `proposed` after submission. Task 10 calls `on_scope_approved` from `submit_scope` (with `approved_on=today`) and from `decide_am_approval`, which then needs its own `today`.
+  - Known debt from this wave: TD-011, TD-012.
 
 ## Review Focus
 
@@ -627,15 +634,15 @@ def test_batches_respect_limits_and_group_rooms(...): ...
     - `fallback_shortfall > 0` → flag `fallback_shortfall`.
     Every non-removed issue must end up with at least one line; any issue the model skipped gets a procurement-needed line with flag `not_planned_by_agent`. Finally it calls `apply_event(PLANNER_RUN)` and registers `HANDLERS["plan_unit"]`.
   - `@dataclass(frozen=True) class ScopeSelection: included_line_ids: frozenset[str]; swaps: Mapping[str, str]; estimates: Mapping[str, Decimal]` (swaps: line id → SKU, which must be the primary or one of the fallbacks)
-  - `def submit_scope(s: Session, unit_id: str, selection: ScopeSelection, *, actor_id: str, settings: Settings, ref: Reference) -> Stage`. It:
+  - `def submit_scope(s: Session, unit_id: str, selection: ScopeSelection, *, actor_id: str, settings: Settings, ref: Reference, today: date) -> Stage`. It:
     1. validates the ids belong to the unit;
-    2. validates each swap is in that line's primary or fallbacks;
+    2. validates each swap is in that line's primary or fallbacks and still approved on `today`;
     3. requires an estimate for every included procurement line (otherwise `MissingEstimate`) and recomputes its cost via `line_cost(..., estimate=…)`;
     4. recomputes swapped lines' costs;
     5. sets `included` and computes the total of the included lines;
     6. calls `apply_event(SCOPE_SUBMITTED, ctx=TransitionContext(scope_total=total, approval_threshold=settings.approval_threshold))`;
     7. writes an `Approval` with `decision="auto"` if the result is approved, else `"pending"`.
-  - `def decide_am_approval(s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None) -> Stage`. The approver must have the `asset_manager` role, else `PermissionError`. It updates the pending `Approval` and applies `AM_APPROVED` or `AM_REJECTED`.
+  - `def decide_am_approval(s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None) -> Stage`. The approver must have the `asset_manager` role and must not be the approval's `requested_by`, else `PermissionError`. It updates the pending `Approval` and applies `AM_APPROVED` or `AM_REJECTED`.
 
 - [ ] **Step 1: Failing tests** (using the sample reference data):
   - `test_lines_priced_by_code_not_model`: the fake output has no prices; the stored line `total` equals `line_cost(...)` from the sample paint item/labor.

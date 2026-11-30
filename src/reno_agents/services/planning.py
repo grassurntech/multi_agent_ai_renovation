@@ -320,12 +320,14 @@ def submit_scope(
     actor_id: str,
     settings: Settings,
     ref: Reference,
+    today: date,
 ) -> Stage:
     """Apply the PM's selection, price it in code and submit it. Returns the new stage.
 
     Everything is validated before anything is written: ids must be this unit's proposed lines,
-    swaps must be the line's primary or a fallback, every included procurement-needed line needs
-    an estimate (``MissingEstimate``), and estimates are only for procurement-needed lines.
+    swaps must be the line's primary or a fallback and still approved on ``today``, every
+    included procurement-needed line needs an estimate (``MissingEstimate``), and estimates are
+    only for procurement-needed lines.
     ``actor_id`` must be an active PM, and the unit's own PM when it has one (``PermissionError``).
     A total strictly over ``settings.approval_threshold`` waits for the asset manager.
     """
@@ -349,7 +351,7 @@ def submit_scope(
         if not isinstance(line_id, str) or line_id not in lines:
             raise ValueError(f"{line_id!r} is not a proposed line of this unit")
 
-    approved_items = _approved_items(ref)
+    approved_items = {item.sku: item for item in ref.catalog.active(today)}
     costs: dict[str, LineCost] = {}
     for line_id, sku in selection.swaps.items():
         line = lines[line_id]
@@ -426,7 +428,8 @@ def decide_am_approval(
     """The asset manager approves or rejects the unit's pending scope. Returns the new stage.
 
     Raises ``PermissionError`` unless the approver is an active user with the ``asset_manager``
-    role, and ``LookupError`` if the unit has no pending scope approval.
+    role who did not request this approval, and ``LookupError`` if the unit has no pending scope
+    approval.
     """
     if _active_user_with_role(s, approver_id, AM_ROLE) is None:
         raise PermissionError("only an active asset manager can decide a scope approval")
@@ -438,6 +441,8 @@ def decide_am_approval(
     if not pending:
         raise LookupError(f"unit {unit_id!r} has no pending scope approval")
     approval = max(pending, key=lambda a: (a.created_at, a.id))
+    if approval.requested_by == approver_id:
+        raise PermissionError("an asset manager cannot decide their own scope submission")
 
     event = Event.AM_APPROVED if approve else Event.AM_REJECTED
     stage = apply_event(s, unit_id, event, actor_id=approver_id, note=note)
@@ -476,12 +481,6 @@ def _require_event(unit: Unit, event: Event) -> None:
 
 def _labor(line: ScopeLine, ref: Reference) -> LaborRate | None:
     return ref.labor.get(line.task_code) if line.task_code else None
-
-
-def _approved_items(ref: Reference) -> dict[str, InventoryItem]:
-    """Approved items by SKU, whatever their ``approved_until``: a line's options were active
-    when it was planned, and ``submit_scope`` has no date to re-check expiry against."""
-    return {item.sku: item for item in ref.catalog.active(date.min)}
 
 
 def _with_flag(flags: Iterable[str], flag: str, present: bool) -> list[str]:

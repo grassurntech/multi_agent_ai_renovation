@@ -658,7 +658,13 @@ def test_planning_after_approval_is_refused_before_the_model(
     pm: User,
 ) -> None:
     submit_scope(
-        session, assessed.id, _select(planned["paint"]), actor_id=pm.id, settings=settings, ref=ref
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
     )
     fake = model_override([])
     with pytest.raises(InvalidTransition):
@@ -803,6 +809,7 @@ def test_submit_requires_estimate_for_included_procurement_line(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     session.refresh(assessed)
     assert assessed.stage == Stage.PLANNED
@@ -816,6 +823,7 @@ def test_submit_requires_estimate_for_included_procurement_line(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.APPROVED
     assert planned["odd"].included is False
@@ -839,6 +847,7 @@ def test_submit_estimate_costs_procurement_line(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert odd.pm_estimate == Decimal("250.00")
     assert odd.materials == Decimal("250.00")
@@ -869,6 +878,7 @@ def test_submit_refuses_bad_estimate(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
 
 
@@ -888,6 +898,7 @@ def test_submit_exactly_15000_auto_approved(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.APPROVED
     [approval] = _approvals(session, assessed)
@@ -916,6 +927,7 @@ def test_submit_over_needs_am_and_pending_approval(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.AWAITING_AM_APPROVAL
     [approval] = _approvals(session, assessed)
@@ -945,6 +957,7 @@ def test_swap_must_be_primary_or_fallback(
                 actor_id=pm.id,
                 settings=settings,
                 ref=ref,
+                today=TODAY,
             )
     assert dish.primary_sku == "APL-002"
 
@@ -955,6 +968,7 @@ def test_swap_must_be_primary_or_fallback(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.APPROVED
     expected = line_cost(Decimal("1"), _item(ref, "APL-004"), ref.labor["L-APPL-INSTALL"])
@@ -981,6 +995,7 @@ def test_swap_on_procurement_line_refused(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
 
 
@@ -1018,7 +1033,13 @@ def test_submit_rejects_line_ids_of_another_unit(
     for selection in bad_selections:
         with pytest.raises(ValueError, match="not a proposed line"):
             submit_scope(
-                session, assessed.id, selection, actor_id=pm.id, settings=settings, ref=ref
+                session,
+                assessed.id,
+                selection,
+                actor_id=pm.id,
+                settings=settings,
+                ref=ref,
+                today=TODAY,
             )
     assert foreign.included is True  # untouched
     session.refresh(assessed)
@@ -1042,6 +1063,7 @@ def test_estimate_for_priced_line_refused(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     assert paint.total == Decimal("601.00")
 
@@ -1055,7 +1077,13 @@ def test_submit_in_wrong_stage_writes_nothing(
     pm: User,
 ) -> None:
     submit_scope(
-        session, assessed.id, _select(planned["paint"]), actor_id=pm.id, settings=settings, ref=ref
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
     )
     with pytest.raises(InvalidTransition):
         submit_scope(
@@ -1065,6 +1093,7 @@ def test_submit_in_wrong_stage_writes_nothing(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     assert planned["dish"].included is False
     assert len(_approvals(session, assessed)) == 1
@@ -1090,6 +1119,7 @@ def awaiting(
         actor_id=pm.id,
         settings=settings,
         ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.AWAITING_AM_APPROVAL
     [approval] = _approvals(session, assessed)
@@ -1270,6 +1300,7 @@ def test_submit_requires_the_units_active_pm(
             actor_id=actor_id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     assert planned["dish"].primary_sku == "APL-002"
     assert planned["paint"].included is True
@@ -1288,7 +1319,13 @@ def test_assigned_pm_may_submit(
     assessed.pm_user_id = pm.id
     session.flush()
     stage = submit_scope(
-        session, assessed.id, _select(planned["paint"]), actor_id=pm.id, settings=settings, ref=ref
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.APPROVED
 
@@ -1303,7 +1340,13 @@ def test_threshold_comes_from_settings(
 ) -> None:
     low = settings.model_copy(update={"approval_threshold": Decimal("600.99")})
     stage = submit_scope(
-        session, assessed.id, _select(planned["paint"]), actor_id=pm.id, settings=low, ref=ref
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=low,
+        ref=ref,
+        today=TODAY,
     )
     assert stage is Stage.AWAITING_AM_APPROVAL  # 601.00 > 600.99
 
@@ -1326,6 +1369,7 @@ def test_valid_swap_with_missing_estimate_changes_nothing(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     session.flush()
     session.expire_all()
@@ -1342,7 +1386,9 @@ def test_non_string_line_ids_are_refused(
 ) -> None:
     selection = ScopeSelection(frozenset({planned["paint"].id, cast(str, 7)}), {}, {})
     with pytest.raises(ValueError, match="not a proposed line"):
-        submit_scope(session, assessed.id, selection, actor_id=pm.id, settings=settings, ref=ref)
+        submit_scope(
+            session, assessed.id, selection, actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+        )
 
 
 def test_scope_total_too_large_to_store_is_refused_before_any_write(
@@ -1364,6 +1410,7 @@ def test_scope_total_too_large_to_store_is_refused_before_any_write(
             actor_id=pm.id,
             settings=settings,
             ref=ref,
+            today=TODAY,
         )
     assert odd.pm_estimate is None
     session.refresh(assessed)
@@ -1385,7 +1432,13 @@ def test_resubmit_after_rejection_clears_the_old_approval_from_excluded_lines(
     decide_am_approval(session, assessed.id, approver_id=am.id, approve=False, note="No")
 
     stage = submit_scope(
-        session, assessed.id, _select(planned["paint"]), actor_id=pm.id, settings=settings, ref=ref
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
     )
 
     assert stage is Stage.APPROVED
@@ -1474,3 +1527,84 @@ def test_worker_rolls_back_planning_when_the_model_fails(
         job = s.scalars(select(Job)).one()
         assert job.status == "queued" and job.attempts == 1
         assert "AgentOutputError" in (job.error or "")
+
+
+# --- wave 2 merge decisions --------------------------------------------------------------------
+
+
+def test_am_cannot_approve_a_scope_they_submitted(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    am: User,
+) -> None:
+    both = _user(session, "pm-am@example.com", ["pm", "asset_manager"])
+    assessed.pm_user_id = both.id
+    session.flush()
+    odd = planned["odd"]
+    stage = submit_scope(
+        session,
+        assessed.id,
+        _select(odd, estimates={odd.id: Decimal("20000")}),
+        actor_id=both.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert stage is Stage.AWAITING_AM_APPROVAL
+
+    for approve in (True, False):
+        with pytest.raises(PermissionError, match="own"):
+            decide_am_approval(
+                session, assessed.id, approver_id=both.id, approve=approve, note=None
+            )
+    [approval] = _approvals(session, assessed)
+    assert approval.decision == "pending"
+    session.refresh(assessed)
+    assert assessed.stage == Stage.AWAITING_AM_APPROVAL
+
+    # A different asset manager can still decide it.
+    assert (
+        decide_am_approval(session, assessed.id, approver_id=am.id, approve=True, note=None)
+        is Stage.APPROVED
+    )
+
+
+def test_swap_to_an_item_expired_since_planning_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    dish = planned["dish"]
+    assert _item(ref, "APL-004").approved_until == date(2027, 12, 31)
+    with pytest.raises(ValueError, match="no longer an approved item"):
+        submit_scope(
+            session,
+            assessed.id,
+            _select(dish, swaps={dish.id: "APL-004"}),
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=date(2028, 1, 1),
+        )
+    assert dish.primary_sku == "APL-002"
+    session.refresh(assessed)
+    assert assessed.stage == Stage.PLANNED
+
+    # The last approved day still counts.
+    stage = submit_scope(
+        session,
+        assessed.id,
+        _select(dish, swaps={dish.id: "APL-004"}),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=date(2027, 12, 31),
+    )
+    assert stage is Stage.APPROVED
+    assert dish.primary_sku == "APL-004"
