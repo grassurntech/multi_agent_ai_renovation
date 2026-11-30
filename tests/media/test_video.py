@@ -15,7 +15,14 @@ import pytest
 
 from reno_agents.media import MediaRejected
 from reno_agents.media import video as video_mod
-from reno_agents.media.video import VideoInfo, probe, strip_video_metadata
+from reno_agents.media.video import (
+    VideoInfo,
+    extract_frames,
+    frame_timestamps,
+    probe,
+    scene_change_times,
+    strip_video_metadata,
+)
 
 
 class _Recorder:
@@ -68,7 +75,9 @@ def test_probe_reads_duration_and_size(monkeypatch: pytest.MonkeyPatch, tmp_path
 def test_probe_without_video_stream_is_rejected(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(video_mod.subprocess, "run", _Recorder(_ffprobe_json([{"codec_type": "audio"}])))
+    monkeypatch.setattr(
+        video_mod.subprocess, "run", _Recorder(_ffprobe_json([{"codec_type": "audio"}]))
+    )
     with pytest.raises(MediaRejected, match="no video stream"):
         probe(tmp_path / "a.mp4")
 
@@ -163,8 +172,19 @@ def test_probe_real_fixture(video_fixture: Path) -> None:
 def test_probe_real_audio_only_rejected(tmp_path: Path) -> None:
     audio = tmp_path / "tone.m4a"
     subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1",
-         str(audio)],
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc",
+            "-t",
+            "1",
+            str(audio),
+        ],
         check=True,
         timeout=120,
     )
@@ -192,3 +212,114 @@ def _format_tags(path: Path) -> dict[str, str]:
     ).stdout
     tags: dict[str, str] = json.loads(out)["format"].get("tags", {})
     return tags
+
+
+# --- frame timing ----------------------------------------------------------------------------
+
+
+def test_frame_timestamps_interval_and_scene_merge() -> None:
+    assert frame_timestamps(10.0, [4.2, 4.5], 3.0, 60) == [0.0, 3.0, 4.2, 6.0, 9.0]
+
+
+def test_frame_timestamps_cap_keeps_first_and_spreads() -> None:
+    ts = frame_timestamps(600.0, [], 3.0, 60)
+    assert len(ts) == 60 and ts[0] == 0.0 and ts[-1] > 580
+    assert ts == sorted(ts) and len(set(ts)) == 60
+
+
+def test_zero_length_video_gives_single_frame() -> None:
+    assert frame_timestamps(0.0, [], 3.0, 60) == [0.0]
+
+
+def test_frame_timestamps_ignore_scenes_past_the_end_and_round() -> None:
+    assert frame_timestamps(5.0, [1.26, 5.0, 7.5], 3.0, 60) == [0.0, 1.3, 3.0]
+
+
+def test_frame_timestamps_single_frame_cap() -> None:
+    assert frame_timestamps(30.0, [], 3.0, 1) == [0.0]
+
+
+# --- scene changes and extraction (call shape, no ffmpeg needed) ------------------------------
+
+_SHOWINFO = """\
+[Parsed_showinfo_1 @ 0x1] n:   0 pts:  42000 pts_time:4.2     duration:  1000 fmt:yuv420p
+[Parsed_showinfo_1 @ 0x1] n:   1 pts:  95000 pts_time:9.5     duration:  1000 fmt:yuv420p
+frame=    2 fps=0.0 q=-0.0 Lsize=N/A time=00:00:10.00
+"""
+
+
+def test_scene_change_times_parses_showinfo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rec = _Recorder(stderr=_SHOWINFO)
+    monkeypatch.setattr(video_mod.subprocess, "run", rec)
+    assert scene_change_times(tmp_path / "v.mp4", 0.4) == [4.2, 9.5]
+    args, kwargs = rec.calls[0]
+    _assert_safe_call(args, kwargs)
+    assert args[0] == "ffmpeg"
+    vf = args[args.index("-vf") + 1]
+    assert vf == "select='gt(scene,0.4)',showinfo"
+    assert args[args.index("-i") + 1] == str((tmp_path / "v.mp4").resolve())
+
+
+def test_extract_frames_one_call_per_timestamp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        _assert_safe_call(args, kwargs)
+        calls.append(args)
+        Path(args[-1]).write_bytes(b"\xff\xd8\xff fake jpeg")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(video_mod.subprocess, "run", fake_run)
+    out = extract_frames(tmp_path / "v.mp4", [0.0, 4.2], tmp_path / "frames", 640)
+    assert [t for t, _ in out] == [0.0, 4.2]
+    assert all(p.exists() and p.parent == (tmp_path / "frames").resolve() for _, p in out)
+    assert len(calls) == 2
+    assert calls[1][calls[1].index("-ss") + 1] == "4.200"
+    assert "640" in calls[0][calls[0].index("-vf") + 1]
+
+
+@pytest.mark.requires_ffmpeg
+def test_extract_frames_real_fixture(video_fixture: Path, tmp_path: Path) -> None:
+    from PIL import Image
+
+    out = extract_frames(video_fixture, [0.0, 1.5], tmp_path, 80)
+    assert [t for t, _ in out] == [0.0, 1.5]
+    for _, path in out:
+        img = Image.open(path)
+        assert img.format == "JPEG" and max(img.size) == 80
+
+
+@pytest.mark.requires_ffmpeg
+def test_scene_change_times_real_flat_video_has_none(video_fixture: Path) -> None:
+    assert scene_change_times(video_fixture, 0.4) == []
+
+
+def test_frame_timestamps_never_round_past_the_end() -> None:
+    assert frame_timestamps(10.07, [10.06], 3.0, 60) == [0.0, 3.0, 6.0, 9.0, 10.0]
+
+
+def test_scene_change_times_reads_exponent_form(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rec = _Recorder(stderr="[Parsed_showinfo_1] n: 0 pts: 1 pts_time:1e-05 duration: 1\n")
+    monkeypatch.setattr(video_mod.subprocess, "run", rec)
+    assert scene_change_times(tmp_path / "v.mp4", 0.4) == [1e-05]
+
+
+def test_extract_frames_seeks_on_input_and_skips_failed_times(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert args.index("-ss") < args.index("-i")  # fast input seek
+        if args[args.index("-ss") + 1] == "9.900":
+            raise subprocess.CalledProcessError(1, args)
+        Path(args[-1]).write_bytes(b"\xff\xd8\xff")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(video_mod.subprocess, "run", fake_run)
+    out = extract_frames(tmp_path / "v.mp4", [0.0, 9.9], tmp_path / "f", 640)
+    assert [t for t, _ in out] == [0.0]

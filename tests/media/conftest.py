@@ -63,9 +63,7 @@ def fixture_bytes(name: str) -> bytes:
 
 
 @pytest.fixture
-def sample_photo(
-    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
-) -> Media:
+def sample_photo(session: Session, store: LocalMediaStore, unit: Unit, settings: Settings) -> Media:
     return ingest_file(
         session,
         store,

@@ -5,7 +5,10 @@ passed absolute, so a file name can never be read as an ffmpeg option.
 """
 
 import json
+import math
+import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -98,5 +101,101 @@ def strip_video_metadata(src: Path, dst: Path) -> None:
             "-c", "copy",
             "-movflags", "+faststart",
             _abs(dst),
+        ]
+    )  # fmt: skip
+
+
+_PTS_TIME = re.compile(r"pts_time:\s*(\S+)")  # showinfo prints %g, so exponents can occur
+_MIN_GAP_S = 1.0
+
+
+def scene_change_times(path: Path, threshold: float) -> list[float]:
+    """Times (s) where ffmpeg's scene score exceeds ``threshold``, from ``showinfo`` output."""
+    proc = _run(
+        [
+            "ffmpeg", "-nostdin", "-hide_banner",
+            "-i", _abs(path),
+            "-vf", f"select='gt(scene,{threshold})',showinfo",
+            "-an", "-f", "null", "-",
+        ]
+    )  # fmt: skip
+    times: list[float] = []
+    for match in _PTS_TIME.finditer(proc.stderr):
+        try:
+            value = float(match.group(1))
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            times.append(value)
+    return times
+
+
+def frame_timestamps(
+    duration_s: float, scene_times: Sequence[float], interval_s: float, max_frames: int
+) -> list[float]:
+    """When to grab frames: every ``interval_s`` plus scene changes, spaced >= 1 s, capped.
+
+    A zero-length clip still gets the frame at 0.0.
+    """
+    times: list[float] = []
+    i = 0
+    while i * interval_s < duration_s:
+        times.append(i * interval_s)
+        i += 1
+    times.extend(t for t in scene_times if 0 <= t < duration_s)
+    kept: list[float] = []
+    for t in sorted(times):
+        if not kept or t - kept[-1] >= _MIN_GAP_S - 1e-9:
+            kept.append(t)
+    if not kept:
+        kept = [0.0]
+    max_frames = max(max_frames, 1)
+    if len(kept) > max_frames:
+        if max_frames == 1:
+            kept = kept[:1]
+        else:
+            n = len(kept)
+            kept = [kept[(k * (n - 1)) // (max_frames - 1)] for k in range(max_frames)]
+    # Rounding must never move a frame past the end of the clip (10.06 of a 10.07 s clip).
+    return sorted(
+        r if r <= max(duration_s, 0.0) else math.floor(t * 10) / 10
+        for t, r in ((t, round(t, 1)) for t in kept)
+    )
+
+
+def extract_frames(
+    path: Path, timestamps: Sequence[float], out_dir: Path, max_px: int
+) -> list[tuple[float, Path]]:
+    """One JPEG per timestamp, long edge at most ``max_px`` (never upscaled).
+
+    A timestamp ffmpeg yields no picture for (past the last frame, or a decode error there) is
+    left out; the caller decides what to do if none are left.
+    """
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scale = f"scale=w='min(iw,{max_px})':h='min(ih,{max_px})':force_original_aspect_ratio=decrease"
+    frames: list[tuple[float, Path]] = []
+    for idx, ts in enumerate(timestamps):
+        dst = out_dir / f"frame_{idx:03d}.jpg"
+        try:
+            _grab_frame(path, ts, scale, dst)
+        except MediaRejected:
+            continue
+        if dst.exists() and dst.stat().st_size > 0:
+            frames.append((ts, dst))
+    return frames
+
+
+def _grab_frame(path: Path, ts: float, scale: str, dst: Path) -> None:
+    _run(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-y",
+            "-ss", f"{ts:.3f}",  # before -i: a fast, accurate input seek
+            "-i", _abs(path),
+            "-frames:v", "1",
+            "-vf", scale,
+            "-map_metadata", "-1",
+            "-q:v", "3",
+            str(dst),
         ]
     )  # fmt: skip

@@ -272,8 +272,7 @@ def ingest_many(
     """
     if len(files) > settings.max_items_per_upload:
         raise MediaRejected(
-            f"too many files: at most {settings.max_items_per_upload} per upload, "
-            f"got {len(files)}"
+            f"too many files: at most {settings.max_items_per_upload} per upload, got {len(files)}"
         )
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
