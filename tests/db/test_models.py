@@ -223,6 +223,9 @@ def test_alembic_upgrade_matches_models(tmp_path: Path) -> None:
             for uc in table.constraints
             if isinstance(uc, UniqueConstraint)
         }
+        model_unique |= {
+            tuple(sorted(c.name for c in i.columns)) for i in table.indexes if i.unique
+        }
         assert model_unique == _uniques(insp, name), name
         model_fks = {(fk.parent.name, fk.column.table.name) for fk in table.foreign_keys}
         db_fks = {
@@ -230,7 +233,7 @@ def test_alembic_upgrade_matches_models(tmp_path: Path) -> None:
             for fk in insp.get_foreign_keys(name)
         }
         assert model_fks == db_fks, name
-        model_ix = {c.name for i in table.indexes for c in i.columns}
+        model_ix = {c.name for i in table.indexes if not i.unique for c in i.columns}
         db_ix = {
             c for i in insp.get_indexes(name) if not i.get("unique") for c in i["column_names"]
         }

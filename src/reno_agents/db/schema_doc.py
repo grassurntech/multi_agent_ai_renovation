@@ -26,6 +26,11 @@ def render_schema_markdown(metadata: MetaData) -> str:
             for con in table.constraints
             if isinstance(con, UniqueConstraint)
         } | {col.name for col in table.columns if col.unique}
+        for ix in table.indexes:
+            if ix.unique:
+                where = ix.dialect_options["postgresql"].get("where")
+                cols = ", ".join(c.name for c in ix.columns)
+                uniques.add(f"{cols}) where ({where}" if where is not None else cols)
         if uniques:
             lines += ["", "Unique: " + "; ".join(f"({u})" for u in sorted(uniques))]
         parts.append("\n".join(lines) + "\n")

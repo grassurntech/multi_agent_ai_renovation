@@ -85,6 +85,26 @@ def test_enqueue_after_finish_creates_new_job(session: Session, unit: Unit) -> N
     assert enqueue(session, "assess_unit", unit_id=unit.id).id != first.id
 
 
+def test_enqueue_race_returns_the_job_that_won(
+    session: Session, unit: Unit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer inserted between our check and our insert: return its job, no error."""
+    from reno_agents.jobs import queue
+
+    winner = enqueue(session, "assess_unit", unit_id=unit.id)
+    real = queue._unfinished
+    calls: list[int] = []
+
+    def miss_first(s: Session, unit_id: str, kind: str) -> Job | None:
+        calls.append(1)
+        return None if len(calls) == 1 else real(s, unit_id, kind)
+
+    monkeypatch.setattr(queue, "_unfinished", miss_first)
+    assert enqueue(session, "assess_unit", unit_id=unit.id).id == winner.id
+    assert len(calls) == 2
+    assert session.scalars(select(Job).where(Job.unit_id == unit.id)).all() == [winner]
+
+
 def test_enqueue_without_unit_is_not_deduplicated(session: Session) -> None:
     assert enqueue(session, "daily_run").id != enqueue(session, "daily_run").id
 

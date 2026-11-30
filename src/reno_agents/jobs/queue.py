@@ -13,6 +13,7 @@ from typing import Any, cast
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import CursorResult, Table, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from reno_agents.db.base import utcnow
@@ -36,6 +37,16 @@ class ClaimLost(RuntimeError):
     """The job is no longer held by this claim (it went stale and was requeued or re-claimed)."""
 
 
+def _unfinished(s: Session, unit_id: str, kind: str) -> Job | None:
+    """The unit's queued or running job of this kind, if any."""
+    return s.scalars(
+        select(Job)
+        .where(Job.unit_id == unit_id, Job.kind == kind, Job.status.in_(UNFINISHED))
+        .order_by(Job.created_at)
+        .limit(1)
+    ).first()
+
+
 def enqueue(
     s: Session,
     kind: str,
@@ -44,19 +55,27 @@ def enqueue(
     payload: dict[str, Any] | None = None,
     max_attempts: int = 3,
 ) -> Job:
-    """Add a queued job. A unit's unfinished job of the same kind is returned instead."""
-    if unit_id is not None:
-        existing = s.scalars(
-            select(Job)
-            .where(Job.unit_id == unit_id, Job.kind == kind, Job.status.in_(UNFINISHED))
-            .order_by(Job.created_at)
-            .limit(1)
-        ).first()
-        if existing is not None:
-            return existing
+    """Add a queued job. A unit's unfinished job of the same kind is returned instead.
+
+    The partial unique index ``uq_jobs_unit_id_kind_unfinished`` backs the check: if another writer
+    inserts between the check and the insert, the insert fails inside a savepoint and that
+    writer's job is returned.
+    """
+    if unit_id is not None and (existing := _unfinished(s, unit_id, kind)) is not None:
+        return existing
     job = Job(kind=kind, unit_id=unit_id, payload=dict(payload or {}), max_attempts=max_attempts)
-    s.add(job)
-    s.flush()
+    if unit_id is None:
+        s.add(job)
+        s.flush()
+        return job
+    try:
+        with s.begin_nested():
+            s.add(job)
+    except IntegrityError:
+        winner = _unfinished(s, unit_id, kind)
+        if winner is None:
+            raise
+        return winner
     return job
 
 

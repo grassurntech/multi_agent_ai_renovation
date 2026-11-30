@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, Float, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from reno_agents.db.base import Base, new_id, utcnow
@@ -296,8 +296,23 @@ class DailySummary(Base):
     created_at: Mapped[datetime] = _now()
 
 
+# A unit has at most one queued or running job of each kind (migration 0002). Unit-less jobs, such
+# as the daily run, are not constrained: NULLs are distinct in a unique index.
+JOB_UNFINISHED_WHERE = "status IN ('queued', 'running')"
+
+
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (
+        Index(
+            "uq_jobs_unit_id_kind_unfinished",
+            "unit_id",
+            "kind",
+            unique=True,
+            sqlite_where=text(JOB_UNFINISHED_WHERE),
+            postgresql_where=text(JOB_UNFINISHED_WHERE),
+        ),
+    )
 
     id: Mapped[str] = _pk()
     kind: Mapped[str]

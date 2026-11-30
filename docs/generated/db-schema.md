@@ -117,6 +117,8 @@ Unique: (unit_id, kind, key)
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 | `finished_at` | `UtcDateTime(timezone=True)` | yes |  |
 
+Unique: (unit_id, kind) where (status IN ('queued', 'running'))
+
 ## `locks`
 
 | Column | Type | Nullable | FK |
