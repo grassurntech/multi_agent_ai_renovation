@@ -1,0 +1,54 @@
+"""Where media bytes live. Keys look like ``"{unit_id}/{media_id}.{ext}"``."""
+
+import os
+import tempfile
+from pathlib import Path
+from typing import Protocol
+
+
+class MediaStore(Protocol):
+    def put(self, key: str, data: bytes) -> None: ...
+
+    def get(self, key: str) -> bytes: ...
+
+    def local_path(self, key: str) -> Path: ...
+
+    def delete(self, key: str) -> None: ...
+
+
+class LocalMediaStore(MediaStore):
+    """Files under one root folder (``settings.media_root``). Keys can never escape the root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+
+    def _path(self, key: str) -> Path:
+        if not key or Path(key).is_absolute():
+            raise ValueError(f"invalid media key: {key!r}")
+        path = (self.root / key).resolve()
+        if path == self.root or not path.is_relative_to(self.root):
+            raise ValueError(f"media key resolves outside the store: {key!r}")
+        return path
+
+    def put(self, key: str, data: bytes) -> None:
+        path = self._path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Write to a temp file in the same folder, then rename: readers never see half a file.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+        try:
+            os.fchmod(fd, 0o644)  # mkstemp makes 0600; a web server may run as another user
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def get(self, key: str) -> bytes:
+        return self._path(key).read_bytes()
+
+    def local_path(self, key: str) -> Path:
+        return self._path(key)
+
+    def delete(self, key: str) -> None:
+        self._path(key).unlink(missing_ok=True)
