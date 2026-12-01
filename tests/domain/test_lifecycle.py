@@ -23,6 +23,7 @@ T = Decimal("15000")
         (S.COMPLETE, E.QA_RUN, S.QA_REVIEW),
         (S.QA_REVIEW, E.QA_PASSED, S.READY_TO_LEASE),
         (S.QA_REVIEW, E.QA_FAILED, S.IN_PROGRESS),
+        (S.QA_REVIEW, E.QA_RUN, S.QA_REVIEW),  # TD-005: re-run after more 'after' media
     ],
 )
 def test_valid_transitions(frm: S, ev: E, to: S) -> None:
@@ -72,3 +73,4 @@ def test_allowed_events_lists_guarded_events() -> None:
     assert allowed_events(S.PLANNED) == frozenset({E.PLANNER_RUN, E.SCOPE_SUBMITTED})
     assert allowed_events(S.IN_PROGRESS) == frozenset({E.WORK_COMPLETED})
     assert allowed_events(S.READY_TO_LEASE) == frozenset()
+    assert allowed_events(S.QA_REVIEW) == frozenset({E.QA_RUN, E.QA_PASSED, E.QA_FAILED})
