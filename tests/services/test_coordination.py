@@ -46,6 +46,7 @@ from reno_agents.services.coordination import (
     set_installed_item,
     set_task_status,
     sign_po,
+    start_work,
     submit_change_request,
 )
 from reno_agents.services.planning import ScopeSelection, decide_am_approval, submit_scope
@@ -1145,3 +1146,118 @@ def test_roadmap_lines_belong_to_the_auto_scope_approval(
     [approval] = session.scalars(select(Approval).where(Approval.unit_id == unit.id))
     assert approval.decision == "auto"
     assert {ln.approval_id for k, ln in approved.items() if k != "spare"} == {approval.id}
+
+
+# --- review follow-ups ---------------------------------------------------------------------------
+
+
+def test_scope_with_nothing_to_order_can_start_without_a_po(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    odd = planned["odd"]
+    selection = ScopeSelection(
+        included_line_ids=frozenset({odd.id}), swaps={}, estimates={odd.id: Decimal("100")}
+    )
+    submit_scope(
+        session, unit.id, selection, actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+    )
+    assert _pos(session, unit) == []
+    other_pm = _user(session, "pm2@example.com", ["pm"])
+    with pytest.raises(PermissionError):
+        start_work(session, unit.id, pm_id=other_pm.id)
+
+    assert start_work(session, unit.id, pm_id=pm.id) is Stage.IN_PROGRESS
+    [event] = _stage_events(session, unit, Event.FIRST_PO_SIGNED)
+    assert event.note == "started with no PO to sign"
+    with pytest.raises(InvalidTransition):
+        start_work(session, unit.id, pm_id=pm.id)
+
+
+def test_start_work_refused_while_a_po_exists(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    with pytest.raises(ValueError, match="PO"):
+        start_work(session, unit.id, pm_id=pm.id)
+    session.refresh(unit)
+    assert unit.stage == Stage.APPROVED
+
+
+def test_pending_change_request_blocks_completion_and_decision_validates_first(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    approval = submit_change_request(
+        session,
+        unit.id,
+        [_change(group="FLR-LVP", task="L-FLR-LVP", qty="200")],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    _media(session, unit, "kitchen")
+    _media(session, unit, "living room")
+    with pytest.raises(ValueError, match="change request"):
+        mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS
+
+    # Even if the unit somehow left in_progress, approving writes nothing before it fails.
+    unit.stage = Stage.COMPLETE.value
+    session.flush()
+    with pytest.raises(ValueError, match="in progress"):
+        decide_change_request(
+            session,
+            approval.id,
+            approver_id=am.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings,
+            ref=ref,
+        )
+    session.refresh(approval)
+    assert approval.decision == "pending" and approval.decided_by is None
+
+
+def test_reopening_a_done_task_restores_its_hours(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine]
+) -> None:
+    paint = _tasks(session, unit)[in_progress["paint"].id]
+    set_task_status(session, paint.id, "done", today=TODAY)
+    set_task_status(session, paint.id, "in_progress", today=TODAY)
+    assert paint.remaining_hours == paint.hours == Decimal("8.4")
+    set_task_status(session, paint.id, "done", today=TODAY)
+    set_task_status(session, paint.id, "in_progress", today=TODAY, remaining_hours=Decimal("2"))
+    assert paint.remaining_hours == Decimal("2")
+
+
+def test_remaining_hours_stay_schedulable(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    paint = _tasks(session, unit)[in_progress["paint"].id]
+    with pytest.raises(ValueError):
+        set_task_status(
+            session, paint.id, "in_progress", today=TODAY, remaining_hours=Decimal("10000.01")
+        )
+    set_task_status(session, paint.id, "in_progress", today=TODAY, remaining_hours=Decimal("10000"))
+    # The largest accepted value still lets a change request re-schedule the work.
+    submit_change_request(
+        session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+    )
+    assert len(_baselines(session, unit)) == 2

@@ -27,7 +27,6 @@ from reno_agents.calc.costing import (
 )
 from reno_agents.calc.money import to_money
 from reno_agents.calc.schedule import (
-    MAX_TASK_WORKING_DAYS,
     ScheduleTask,
     WorkCalendar,
     build_schedule,
@@ -72,8 +71,10 @@ COST_KINDS = frozenset({"materials", "labor"})
 # A line with no labor rate is scheduled as general repairs.
 DEFAULT_TRADE = "repairs"
 MIN_TASK_HOURS = Decimal("1")
-# More remaining hours than the longest schedulable task (at 24 h a day) is a data error.
-MAX_REMAINING_HOURS = Decimal(MAX_TASK_WORKING_DAYS * 24)
+# Remaining hours above this are a data error. At the default 8 h day it is 1,250 working days,
+# well inside the schedule's limit of MAX_TASK_WORKING_DAYS, so the work can always be
+# re-scheduled (``set_task_status`` has no settings, so the cap cannot follow hours_per_day).
+MAX_REMAINING_HOURS = Decimal("10000")
 INVOICE_REF_MAX = 64
 QA_JOB_KIND = "qa_unit"
 # Set on an approved line whose SKU is no longer in the inventory file: no PO, no lead time.
@@ -283,6 +284,23 @@ def sign_po(s: Session, po_id: str, *, pm_id: str, expected_delivery: date | Non
     return po
 
 
+def start_work(s: Session, unit_id: str, *, pm_id: str) -> Stage:
+    """The unit's PM starts an approved unit that has no PO to sign. Returns the new stage.
+
+    A scope with nothing to order (only procurement-needed lines, or none) drafts no PO, so
+    ``sign_po`` can never move it on. This applies the same ``FIRST_PO_SIGNED`` event, with a
+    note saying why. ``ValueError`` while the unit has any PO: signing that one starts the work.
+    """
+    unit = _unit(s, unit_id)
+    _require_unit_pm(s, unit, pm_id)
+    has_po = s.scalars(select(PurchaseOrder.id).where(PurchaseOrder.unit_id == unit_id)).first()
+    if has_po is not None:
+        raise ValueError("this unit has a PO; signing it starts the work")
+    return apply_event(
+        s, unit_id, Event.FIRST_PO_SIGNED, actor_id=pm_id, note="started with no PO to sign"
+    )
+
+
 def set_expected_delivery(s: Session, po_id: str, delivery: date) -> PurchaseOrder:
     """Record when an issued PO's materials arrive; its unfinished tasks wait until then."""
     po = _po(s, po_id)
@@ -466,9 +484,11 @@ def set_task_status(
         task.done_on = today
         task.remaining_hours = Decimal("0")
     else:
-        task.done_on = None
         if remaining is not None:
             task.remaining_hours = remaining
+        elif task.status == "done":
+            task.remaining_hours = task.hours  # reopened with no estimate: the full task again
+        task.done_on = None
     task.status = status
     s.flush()
 
@@ -583,6 +603,8 @@ def decide_change_request(
         raise ValueError(f"change request {approval_id!r} is already {approval.decision}")
     if approval.requested_by == approver_id:
         raise PermissionError("an asset manager cannot decide their own change request")
+    if approve:
+        _require_applicable(s, approval)  # validate before the decision is written
     approval.decision = "approved" if approve else "rejected"
     approval.decided_by = approver_id
     approval.decided_at = utcnow()
@@ -607,14 +629,7 @@ def apply_change_request(
     approval = _change_approval(s, approval_id)
     if approval.decision not in _APPROVED_DECISIONS:
         raise ValueError(f"change request {approval_id!r} is not approved")
-    lines = _ordered(line for line in _change_lines(s, approval.id) if line.included)
-    if not lines or any(line.status != "proposed" for line in lines):
-        raise ValueError(f"change request {approval_id!r} is already applied")
-    if Stage(_unit(s, approval.unit_id).stage) is not Stage.IN_PROGRESS:
-        raise ValueError("a change request can only be applied to a unit in progress")
-    baselines = _baselines(s, approval.unit_id)
-    if not baselines:
-        raise ValueError(f"unit {approval.unit_id!r} has no baseline to change")
+    lines, baselines = _require_applicable(s, approval)
 
     items = _known_items(ref)
     _add_line_tasks(s, approval.unit_id, lines, items, approved_on=approved_on, ref=ref)
@@ -638,6 +653,19 @@ def apply_change_request(
     _draft_pos(s, approval.unit_id, lines, items)
     s.flush()
     return baseline
+
+
+def _require_applicable(s: Session, approval: Approval) -> tuple[list[ScopeLine], list[Baseline]]:
+    """The change's unapplied lines and the unit's baselines, or ``ValueError``."""
+    lines = _ordered(line for line in _change_lines(s, approval.id) if line.included)
+    if not lines or any(line.status != "proposed" for line in lines):
+        raise ValueError(f"change request {approval.id!r} is already applied")
+    if Stage(_unit(s, approval.unit_id).stage) is not Stage.IN_PROGRESS:
+        raise ValueError("a change request can only be applied to a unit in progress")
+    baselines = _baselines(s, approval.unit_id)
+    if not baselines:
+        raise ValueError(f"unit {approval.unit_id!r} has no baseline to change")
+    return lines, baselines
 
 
 def _change_line(
@@ -724,10 +752,20 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     """The unit's PM marks the work complete; QA is queued. Returns the new stage.
 
     Every room with approved scope needs at least one ``after`` photo or video first; otherwise
-    ``GuardFailed`` names the rooms still missing one.
+    ``GuardFailed`` names the rooms still missing one. ``ValueError`` while a change request
+    waits for the asset manager: decide it first.
     """
     unit = _unit(s, unit_id)
     _require_unit_pm(s, unit, pm_id)
+    waiting = s.scalars(
+        select(Approval.id).where(
+            Approval.unit_id == unit_id,
+            Approval.kind == "change_request",
+            Approval.decision == "pending",
+        )
+    ).first()
+    if waiting is not None:
+        raise ValueError("a change request is waiting for the asset manager; decide it first")
     issue_ids = {
         line.issue_id
         for line in s.scalars(
