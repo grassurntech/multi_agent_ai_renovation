@@ -866,7 +866,7 @@ def _fake_frames(monkeypatch: pytest.MonkeyPatch, broken: set[str] | None = None
     """Frames mode without ffmpeg: scene detection finds nothing, each frame is a tiny JPEG."""
     from reno_agents.media import adapter
 
-    def extract(path: Path, times: Any, out_dir: Path, max_px: int) -> Iterator[Any]:
+    def extract(path: Path, times: Any, out_dir: Path, max_px: int, **_: Any) -> Iterator[Any]:
         if broken and any(b in str(path) for b in broken):
             raise MediaRejected("corrupt video")
         for ts in times:
@@ -874,7 +874,7 @@ def _fake_frames(monkeypatch: pytest.MonkeyPatch, broken: set[str] | None = None
             frame.write_bytes(_jpeg())
             yield ts, frame
 
-    monkeypatch.setattr(adapter, "scene_change_times", lambda path, threshold: [])
+    monkeypatch.setattr(adapter, "scene_change_times", lambda path, threshold, **_: [])
     monkeypatch.setattr(adapter, "extract_frames", extract)
 
 

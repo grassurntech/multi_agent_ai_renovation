@@ -279,7 +279,6 @@ def test_control_room_from_fixed_list_completes(
 # --- ADV2-L3: the same bytes uploaded as 'after' come back as the 'before' row -----------------
 
 
-@_xfail("ADV2-L3", "media dedupe is per unit, not per phase: an 'after' upload returns 'before'")
 def test_same_file_as_before_and_after_is_recorded_as_after(
     session: Session, store: LocalMediaStore, settings: Settings, in_progress: tuple[Unit, str]
 ) -> None:
@@ -316,13 +315,12 @@ def _capture(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return calls
 
 
-@_xfail("ADV2-M3", "-map 0:v -c copy keeps every video stream byte-for-byte (cover art/MJPEG EXIF)")
 def test_strip_keeps_only_one_real_video_stream(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = _capture(monkeypatch)
     with pytest.raises(video.MediaRejected):
-        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4")
+        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4", codec="h264")
     args = calls[0]
     maps = [args[i + 1] for i, a in enumerate(args) if a == "-map"]
     # "0:v" also selects attached pictures (cover art / thumbnails, JPEG with EXIF) and every
@@ -331,13 +329,12 @@ def test_strip_keeps_only_one_real_video_stream(
     assert any(m in ("0:V:0", "0:v:0") for m in maps)
 
 
-@_xfail("ADV2-L5", "no -protocol_whitelist/-f before -i: input demuxer chosen by probing")
 def test_ffmpeg_inputs_pin_format_and_protocols(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = _capture(monkeypatch)
     with pytest.raises(video.MediaRejected):
-        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4")
+        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4", codec="h264")
     with pytest.raises(video.MediaRejected):
         video.probe(tmp_path / "in.mp4")
     for args in calls:
@@ -345,11 +342,11 @@ def test_ffmpeg_inputs_pin_format_and_protocols(
         assert "-protocol_whitelist" in head or "-f" in head, args
 
 
-@_xfail("ADV2-L6", "per-video ffmpeg time (61 x 120 s) exceeds job_stale_after_s (900 s)")
 def test_worst_case_frame_extraction_fits_inside_the_stale_window() -> None:
-    s = Settings()
-    worst = video.TIMEOUT_S * (1 + s.max_frames_per_video)  # scene pass + one grab per frame
-    assert worst <= s.job_stale_after_s
+    # Phase 3: the scene pass and every grab share one deadline, each ffmpeg call is cut off at
+    # it, so the worst case is the budget itself, whatever max_frames_per_video is.
+    for s in (Settings(), Settings(job_stale_after_s=60, max_frames_per_video=500)):
+        assert video.frame_budget_s(s.job_stale_after_s) <= s.job_stale_after_s / 3
 
 
 # --- held: lying model can't move the stage or store money ------------------------------------

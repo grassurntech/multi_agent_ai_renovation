@@ -2,11 +2,18 @@
 
 The type comes from the file's bytes, never its name. Every stored file is re-encoded (photos)
 or re-muxed (videos) with all metadata dropped, so no EXIF/GPS or container location survives.
+A photo keeps only its ICC colour profile, when it describes the stored pixels.
+
+Memory: a photo is decoded under ``DECODE_LOCK``, one at a time per process. While it's cleaned,
+at most two full-size copies are alive (the decoded image, then the bare copy that is encoded),
+so the peak is about twice the decoded size: ~480 MB for an 80 MP RGB photo (~640 MB with
+alpha), plus the encoded output. Uploads beyond the first wait instead of stacking up (TD-009).
 """
 
 import hashlib
 import io
 import tempfile
+import threading
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -15,7 +22,7 @@ from pathlib import Path
 from typing import Final
 
 import pillow_heif
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -32,6 +39,7 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 
 __all__ = [
     "ALLOWED",
+    "DECODE_LOCK",
     "ROOMS",
     "IngestResult",
     "MediaRejected",
@@ -51,6 +59,11 @@ ROOMS: Final = (
 PHASES: Final = frozenset({"before", "progress", "after"})
 ROOM_MAX_CHARS: Final = 40
 JPEG_QUALITY: Final = 92
+ICC_MAX_BYTES = 256 * 1024  # real profiles are KBs; anything bigger is dropped, not stored
+# One full-size image decode at a time per process (intake here, model resizing in ``adapter``).
+DECODE_LOCK: Final = threading.Lock()
+# The ICC colour space a profile must declare to describe pixels of each output mode.
+_ICC_SPACE = {"RGB": "RGB ", "RGBA": "RGB ", "L": "GRAY", "LA": "GRAY"}
 
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis"}
 _HEIF_BRANDS = {b"mif1", b"mif2", b"msf1", b"heif"}
@@ -128,7 +141,28 @@ def _check_pixels(img: Image.Image) -> None:
         raise MediaRejected(f"image has too many pixels (limit {limit:,})")
 
 
+def _icc_profile(icc: object, mode: str) -> bytes | None:
+    """``icc`` if it is a sane, parseable profile for pixels of ``mode``; otherwise ``None``.
+
+    A profile for another colour space (CMYK converted to RGB, Lab, …) would mis-colour the
+    stored pixels, and an unparseable one is junk bytes: both are dropped.
+    """
+    want = _ICC_SPACE.get(mode)
+    if want is None or not isinstance(icc, bytes) or not icc or len(icc) > ICC_MAX_BYTES:
+        return None
+    try:
+        space = ImageCms.ImageCmsProfile(io.BytesIO(icc)).profile.xcolor_space
+    except Exception:  # littlecms raises OSError/PyCMSError/… for bad bytes
+        return None
+    return icc if space == want else None
+
+
 def _clean_photo(data: bytes, mime: str) -> _Clean:
+    with DECODE_LOCK:
+        return _clean_photo_locked(data, mime)
+
+
+def _clean_photo_locked(data: bytes, mime: str) -> _Clean:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -144,21 +178,28 @@ def _clean_photo(data: bytes, mime: str) -> _Clean:
     except Exception as exc:  # Pillow raises many types for bad data (OSError, SyntaxError, …)
         raise MediaRejected("corrupt or unreadable image") from exc
 
+    raw_icc = opened.info.get("icc_profile")
     img: Image.Image = ImageOps.exif_transpose(opened)
+    if img is not opened:
+        opened.close()  # free the decoded original before the next copy (peak memory)
     out_png = mime == "image/png"
     if img.mode == "P":
         img = img.convert("RGBA")
     if not out_png and img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
-    # Copy only the pixels into a fresh image: nothing from ``info`` (EXIF, XMP, ICC, text) rides
-    # along, whatever the encoder would otherwise carry over.
+    icc = _icc_profile(raw_icc, img.mode)
+    # Copy only the pixels into a fresh image: nothing from ``info`` (EXIF, XMP, text) rides
+    # along, whatever the encoder would otherwise carry over. The checked ICC profile is the one
+    # thing passed back explicitly.
     clean = Image.new(img.mode, img.size)
     clean.paste(img)
+    img.close()
+    extra = {"icc_profile": icc} if icc is not None else {}
     buf = io.BytesIO()
     if out_png:
-        clean.save(buf, format="PNG")
+        clean.save(buf, format="PNG", **extra)
     else:
-        clean.save(buf, format="JPEG", quality=JPEG_QUALITY)
+        clean.save(buf, format="JPEG", quality=JPEG_QUALITY, **extra)
     return _Clean(
         data=buf.getvalue(),
         mime="image/png" if out_png else "image/jpeg",
@@ -202,7 +243,9 @@ def ingest_file(
     """Validate, strip and store one file. Raises ``MediaRejected`` with a plain reason.
 
     ``filename`` is only for messages: it never decides the type or the storage path. A file
-    already stored for this unit (same stripped bytes) returns the existing row.
+    already stored for this unit and phase (same stripped bytes) returns the existing row. The
+    same bytes in another phase get a row of their own that shares the stored file, so a before
+    photo re-sent as after evidence is recorded as after and the before row stays (F-4/ADV2-L3).
     """
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
@@ -216,47 +259,67 @@ def ingest_file(
 
     clean = _clean_video(data, mime) if is_video else _clean_photo(data, mime)
     sha = hashlib.sha256(clean.data).hexdigest()
-    existing = _existing(s, unit_id, sha)
+    existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return existing
 
     media_id = new_id()
-    key = f"{unit_id}/{media_id}.{_EXT[clean.mime]}"
-    store.put(key, clean.data)
-    media = Media(
-        id=media_id,
-        unit_id=unit_id,
-        phase=phase,
-        room=normalize_room(room),
-        kind=clean.kind,
-        mime=clean.mime,
-        storage_key=key,
-        sha256=sha,
-        bytes=len(clean.data),
-        width=clean.width,
-        height=clean.height,
-        duration_s=clean.duration_s,
-        uploaded_by=uploader_id,
-    )
+    shared_key = _stored_key(s, unit_id, sha)
+    key = shared_key or f"{unit_id}/{media_id}.{_EXT[clean.mime]}"
+    if shared_key is None:
+        store.put(key, clean.data)
+
+    def discard() -> None:
+        # Only a file this call wrote: a shared one belongs to the other phase's row too.
+        if shared_key is None:
+            store.delete(key)
+
     # A savepoint per file: a failed insert undoes only this file, never earlier ones.
     try:
+        media = Media(
+            id=media_id,
+            unit_id=unit_id,
+            phase=phase,
+            room=normalize_room(room),
+            kind=clean.kind,
+            mime=clean.mime,
+            storage_key=key,
+            sha256=sha,
+            bytes=len(clean.data),
+            width=clean.width,
+            height=clean.height,
+            duration_s=clean.duration_s,
+            uploaded_by=uploader_id,
+        )
         with s.begin_nested():
             s.add(media)
     except IntegrityError:
-        store.delete(key)
-        # Lost a race with another upload of the same file: return the row that won.
-        winner = _existing(s, unit_id, sha)
+        discard()
+        # Lost a race with another upload of the same file and phase: return the row that won.
+        winner = _existing(s, unit_id, sha, phase)
         if winner is None:
             raise
         return winner
     except BaseException:
-        store.delete(key)
+        discard()
         raise
     return media
 
 
-def _existing(s: Session, unit_id: str, sha: str) -> Media | None:
-    return s.scalar(select(Media).where(Media.unit_id == unit_id, Media.sha256 == sha))
+def _existing(s: Session, unit_id: str, sha: str, phase: str) -> Media | None:
+    return s.scalar(
+        select(Media).where(Media.unit_id == unit_id, Media.sha256 == sha, Media.phase == phase)
+    )
+
+
+def _stored_key(s: Session, unit_id: str, sha: str) -> str | None:
+    """The storage key of these bytes if any phase of this unit already stored them."""
+    return s.scalar(
+        select(Media.storage_key)
+        .where(Media.unit_id == unit_id, Media.sha256 == sha)
+        .order_by(Media.created_at, Media.id)
+        .limit(1)
+    )
 
 
 @dataclass

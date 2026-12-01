@@ -44,11 +44,11 @@ def _photo() -> bytes:
     return buf.getvalue()
 
 
-def test_after_upload_identical_to_a_before_photo_is_reported_stored_as_before(
+def test_after_upload_identical_to_a_before_photo_is_stored_as_after(
     session: Session, unit: Unit, settings: Settings
 ) -> None:
-    """F-4 repro: the per-unit dedup ignores phase and room. An ``after`` upload whose bytes match a
-    ``before`` photo comes back in ``stored`` (no rejection) but is the ``before`` row."""
+    """F-4 (fixed in Phase 3): dedup is per unit and phase. An ``after`` upload whose bytes match
+    a ``before`` photo gets its own ``after`` row with its own room; the before row stays."""
     store = LocalMediaStore(settings.media_root)
     data = _photo()
     ingest_many(
@@ -71,14 +71,9 @@ def test_after_upload_identical_to_a_before_photo_is_reported_stored_as_before(
     )
     assert result.rejected == []
     assert len(result.stored) == 1
-    assert result.stored[0].phase == "before" and result.stored[0].room == "Kitchen"
+    assert result.stored[0].phase == "after" and result.stored[0].room == "Bath 1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-4: a duplicate of media in another phase/room is reported as stored instead of "
-    "rejected with a reason (the caller cannot tell no 'after' media was added)",
-)
 def test_after_upload_identical_to_before_is_rejected_with_reason(
     session: Session, unit: Unit, settings: Settings
 ) -> None:
