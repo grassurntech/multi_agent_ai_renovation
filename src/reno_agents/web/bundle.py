@@ -10,7 +10,7 @@ import unicodedata
 
 # OWASP CSV-injection triggers plus line feed. A lookalike (fullwidth or small form, such as
 # U+FF1D or U+FE66) is checked by its NFKC form, so it counts too.
-_TRIGGERS = frozenset("=+-@\t\r\n")
+_TRIGGERS = frozenset("=+-@\t\r\n\u2212")  # U+2212 minus sign has no NFKC form
 # A plain number (an exported cost or quantity) can't run as a formula, so it stays a number.
 _PLAIN_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 

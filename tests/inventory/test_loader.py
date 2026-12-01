@@ -149,7 +149,6 @@ def test_zero_width_prefixed_formula_refused(payload: str) -> None:
         "+5% sheen",
         "- see note",
         "-20F rated (outdoor)",
-        "+5% sheen (eggshell)",
         "- see note [2]",
         "-20/+40C range",
         "-",
@@ -183,6 +182,14 @@ def test_minus_twenty_f_rated_accepted(spec: str) -> None:
         "-1 HYPERLINK(1)",
         "@Home (series)",
         "@Home[1]",
+        "+5% sheen (eggshell)",  # "fix the file": a word then a bracket after +/-
+        "- see note (2)",
+        "- HYPERLINK (1)",
+        "+ WEBSERVICE\u00a0(1)",
+        "-1/HYPERLINK (1)",
+        "-1/\u0413\u0418\u041f\u0415\u0420\u0421\u0421\u042b\u041b\u041a\u0410(1)",
+        "-1 \u0412\u0415\u0411\u0421\u041b\u0423\u0416\u0411\u0410(1)",
+        "-1E5 SUM (1)",
     ],
 )
 def test_formula_like_leading_symbol_refused(spec: str) -> None:
@@ -267,6 +274,7 @@ def test_exactly_max_errors_are_all_kept() -> None:
         ("Paint \U0001f642" + "\ufe01\ufe02\ufe03" * 30, "Paint \U0001f642"),  # variation selectors
         ("Paint" + "\U000e0101" * 20, "Paint"),
         ("Egg\u034fshell", "Eggshell"),  # combining grapheme joiner
+        ("Egg\u180bshell\u17b4", "Eggshell"),  # Mongolian and Khmer invisible marks
     ],
 )
 def test_hidden_payload_characters_removed(spec: str, stored: str) -> None:

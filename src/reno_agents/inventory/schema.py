@@ -41,15 +41,19 @@ _JOINERS = frozenset("\u200c\u200d")
 _INVISIBLE_OTHER = frozenset(
     {chr(c) for c in range(0xFE00, 0xFE10)}
     | {chr(c) for c in range(0xE0100, 0xE01F0)}
-    | set("\u034f\u115f\u1160\u2800\u3164\uffa0")
+    | set("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0")
 )
 # U+2028/U+2029 (categories Zl/Zp) are line breaks that aren't control characters.
 _LINE_BREAK_CATEGORIES = frozenset({"Zl", "Zp"})
 # Characters a formula needs for DDE (cmd|...), an external reference ([book]Sheet!A1) or a
 # comparison. A cell starting with + - or @ is refused if it holds any of them.
 _FORMULA_ACTIVE = frozenset("|!=")
-# A function call: a name directly followed by "(". "rated (outdoor)" has a space, so it isn't.
-_FUNCTION_CALL = re.compile(r"[A-Za-z0-9_.]\(")
+# A function call: a name (in any script: localized spreadsheets translate function names), then
+# "(" with or without spaces between.
+_FUNCTION_CALL = re.compile(r"\w\s*\(")
+# A leading number with a letter stuck to it (-20F, not the exponent e) can't be parsed as a
+# formula by any spreadsheet, so a function-like bracket later in the cell is harmless.
+_UNPARSEABLE_START = re.compile(r"^[+-]\s*[0-9][0-9.,]*[^\W\deE_]")
 # A signed number followed by an operator reads as arithmetic: +1+1, -2 +3. Not "/": a range
 # like -20/+40C is common, and division alone can't do harm.
 _SIGNED_ARITHMETIC = re.compile(r"^[+-]\s*[0-9.,]*[0-9]\s*[-+*^&<>]")
@@ -98,22 +102,22 @@ def text_key(value: str) -> str:
 def formula_problem(value: str) -> str | None:
     """Why ``value`` (already trimmed) could run as a spreadsheet formula, or ``None``.
 
-    Refused: a leading ``=``; ``+``/``-``/``@`` with ``|``, ``!`` or ``=`` anywhere, a function
-    call (``NAME(``) or arithmetic after a leading number (``+1+1``); ``+``/``-`` before a letter
-    or ``(``; ``@`` before anything but a letter, or with any bracket. Accepted: ``-20F rated``,
-    ``-20F rated (outdoor)``, ``+5% sheen``, ``- see note [2]``, ``-`` alone, ``@Home series``.
-    Exports still escape every cell (``web.bundle.safe_csv_cell``).
+    Refused: a leading ``=``; ``+``/``-``/``@`` with ``|``, ``!`` or ``=`` anywhere, or arithmetic
+    after a leading number (``+1+1``); a function call (a word then ``(``, in any script, spaces
+    allowed) unless the cell starts with a number glued to a letter (``-20F``), which no
+    spreadsheet parses; ``+``/``-`` before a letter or ``(``; ``@`` before anything but a letter,
+    or with any bracket. Accepted: ``-20F rated``, ``-20F rated (outdoor)``, ``+5% sheen``,
+    ``- see note [2]``, ``-`` alone, ``@Home series``. Refused, "fix the file":
+    ``+5% sheen (eggshell)``. Exports still escape every cell (``web.bundle.safe_csv_cell``).
     """
     first = value[:1]
     if first == "=":
         return FORMULA_MESSAGE
     if first not in ("+", "-", "@"):
         return None
-    if (
-        any(ch in _FORMULA_ACTIVE for ch in value)
-        or _FUNCTION_CALL.search(value)
-        or _SIGNED_ARITHMETIC.match(value)
-    ):
+    if any(ch in _FORMULA_ACTIVE for ch in value) or _SIGNED_ARITHMETIC.match(value):
+        return FORMULA_MESSAGE
+    if _FUNCTION_CALL.search(value) and not _UNPARSEABLE_START.match(value):
         return FORMULA_MESSAGE
     rest = value[1:]
     if first == "@":

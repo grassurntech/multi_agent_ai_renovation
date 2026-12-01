@@ -26,6 +26,7 @@ from reno_agents.web.bundle import safe_csv_cell
         "\x1c=1",
         "\u00a0=1",
         "-5\n",
+        "\u2212HYPERLINK(1)",  # minus sign
     ],
 )
 def test_safe_csv_cell_neutralises_formula(value: str) -> None:
