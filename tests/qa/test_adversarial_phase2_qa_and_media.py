@@ -44,7 +44,7 @@ from test_qa_review import (  # noqa: E402,F401  (fixtures are used by name)
 from reno_agents.config import Settings  # noqa: E402
 from reno_agents.db.models import Baseline, Media, QaReport, Unit  # noqa: E402
 from reno_agents.domain.enums import Event, LineVerdict, QaResult, Stage  # noqa: E402
-from reno_agents.domain.lifecycle import TransitionContext  # noqa: E402
+from reno_agents.domain.lifecycle import InvalidTransition, TransitionContext  # noqa: E402
 from reno_agents.media import video  # noqa: E402
 from reno_agents.media.intake import ingest_file  # noqa: E402
 from reno_agents.media.store import LocalMediaStore  # noqa: E402
@@ -101,10 +101,6 @@ def test_qa_rows_keep_their_column_count_with_hostile_text(
     assert issue_row.count("|") == 2, issue_row  # id | room | description
 
 
-@_xfail(
-    "ADV2-M1 residual",
-    "columns are fixed ('|' becomes '/'), but a field label typed inside a description is kept",
-)
 def test_qa_line_row_has_one_installed_label_with_hostile_text(
     session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
 ) -> None:
@@ -171,38 +167,42 @@ def test_other_units_real_ids_and_spelling_tricks_are_ignored(
 # --- ADV2-L1/L2: decide_qa note and flag guards -------------------------------------------------
 
 
-@_xfail("ADV2-L1", "an invisible-only note satisfies 'passing a flagged report needs a note'")
 @pytest.mark.parametrize("note", ["​", "⁠‍", "﻿", "⠀"])
 def test_invisible_note_cannot_pass_flagged_report(
-    session: Session, world: World, flagged: QaReport, note: str
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference, note: str
 ) -> None:
     with pytest.raises(ValueError, match="note"):
         decide_qa(
-            session, world.unit.id, reviewer_id=world.reviewer.id, passed=True, note=note,
-            today=TODAY,
+            session, world.unit.id, report_id=flagged.id, reviewer_id=world.reviewer.id,
+            passed=True, note=note, today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
 
 
-def test_passed_flag_must_be_a_bool(session: Session, world: World, flagged: QaReport) -> None:
+def test_passed_flag_must_be_a_bool(
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
+) -> None:
     with pytest.raises((TypeError, ValueError)):
         decide_qa(
-            session, world.unit.id, reviewer_id=world.reviewer.id,
+            session, world.unit.id, report_id=flagged.id, reviewer_id=world.reviewer.id,
             passed="false",  # type: ignore[arg-type]
-            note="looked at it", today=TODAY,
+            note="looked at it", today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
     session.refresh(world.unit)
     assert world.unit.stage == Stage.QA_REVIEW.value
 
 
 def test_pm_with_reviewer_role_and_no_assignment_cannot_self_review(
-    session: Session, world: World, flagged: QaReport
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
 ) -> None:
     w = world
     w.pm.roles = ["qa_reviewer", "pm", "asset_manager"]
     w.unit.pm_user_id = None
     session.flush()
     with pytest.raises(PermissionError):
-        decide_qa(session, w.unit.id, reviewer_id=w.pm.id, passed=False, note=None, today=TODAY)
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=w.pm.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
 
 
 # --- ADV2-M2: rooms from intake can never match issue rooms -------------------------------------
@@ -378,7 +378,6 @@ def test_all_done_answer_cannot_move_past_qa_review(
 # --- ADV2-L7: the reviewer can't name the report they decided on ------------------------------
 
 
-@_xfail("ADV2-L7", "decide_qa applies to the newest pending report, not the one reviewed")
 def test_fail_decision_is_bound_to_the_report_the_reviewer_saw(
     session: Session,
     world: World,
@@ -394,10 +393,13 @@ def test_fail_decision_is_bound_to_the_report_the_reviewer_saw(
     model_override(all_done(w))
     rerun = run_qa(session, store, w.unit.id, settings=settings, ref=ref)
     assert rerun.result == QaResult.PASS_.value
-    decide_qa(
-        session, w.unit.id, reviewer_id=w.reviewer.id, passed=False, note="see report",
-        today=TODAY,
-    )  # fmt: skip
+    # The fail names the report the reviewer saw; it was superseded, so nothing lands on the
+    # clean re-run (ADV2-L7 fixed in phase 3 Task 6: the reviewer must reload).
+    with pytest.raises(InvalidTransition, match="the QA report changed; reload"):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=w.reviewer.id, passed=False,
+            note="see report", today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
     session.refresh(flagged)
-    # The fail lands on the clean re-run: no rework task for the lines the reviewer saw.
-    assert flagged.decision == "failed"
+    session.refresh(rerun)
+    assert (flagged.decision, rerun.decision) == ("superseded", "pending")

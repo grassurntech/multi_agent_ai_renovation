@@ -114,6 +114,9 @@ def _submit_scope(ctx: TransitionContext) -> Stage:
 def _complete_work(ctx: TransitionContext) -> Stage:
     if ctx.rooms_missing_after_media is None:
         raise GuardFailed(["the 'after' media check per room is required to complete work"])
+    if not isinstance(ctx.rooms_missing_after_media, (set, frozenset)):
+        # A falsy non-set ("", 0, False, []) must not read as "no rooms missing" (TD-003).
+        raise TypeError("rooms_missing_after_media must be a set of room names")
     if ctx.rooms_missing_after_media:
         rooms = ", ".join(sorted(ctx.rooms_missing_after_media))
         raise GuardFailed([f"no 'after' media yet for rooms with approved scope: {rooms}"])

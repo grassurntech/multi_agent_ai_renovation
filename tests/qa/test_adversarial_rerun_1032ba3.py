@@ -15,10 +15,6 @@ from reno_agents.calc import alerts, qa_metrics
 from reno_agents.domain.enums import LineVerdict, QaResult, Severity, Tier
 from reno_agents.domain.tiers import apply_floor, load_tier_rules
 
-LOW = pytest.mark.xfail(
-    strict=True, reason="Deferred Low from QA re-check of 1032ba3; see tech-debt tracker"
-)
-
 Z = Decimal(0)
 ROOT = Path(__file__).resolve().parents[2]
 RULES = load_tier_rules(ROOT / "config" / "tier_rules.toml")
@@ -195,15 +191,15 @@ def test_swap_lookalikes_never_excuse_the_line(swaps: object) -> None:
     assert out.result is not QaResult.PASS_, f"{swaps!r} excused an unrecorded swap"
 
 
-@LOW
 def test_swap_generator_genuine_swap() -> None:
-    # A one-shot iterable is consumed by the subset check; then the real swap is not seen.
-    out = _outcome(
-        approved_costs={"vanity": Decimal(900), "faucet": Decimal(100)},
-        verdicts={"vanity": "done_different_item", "faucet": "done_as_specified"},
-        recorded_swaps=(x for x in ["vanity"]),
-    )
-    assert out.result is QaResult.PASS_
+    # A one-shot iterable would be consumed by the subset check, hiding the real swap: it is
+    # refused with a clear TypeError (TD-003, phase 3 Task 6).
+    with pytest.raises(TypeError, match="recorded_swaps"):
+        _outcome(
+            approved_costs={"vanity": Decimal(900), "faucet": Decimal(100)},
+            verdicts={"vanity": "done_different_item", "faucet": "done_as_specified"},
+            recorded_swaps=(x for x in ["vanity"]),
+        )
 
 
 def test_unhashable_verdict_value_is_valueerror() -> None:
@@ -211,9 +207,9 @@ def test_unhashable_verdict_value_is_valueerror() -> None:
         _outcome(verdicts={"kitchen": ["missing"]})
 
 
-@LOW
 def test_none_recorded_swaps_is_valueerror() -> None:
-    with pytest.raises(ValueError):
+    # TD-003 decision (phase 3 Task 6): a clear TypeError naming the argument.
+    with pytest.raises(TypeError, match="recorded_swaps"):
         _outcome(recorded_swaps=None)
 
 
@@ -235,11 +231,11 @@ def test_overspend_alert_independent_of_caller_precision() -> None:
     assert any(e.kind == "overspend" for e in esc), "10.01% over budget not alerted at prec=3"
 
 
-@LOW
 def test_overspend_alert_huge_budget_digits() -> None:
     d = date(2026, 1, 5)
     budget = Decimal("1" + "0" * 29)
-    spend = budget + budget / 10 + Decimal("0.01")
+    with decimal.localcontext(decimal.Context(prec=60)):  # 28 digits would round off the 0.01
+        spend = budget + budget / 10 + Decimal("0.01")
     esc = alerts.evaluate_unit(
         "u1",
         today=d,
@@ -252,7 +248,6 @@ def test_overspend_alert_huge_budget_digits() -> None:
     assert any(e.kind == "overspend" for e in esc)
 
 
-@LOW
 def test_qa_scope_beyond_fixed_precision() -> None:
     # Costs with > 60 significant digits: 10% + 1e-70 of scope is deviating.
     a = Decimal("10." + "0" * 69 + "1")

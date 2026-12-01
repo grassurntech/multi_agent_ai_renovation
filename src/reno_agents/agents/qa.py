@@ -10,29 +10,52 @@ The model only supplies judgements. ``services.qa_review`` matches them to the r
 result comes from ``calc.qa_metrics.qa_outcome``. Nothing the model says can move the unit.
 """
 
+from collections.abc import Callable
+from typing import Annotated
+
 from google.adk.agents import LlmAgent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, build_model
 from reno_agents.domain.enums import LineVerdict
+
+NOTE_MAX = 400
+SUMMARY_MAX = 1500
+
+
+def _clip(limit: int) -> Callable[[object], object]:
+    """Clip over-long text instead of rejecting the whole answer (F-5); ``None`` is ``""``.
+
+    Anything that isn't text is left for the ``str`` check to reject.
+    """
+
+    def clip(value: object) -> object:
+        if value is None:
+            return ""
+        return value[:limit] if isinstance(value, str) else value
+
+    return clip
+
+
+Note = Annotated[str, BeforeValidator(_clip(NOTE_MAX)), Field(max_length=NOTE_MAX)]
 
 
 class LineVerdictOut(BaseModel):
     line_id: str
     verdict: LineVerdict
-    note: str = Field(default="", max_length=400)
+    note: Note = ""
 
 
 class PhotoResultOut(BaseModel):
     issue_id: str
     resolved_as_planned: bool | None
-    note: str = Field(default="", max_length=400)
+    note: Note = ""
 
 
 class QaAgentOutput(BaseModel):
     lines: list[LineVerdictOut]
     photos: list[PhotoResultOut]
-    summary: str = Field(max_length=1500)
+    summary: Annotated[str, BeforeValidator(_clip(SUMMARY_MAX)), Field(max_length=SUMMARY_MAX)]
 
 
 # A plain string with no "{" or "}": ADK fills {name} placeholders in instructions from state.

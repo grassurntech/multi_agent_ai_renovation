@@ -407,7 +407,17 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     assert {v["verdict"] for v in report.line_verdicts} == {LineVerdict.DONE_AS_SPECIFIED.value}
 
     # 9. The QA reviewer passes it → ready to lease.
-    stage = decide_qa(s, unit_id, reviewer_id=reviewer.id, passed=True, note=None, today=finish)
+    stage = decide_qa(
+        s,
+        unit_id,
+        report_id=report.id,
+        reviewer_id=reviewer.id,
+        passed=True,
+        note=None,
+        today=finish,
+        settings=settings,
+        ref=ref,
+    )
     assert stage == Stage.READY_TO_LEASE
     s.commit()
 

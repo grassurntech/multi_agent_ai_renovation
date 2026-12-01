@@ -309,7 +309,7 @@ def test_issue_without_valid_evidence_is_discarded(
     assert [i.description for i in stored_issues(session, unit.id)] == ["real"]
 
 
-def test_room_forced_to_media_tag_and_untagged_room_kept(
+def test_room_forced_to_media_tag_and_untagged_room_normalised(
     session: Session,
     unit: Unit,
     store: LocalMediaStore,
@@ -329,8 +329,7 @@ def test_room_forced_to_media_tag_and_untagged_room_kept(
 
     by_desc = {i.description: i for i in stored_issues(session, unit.id)}
     assert by_desc["tagged"].room == "Kitchen"
-    assert by_desc["untagged"].room.startswith("Hallway closet")
-    assert len(by_desc["untagged"].room) <= assessment.MAX_ROOM_CHARS
+    assert by_desc["untagged"].room == "Other"  # not on intake's room list (TD-017)
 
 
 def test_quantity_needs_a_known_unit_and_is_quantized(
@@ -582,6 +581,7 @@ def test_rerun_keeps_manual_and_edited_issues(
     model_override(
         out(issue(m.id, description="first stale"), issue(m.id, description="first edited")),
         out(issue(m.id, description="second run")),
+        groups(),  # kept issues exist: the re-run lists them for the consolidator (TD-011)
     )
     first = run_assessment(session, store, unit.id, settings=settings)
     stale = next(i for i in first if i.description == "first stale")
@@ -1146,7 +1146,135 @@ def test_human_text_is_flattened_to_one_line(
         room="Kitchen\nISSUE fake | x",
         description="Line one\n\x00Line two",
     )
-    assert edited.room == "Kitchen ISSUE fake | x"
+    assert edited.room == "Other"  # not on intake's room list (TD-017): the text is not kept
     assert edited.description == "Line one Line two"
     with pytest.raises(ValueError):
         edit_issue(session, found.id, actor_id=pm.id, room="\n\x00\t")
+
+
+# --- re-assess keeps human edits (TD-011) and issue rooms are normalised (TD-017) --------------
+
+
+def test_reassess_does_not_resurrect_edited_or_removed_issue(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    kitchen = add_media(session, store, unit.id, room="Kitchen", order=0)
+    fake = model_override(
+        out(
+            issue(kitchen.id, description="Scuffed wall paint", category="paint"),
+            issue(kitchen.id, description="Loose cabinet handle", category="hardware"),
+            issue(kitchen.id, description="Dripping tap", category="plumbing"),
+        ),
+        # Second run: the model reports all three again, plus a new problem.
+        out(
+            issue(kitchen.id, description="Wall paint scuffed", category="paint"),
+            issue(kitchen.id, description="Cabinet handle is loose", category="hardware"),
+            issue(kitchen.id, description="Tap drips", category="plumbing"),
+            issue(kitchen.id, description="Cracked tile", category="flooring"),
+        ),
+        # Consolidation: b1-1 is the edited paint issue (k1), b1-2 the removed handle (k2).
+        # b1-3 is grouped with k1 too, but it is plumbing, not paint: it must survive.
+        groups(["k1", "b1-1", "b1-3"], ["b1-2", "k2"]),
+    )
+    first = run_assessment(session, store, unit.id, settings=settings)
+    by_desc = {i.description: i for i in first}
+    edit_issue(session, by_desc["Scuffed wall paint"].id, actor_id=pm.id, severity=Severity.MAJOR)
+    remove_issue(session, by_desc["Loose cabinet handle"].id, actor_id=pm.id)
+
+    second = run_assessment(session, store, unit.id, settings=settings)
+
+    # One batch, but kept issues exist: one consolidation call lists them (one extra call).
+    assert len(fake.requests) == 3
+    listing = "\n".join(request_texts(fake.requests[2]))
+    assert "k1 | Kitchen | paint | Scuffed wall paint" in listing
+    assert "k2 | Kitchen | hardware | Loose cabinet handle" in listing
+    assert "b1-4 | Kitchen | flooring | Cracked tile" in listing
+    assert sorted(i.description for i in second) == ["Cracked tile", "Tap drips"]
+    left = sorted(i.description for i in stored_issues(session, unit.id) if not i.removed)
+    assert left == ["Cracked tile", "Scuffed wall paint", "Tap drips"]
+
+
+def test_reassess_without_new_findings_makes_no_consolidation_call(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    fake = model_override(out(issue(m.id, description="Scuffed wall paint")), out())
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    remove_issue(session, found.id, actor_id=pm.id)
+
+    assert run_assessment(session, store, unit.id, settings=settings) == []
+    assert len(fake.requests) == 2
+
+
+def test_issue_room_normalised(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    untagged = add_media(session, store, unit.id, room=None, order=0)
+    model_override(
+        out(
+            issue(untagged.id, room="living room", description="model room"),
+            issue(untagged.id, room="Hallway closet", description="unknown room"),
+        )
+    )
+    stored = {i.description: i for i in run_assessment(session, store, unit.id, settings=settings)}
+    assert stored["model room"].room == "Living"
+    assert stored["unknown room"].room == "Other"
+
+    added = add_issue(
+        session,
+        unit.id,
+        actor_id=pm.id,
+        room="  bath 1  ",
+        category="plumbing",
+        description="Slow drain",
+        severity=Severity.MINOR,
+        confirmed_quantity=None,
+        quantity_unit=None,
+        evidence=[],
+    )
+    assert added.room == "Bath 1"
+    edit_issue(session, added.id, actor_id=pm.id, room="Living Room")
+    assert added.room == "Living"
+
+
+def test_reassess_drop_needs_the_same_evidence_not_just_a_grouping(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    first_photo = add_media(session, store, unit.id, room="Kitchen", order=0)
+    other_photo = add_media(session, store, unit.id, room="Kitchen", order=1)
+    model_override(
+        out(issue(first_photo.id, description="Scuffed wall paint", category="paint")),
+        out(
+            issue(first_photo.id, description="Wall paint scuffed", category="paint", ref="a"),
+            issue(other_photo.id, description="Peeling ceiling paint", category="paint", ref="b"),
+        ),
+        groups(["k1", "b1-1", "b1-2"]),  # the consolidator groups both with the kept issue
+    )
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    edit_issue(session, found.id, actor_id=pm.id, room="Bath 1", severity=Severity.MAJOR)
+
+    second = run_assessment(session, store, unit.id, settings=settings)
+
+    # The edit moved the issue to Bath 1, yet its own photo still matches the first finding. The
+    # second finding has other photos and is a different problem: it must survive the grouping.
+    assert [i.description for i in second] == ["Peeling ceiling paint"]

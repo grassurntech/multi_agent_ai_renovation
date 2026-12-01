@@ -355,8 +355,9 @@ def test_qa_fail_rework_loop_reaches_ready_to_lease(
     assert report.result == QaResult.FLAGGED.value
 
     stage = decide_qa(
-        s, w.unit_id, reviewer_id=w.reviewer.id, passed=False, note="redo", today=finish
-    )
+        s, w.unit_id, report_id=report.id, reviewer_id=w.reviewer.id, passed=False,
+        note="redo", today=finish, settings=settings, ref=w.ctx.ref,
+    )  # fmt: skip
     assert stage == Stage.IN_PROGRESS
     s.commit()
     rework = list(s.scalars(select(Task).where(Task.unit_id == w.unit_id, Task.rework.is_(True))))
@@ -389,10 +390,13 @@ def test_qa_fail_rework_loop_reaches_ready_to_lease(
     stage = decide_qa(
         s,
         w.unit_id,
+        report_id=second.id,
         reviewer_id=w.reviewer.id,
         passed=True,
         note=None if second.result == QaResult.PASS_.value else "late but done",
         today=later,
+        settings=settings,
+        ref=w.ctx.ref,
     )
     assert stage == Stage.READY_TO_LEASE
 
@@ -514,7 +518,10 @@ def test_change_line_without_issue_is_judged_and_daily_run_handles_rework(
     assert verdicts[change.id] == "missing"
     assert report.budget_approved == latest.approved_budget
 
-    decide_qa(s, w.unit_id, reviewer_id=w.reviewer.id, passed=False, note="no", today=finish)
+    decide_qa(
+        s, w.unit_id, report_id=report.id, reviewer_id=w.reviewer.id, passed=False, note="no",
+        today=finish, settings=settings, ref=w.ctx.ref,
+    )  # fmt: skip
     s.commit()
     rework = s.scalars(select(Task).where(Task.unit_id == w.unit_id, Task.rework)).one()
     assert rework.scope_line_id == change.id and rework.status == "not_started"

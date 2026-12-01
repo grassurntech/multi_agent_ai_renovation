@@ -16,11 +16,6 @@ APPROVED = {"kitchen": Decimal(100)}
 DONE = {"kitchen": LineVerdict.DONE_AS_SPECIFIED}
 
 
-LOW = pytest.mark.xfail(
-    strict=True, reason="Deferred Low from adversarial re-check of 3405585; see tech-debt tracker"
-)
-
-
 def _photo_outcome(recorded: list[str], photo_results: object) -> qa_metrics.QaOutcome:
     return qa_metrics.qa_outcome(
         approved_costs=APPROVED,
@@ -62,7 +57,6 @@ class TestPhotoIterable:
 
 
 # --- Low: a zero-cost deviating line is invisible once any priced line exists ---------------
-@LOW
 def test_zero_cost_missing_line_is_seen_alongside_priced_lines() -> None:
     # Comment at qa_metrics._scope_raw says the zero-cost fallback exists "so missing work is
     # still seen", but it only applies when *every* verifiable line is zero-cost.

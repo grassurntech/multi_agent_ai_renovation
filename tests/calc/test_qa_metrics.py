@@ -211,3 +211,127 @@ def test_outcome_lists_not_verifiable_lines_and_budget_timeline_figures() -> Non
     assert o.budget == Decimal("-3.50")
     assert o.timeline == Decimal("4.01")  # shown rounded up, like the other figures
     assert o.result is QaResult.NEEDS_EVIDENCE
+
+
+# --- TD-003 edge cases (phase 3 Task 6) ---------------------------------------------------------
+
+SWAP_COSTS = {"L1": Decimal("100")}
+SWAP_VERDICTS = {"L1": V.DONE_DIFFERENT_ITEM}
+
+
+def _swap_outcome(recorded_swaps: object) -> QaOutcome:
+    return qa_outcome(
+        approved_costs=SWAP_COSTS,
+        verdicts=SWAP_VERDICTS,
+        recorded_issues=["i"],
+        photo_results={"i": True},
+        budget=Z,
+        timeline=Z,
+        recorded_swaps=recorded_swaps,  # type: ignore[arg-type]
+    )
+
+
+def test_recorded_swaps_none_is_a_clear_type_error() -> None:
+    with pytest.raises(TypeError, match="recorded_swaps"):
+        _swap_outcome(None)
+
+
+@pytest.mark.parametrize(
+    "one_shot", [lambda: (x for x in ["L1"]), lambda: iter(["L1"]), lambda: map(str, ["L1"])]
+)
+def test_recorded_swaps_generator_is_refused(one_shot: "object") -> None:
+    # A one-shot iterator would be emptied by the subset check, hiding the swap: refuse it.
+    with pytest.raises(TypeError, match="recorded_swaps"):
+        _swap_outcome(one_shot())  # type: ignore[operator]
+
+
+def test_recorded_swaps_collections_still_accepted() -> None:
+    for swaps in (["L1"], ("L1",), {"L1"}, frozenset({"L1"}), {"L1": True}.keys()):
+        assert _swap_outcome(swaps).result is QaResult.PASS_
+
+
+def test_zero_cost_deviating_line_counts_beside_priced_lines() -> None:
+    out = qa_outcome(
+        approved_costs={"paint": Decimal("100"), "smoke-detector": Z},
+        verdicts={"paint": V.DONE_AS_SPECIFIED, "smoke-detector": V.MISSING},
+        recorded_issues=["i"],
+        photo_results={"i": True},
+        budget=Z,
+        timeline=Z,
+    )
+    assert out.result is QaResult.FLAGGED and "scope" in out.flags
+    assert out.scope == Decimal("100.00")  # 1 of 1 zero-cost lines deviates
+
+
+def test_zero_cost_lines_are_counted_among_themselves() -> None:
+    # One of eleven zero-cost lines missing is 9.09%: under the threshold, like the all-zero case.
+    costs = {"paint": Decimal("100")} | {f"z{i}": Z for i in range(11)}
+    verdicts = {k: V.DONE_AS_SPECIFIED for k in costs} | {"z0": V.MISSING}
+    out = qa_outcome(
+        approved_costs=costs,
+        verdicts=verdicts,
+        recorded_issues=["i"],
+        photo_results={"i": True},
+        budget=Z,
+        timeline=Z,
+    )
+    assert out.result is QaResult.PASS_
+    assert out.scope == Decimal("9.10")
+
+
+def test_timeline_from_date_min_is_value_error() -> None:
+    with pytest.raises(ValueError):
+        timeline_deviation(date.min, date(2026, 1, 1), date(2026, 1, 2), WorkCalendar())
+
+
+def test_threshold_check_ignores_caller_precision() -> None:
+    from decimal import Context, localcontext
+
+    with localcontext(Context(prec=3)):
+        out = run_qa([L("100", V.DONE_AS_SPECIFIED)], threshold=Decimal("10"))
+    assert out.result is QaResult.PASS_
+
+
+def test_scope_beyond_sixty_digits_is_exact() -> None:
+    a = Decimal("10." + "0" * 69 + "1")  # 10% + 1e-70 of the scope deviates
+    b = Decimal(100) - a
+    out = qa_outcome(
+        approved_costs={"a": a, "b": b},
+        verdicts={"a": V.MISSING, "b": V.DONE_AS_SPECIFIED},
+        recorded_issues=["i"],
+        photo_results={"i": True},
+        budget=Z,
+        timeline=Z,
+    )
+    assert out.result is QaResult.FLAGGED
+    assert out.scope == Decimal("10.01")  # never shown as exactly on the threshold
+
+
+def test_scope_cost_with_absurd_exponent_is_value_error() -> None:
+    with pytest.raises(ValueError):
+        qa_outcome(
+            approved_costs={"a": Decimal("1E+999999"), "b": Decimal("1")},
+            verdicts={"a": V.MISSING, "b": V.DONE_AS_SPECIFIED},
+            recorded_issues=["i"],
+            photo_results={"i": True},
+            budget=Z,
+            timeline=Z,
+        )
+
+
+def test_shown_figures_ignore_caller_precision() -> None:
+    from decimal import Context, localcontext
+
+    a, b = Decimal("10.0001"), Decimal("89.9999")  # 10.0001% deviates: over the threshold
+    with localcontext(Context(prec=3)):
+        out = qa_outcome(
+            approved_costs={"a": a, "b": b},
+            verdicts={"a": V.MISSING, "b": V.DONE_AS_SPECIFIED},
+            recorded_issues=["i"],
+            photo_results={"i": True},
+            budget=Z,
+            timeline=Z,
+        )
+        assert photo_deviation([False, False, True]) == Decimal("66.67")
+    assert out.result is QaResult.FLAGGED
+    assert out.scope == Decimal("10.01")
