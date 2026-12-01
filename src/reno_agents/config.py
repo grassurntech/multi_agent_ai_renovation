@@ -6,15 +6,18 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import available_timezones
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 from reno_agents.domain.enums import Grade
 
 DEFAULT_SECRET_KEY = "changeme"
 MIN_PROD_SECRET_CHARS = 32
+MIN_PROD_SECRET_DISTINCT = 8
+MIN_PROD_CRON_TOKEN_CHARS = 32
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -22,6 +25,17 @@ def _split_comma_list(value: Any) -> Any:
     if isinstance(value, str):
         return [part.strip() for part in value.split(",") if part.strip()]
     return value
+
+
+@lru_cache
+def _known_timezones() -> frozenset[str]:
+    # From the bundled ``tzdata`` package where the OS has none, so every platform agrees.
+    return frozenset(available_timezones())
+
+
+def _strong_secret(value: str, min_chars: int) -> bool:
+    stripped = value.strip()
+    return len(stripped) >= min_chars and len(set(stripped)) >= MIN_PROD_SECRET_DISTINCT
 
 
 def _strict_date(value: Any) -> Any:
@@ -109,6 +123,23 @@ class Settings(BaseSettings):
         """
         return path if path.is_absolute() else self.base_dir / path
 
+    @property
+    def effective_database_url(self) -> str:
+        """``database_url`` with a relative SQLite file joined onto ``base_dir`` (TD-007).
+
+        Every process (web, worker, migrations, CLI) connects through this, so they share one
+        database whatever directory they start in. Other URLs are returned unchanged.
+        """
+        url = make_url(self.database_url)
+        if url.get_backend_name() != "sqlite" or not url.database:
+            return self.database_url
+        if url.database == ":memory:" or url.database.startswith("file:"):
+            return self.database_url
+        path = Path(url.database)
+        if path.is_absolute():
+            return self.database_url
+        return url.set(database=str(self.resolve(path))).render_as_string(hide_password=False)
+
     @field_validator(
         "approval_threshold",
         "change_request_pct",
@@ -156,7 +187,8 @@ class Settings(BaseSettings):
     def _check_holiday_format(cls, value: Any) -> Any:
         # Before-validators run last-defined first, so this one splits the text itself.
         value = _split_comma_list(value)
-        if isinstance(value, (list, tuple, set, frozenset)):
+        if not isinstance(value, (str, bytes)) and hasattr(value, "__iter__"):
+            value = list(value)  # a generator is read once, here
             for item in value:
                 _strict_date(item)
         return value
@@ -164,22 +196,45 @@ class Settings(BaseSettings):
     @field_validator("timezone")
     @classmethod
     def _check_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
-            raise ValueError(f"unknown time zone {value!r}; use an IANA name such as UTC") from exc
+        if value not in _known_timezones():
+            raise ValueError(f"unknown time zone {value!r}; use an IANA name such as UTC")
+        return value
+
+    @field_validator(
+        "smtp_host", "smtp_user", "smtp_password", "cron_token", "gcs_bucket", mode="before"
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        # An empty optional variable (RENO_CRON_TOKEN=) counts as unset: it can't enable a feature.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("smtp_from", "smtp_host", "smtp_user", "public_url", "gcs_bucket")
+    @classmethod
+    def _one_line(cls, value: str | None) -> str | None:
+        if value is not None and any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError("must be a single line with no control characters")
         return value
 
     @model_validator(mode="after")
     def _check_cross_fields(self) -> Self:
         if self.app_env == "prod":
             key = self.secret_key.get_secret_value()
-            if key == DEFAULT_SECRET_KEY or len(key) < MIN_PROD_SECRET_CHARS:
+            if DEFAULT_SECRET_KEY in key or not _strong_secret(key, MIN_PROD_SECRET_CHARS):
                 raise ValueError(
                     "secret_key: RENO_SECRET_KEY must be set to a random value of at least "
                     f"{MIN_PROD_SECRET_CHARS} characters when RENO_APP_ENV=prod"
                 )
-        if self.media_backend == "gcs" and not self.gcs_bucket:
+            token = self.cron_token
+            if token is not None and not _strong_secret(
+                token.get_secret_value(), MIN_PROD_CRON_TOKEN_CHARS
+            ):
+                raise ValueError(
+                    "cron_token: RENO_CRON_TOKEN must be a random value of at least "
+                    f"{MIN_PROD_CRON_TOKEN_CHARS} characters when RENO_APP_ENV=prod"
+                )
+        if self.media_backend == "gcs" and not (self.gcs_bucket or "").strip():
             raise ValueError("gcs_bucket: RENO_GCS_BUCKET is required when RENO_MEDIA_BACKEND=gcs")
         return self
 

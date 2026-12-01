@@ -212,3 +212,60 @@ def test_outbox_defaults(session: Session) -> None:
     session.flush()
     assert (row.status, row.attempts, row.sent_at, row.last_error) == ("pending", 0, None, None)
     assert row.next_attempt_at.tzinfo is not None and row.created_at.tzinfo is not None
+
+
+def _media_sql(con: sqlite3.Connection, media_id: str, phase: str, sha: str) -> None:
+    con.execute(
+        "INSERT INTO media (id, unit_id, phase, kind, mime, storage_key, sha256, bytes, created_at)"
+        " VALUES (?, 'u1', ?, 'photo', 'image/jpeg', ?, ?, 10, ?)",
+        (media_id, phase, f"k/{media_id}", sha, TS),
+    )
+
+
+def test_media_rows_and_old_constraint_survive_down_and_up(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    url = f"sqlite:///{db}"
+    cfg = _cfg(url)
+    command.upgrade(cfg, "0002")
+    _seed_at_0002(db)
+    with closing(sqlite3.connect(db)) as con:
+        _media_sql(con, "m1", "before", "a" * 64)
+        con.commit()
+    command.upgrade(cfg, "0003")
+    command.downgrade(cfg, "0002")
+    engine = make_engine(url)
+    uniques = {tuple(u["column_names"]) for u in inspect(engine).get_unique_constraints("media")}
+    engine.dispose()
+    assert ("unit_id", "sha256") in uniques
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT id FROM media").fetchall() == [("m1",)]
+
+
+def test_downgrade_refused_before_any_change_when_hash_is_in_two_phases(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    url = f"sqlite:///{db}"
+    cfg = _cfg(url)
+    command.upgrade(cfg, "0002")
+    _seed_at_0002(db)
+    command.upgrade(cfg, "0003")
+    with closing(sqlite3.connect(db)) as con:
+        _media_sql(con, "m1", "before", "b" * 64)
+        _media_sql(con, "m2", "after", "b" * 64)
+        con.commit()
+    with pytest.raises(RuntimeError, match="two phases"):
+        command.downgrade(cfg, "0002")
+    # Nothing changed: still at 0003 with every table, and upgrade/downgrade still work.
+    assert {"outbox", "activity", "reference_uploads"} <= _tables(url)
+    assert "_alembic_tmp_media" not in _tables(url)
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003",)
+        con.execute("DELETE FROM media WHERE id = 'm2'")
+        con.commit()
+    command.downgrade(cfg, "0002")
+    assert "outbox" not in _tables(url)
+
+
+def test_offline_upgrade_through_0003_refused(tmp_path: Path) -> None:
+    cfg = _cfg(f"sqlite:///{tmp_path / 'm.db'}")
+    with pytest.raises(RuntimeError, match="online"):
+        command.upgrade(cfg, "0002:0003", sql=True)

@@ -7,8 +7,10 @@
 - ``media``: unique ``(unit_id, sha256)`` becomes ``(unit_id, sha256, phase)``.
 - New tables ``outbox``, ``activity`` and ``reference_uploads``.
 
-Downgrade drops the new columns and tables. It cannot restore free-text issue rooms, and it
-fails (nothing changed) if one unit holds the same media bytes in two phases.
+Downgrade drops the new columns and tables. It cannot restore free-text issue rooms. It refuses,
+before changing anything, while one unit holds the same media bytes in two phases.
+
+Online only: the room normalisation reads rows, so ``alembic upgrade --sql`` stops at 0003.
 
 Revision ID: 0003
 Revises: 0002
@@ -18,7 +20,7 @@ Create Date: 2026-12-01 09:00:00.000000
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 from reno_agents.db.base import UtcDateTime
 
@@ -52,6 +54,8 @@ def _normalize_room(room: str | None) -> str:
 
 
 def upgrade() -> None:
+    if context.is_offline_mode():
+        raise RuntimeError("migration 0003 normalises stored rooms and must run online (no --sql)")
     with op.batch_alter_table("users", schema=None) as batch_op:
         batch_op.add_column(
             sa.Column("failed_logins", sa.Integer(), server_default=sa.text("0"), nullable=False)
@@ -162,13 +166,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table("reference_uploads")
-    op.drop_table("activity")
-    op.drop_table("outbox")
+    if context.is_offline_mode():
+        raise RuntimeError("migration 0003 checks stored media and must run online (no --sql)")
+    # Check first: on SQLite DDL isn't transactional, so a failure half-way leaves a broken schema.
+    duplicates = op.get_bind().execute(
+        sa.text("SELECT 1 FROM media GROUP BY unit_id, sha256 HAVING count(*) > 1 LIMIT 1")
+    )
+    if duplicates.first() is not None:
+        raise RuntimeError(
+            "cannot downgrade 0003: some units hold the same media bytes in two phases, which "
+            "0002's unique (unit_id, sha256) forbids; remove the duplicate rows first"
+        )
 
     with op.batch_alter_table("media", schema=None) as batch_op:
         batch_op.drop_constraint("uq_media_unit_id_sha256_phase", type_="unique")
         batch_op.create_unique_constraint("uq_media_unit_id_sha256", ["unit_id", "sha256"])
+
+    op.drop_table("reference_uploads")
+    op.drop_table("activity")
+    op.drop_table("outbox")
 
     with op.batch_alter_table("scope_lines", schema=None) as batch_op:
         batch_op.drop_column("room")

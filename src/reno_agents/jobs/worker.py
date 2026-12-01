@@ -216,7 +216,7 @@ def main() -> None:
     settings = get_settings()
     load_handlers()
     ctx = default_context()
-    engine = make_worker_engine(settings.database_url)
+    engine = make_worker_engine(settings.effective_database_url)
     factory = make_session_factory(engine)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()

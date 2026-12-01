@@ -89,7 +89,9 @@ def test_phase3_defaults() -> None:
     assert (s.job_heartbeat_s, s.outbox_max_attempts) == (60, 5)
 
 
-@pytest.mark.parametrize("key", ["changeme", "short-but-not-default"])
+@pytest.mark.parametrize(
+    "key", ["changeme", "short-but-not-default", "x" * 31, " " * 40, "changeme" * 4, "ab" * 20]
+)
 def test_prod_refuses_default_secret(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
     monkeypatch.setenv("RENO_APP_ENV", "prod")
     monkeypatch.setenv("RENO_SECRET_KEY", key)
@@ -97,17 +99,59 @@ def test_prod_refuses_default_secret(monkeypatch: pytest.MonkeyPatch, key: str) 
         Settings()
 
 
+GOOD_SECRET = "Zq8vN2kLw5pR7tYb3mXc9dHf4jGs6aUe"  # 32 characters, test-only
+
+
 def test_prod_accepts_long_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RENO_APP_ENV", "prod")
-    monkeypatch.setenv("RENO_SECRET_KEY", "x" * 32)
+    monkeypatch.setenv("RENO_SECRET_KEY", GOOD_SECRET)
     assert Settings().app_env == "prod"
+
+
+def test_prod_cron_token_must_be_strong(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", GOOD_SECRET)
+    monkeypatch.setenv("RENO_CRON_TOKEN", "short")
+    with pytest.raises(ValidationError, match="cron_token"):
+        Settings()
+    monkeypatch.setenv("RENO_CRON_TOKEN", GOOD_SECRET[::-1])
+    assert Settings().cron_token is not None
+
+
+@pytest.mark.parametrize("name", ["CRON_TOKEN", "SMTP_HOST", "SMTP_PASSWORD", "GCS_BUCKET"])
+def test_empty_env_value_counts_as_unset(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setenv(f"RENO_{name}", "")
+    assert getattr(Settings(), name.lower()) is None
+
+
+@pytest.mark.parametrize("field", ["smtp_from", "smtp_host", "public_url"])
+def test_header_like_settings_refuse_line_breaks(field: str) -> None:
+    with pytest.raises(ValidationError, match="single line"):
+        Settings(**{field: "reno@example.com\r\nBcc: x@example.com"})
+
+
+def test_blank_gcs_bucket_refused() -> None:
+    with pytest.raises(ValidationError, match="gcs_bucket"):
+        Settings(media_backend="gcs", gcs_bucket="   ")
+
+
+def test_effective_database_url_joins_relative_sqlite_onto_base_dir(tmp_path: Path) -> None:
+    s = Settings(base_dir=tmp_path, database_url="sqlite:///./data/local/reno.sqlite3")
+    assert s.effective_database_url == f"sqlite:///{tmp_path}/data/local/reno.sqlite3"
+    for url in (
+        f"sqlite:///{tmp_path}/abs.db",
+        "sqlite://",
+        "sqlite:///:memory:",
+        "postgresql+psycopg://reno@example.com:5432/reno",
+    ):
+        assert Settings(base_dir=tmp_path, database_url=url).effective_database_url == url
 
 
 def test_dev_allows_default_secret() -> None:
     assert Settings(app_env="dev").secret_key.get_secret_value() == "changeme"
 
 
-@pytest.mark.parametrize("tz", ["Mars/Olympus", "", "../../etc/passwd"])
+@pytest.mark.parametrize("tz", ["Mars/Olympus", "../../etc/passwd", "utc", "america/new_york"])
 def test_timezone_must_exist(monkeypatch: pytest.MonkeyPatch, tz: str) -> None:
     monkeypatch.setenv("RENO_TIMEZONE", tz)
     with pytest.raises(ValidationError):
@@ -160,6 +204,8 @@ def test_holidays_refuse_non_date_values_in_code() -> None:
         Settings(holidays=frozenset({1767225600}))  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         Settings(holidays=frozenset({datetime(2026, 1, 1)}))  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        Settings(holidays=(x for x in [1767225600]))  # type: ignore[arg-type]
     assert Settings(holidays=frozenset({date(2026, 1, 1)})).holidays == {date(2026, 1, 1)}
 
 
@@ -168,5 +214,5 @@ def test_phase3_numbers_refuse_non_ascii_digits(
     monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
     monkeypatch.setenv(f"RENO_{field.upper()}", "６０")
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="ASCII digits"):
         Settings()

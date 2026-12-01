@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.18",
     "itsdangerous>=2.2",
     "reportlab>=4.2",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -67,4 +68,5 @@ testpaths = ["tests"]
 markers = [
     "requires_ffmpeg: needs ffmpeg/ffprobe on PATH",
     "live: calls a real model; runs only with RENO_LIVE_TESTS=1",
+    "real_cost: hashes passwords at the production scrypt cost",
 ]
