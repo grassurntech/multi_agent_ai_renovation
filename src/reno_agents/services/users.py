@@ -76,16 +76,20 @@ def _require_admin(s: Session, actor_id: str) -> User:
 
 
 def _other_active_admins(s: Session, user_id: str) -> int:
-    # FOR UPDATE on the active users (ignored by SQLite, which serialises writers): two admins
-    # removing each other at once queue here, so the second sees the first's change and the
-    # "never the last active admin" rule holds on PostgreSQL too.
+    # FOR UPDATE on **every** active user, in id order (ignored by SQLite, which serialises
+    # writers): two admins removing each other at once queue on the same first row, so the second
+    # sees the first's change and the "never the last active admin" rule holds on PostgreSQL too.
+    # ``populate_existing`` refreshes rows already loaded (the actor) after a lock wait.
     users = s.scalars(
         select(User)
-        .where(User.active.is_(True), User.id != user_id)
+        .where(User.active.is_(True))
         .order_by(User.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    return sum(1 for u in users if isinstance(u.roles, list) and ADMIN in u.roles)
+    return sum(
+        1 for u in users if u.id != user_id and isinstance(u.roles, list) and ADMIN in u.roles
+    )
 
 
 def create_user(
@@ -157,7 +161,9 @@ def reactivate(s: Session, user_id: str, *, actor_id: str) -> None:
     """Undo ``deactivate``. Admin only. The password and roles are as they were; the user signs
     in again (every old session already ended when they were deactivated)."""
     _require_admin(s, actor_id)
-    _get(s, user_id).active = True
+    user = _get(s, user_id)
+    user.active = True
+    user.session_epoch += 1  # a cookie from before the deactivation never revives
     s.flush()
 
 

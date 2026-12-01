@@ -800,3 +800,21 @@ def test_retry_all_button_says_how_many(
     _outbox(factory, status="failed")
     _outbox(factory, status="failed")
     assert "Retry all 2 failed" in client.get("/admin/outbox").text
+
+
+def test_reactivate_bumps_the_session_epoch(
+    client: TestClient,
+    admin: User,
+    make_user: Callable[..., User],
+    factory: sessionmaker[Session],
+) -> None:
+    other = make_user("pm")
+    with factory() as s:
+        before = s.get(User, other.id)
+        assert before is not None
+        epoch = before.session_epoch
+    assert post(client, f"/admin/users/{other.id}/deactivate").status_code == 303
+    assert post(client, f"/admin/users/{other.id}/reactivate").status_code == 303
+    with factory() as s:
+        after = s.get(User, other.id)
+        assert after is not None and after.session_epoch >= epoch + 2

@@ -8,6 +8,7 @@ Nothing here shows a password hash, a secret, an email body or the raw text of a
 Row errors, subjects and error text are escaped by Jinja2 autoescape like everything else.
 """
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import PurePath
@@ -414,15 +415,18 @@ def _upload_failed(
     )
 
 
-async def _uploaded_file(request: Request, _: User = AdminUser) -> UploadFile | None:
+async def _uploaded_file(request: Request, _: User = AdminUser) -> AsyncIterator[UploadFile | None]:
     """The ``file`` part of a multipart body, read only after the CSRF and role checks.
 
     Declaring ``File()`` on the route would make FastAPI parse (and spool) up to 5 MB before any
     dependency runs, so an anonymous caller could make the server do that work.
     """
     form = await request.form()
-    part = form.get("file")
-    return part if isinstance(part, UploadFile) else None
+    try:
+        part = form.get("file")
+        yield part if isinstance(part, UploadFile) else None
+    finally:
+        await form.close()  # drop the spooled temp file now, not at garbage collection
 
 
 @_uploads.post("/reference/{kind}")
