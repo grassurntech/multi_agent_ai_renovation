@@ -21,11 +21,11 @@
 </section>
 
 {% if error_kind %}
-<section class="alert alert-error" role="alert" aria-labelledby="upload-failed">
+<section class="alert alert-error" aria-labelledby="upload-failed">
   <h2 id="upload-failed">{{ error_labels[error_kind] }} file not uploaded</h2>
-  {% if error_message %}<p>{{ error_message }}</p>{% endif %}
+  {% if error_message %}<p role="alert">{{ error_message }}</p>{% endif %}
   {% if errors %}
-  <p>{{ errors|length }} problem{{ "s" if errors|length != 1 }} found. Nothing was stored; the data in use has not changed. Fix the file and upload it again.</p>
+  <p role="alert">{{ errors|length }} problem{{ "s" if errors|length != 1 }} found. Nothing was stored; the data in use has not changed. Fix the file and upload it again.</p>
   <div class="table-wrap">
     <table class="data-table admin-table error-table">
       <caption class="visually-hidden">Row errors</caption>

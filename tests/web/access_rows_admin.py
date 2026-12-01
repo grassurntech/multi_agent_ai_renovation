@@ -71,6 +71,7 @@ ROWS: list[Row] = [
         params=_target_user,
     ),
     Row("POST", "/admin/users/{user_id}/deactivate", ADMIN, params=_target_user),
+    Row("POST", "/admin/users/{user_id}/reactivate", ADMIN, params=_target_user),
     Row(
         "POST",
         "/admin/users/{user_id}/password",

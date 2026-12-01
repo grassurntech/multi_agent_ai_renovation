@@ -77,6 +77,11 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn btn-ghost btn-sm" type="submit" aria-label="Deactivate {{ u.display_name }}">Deactivate</button>
     </form>
+    {% else %}
+    <form class="inline-form" method="post" action="/admin/users/{{ u.id }}/reactivate">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-teal btn-sm" type="submit" aria-label="Reactivate {{ u.display_name }}">Reactivate</button>
+    </form>
     {% endif %}
   </li>
   {% endfor %}

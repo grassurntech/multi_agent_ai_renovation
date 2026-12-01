@@ -8,17 +8,20 @@ Nothing here shows a password hash, a secret, an email body or the raw text of a
 Row errors, subjects and error text are escaped by Jinja2 autoescape like everything else.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from pathlib import PurePath
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, Request
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.config import Settings
+from reno_agents.config import DEFAULT_SECRET_KEY, Settings
 from reno_agents.db.base import utcnow
 from reno_agents.db.models import Outbox, User
 from reno_agents.domain.lifecycle import GuardFailed
@@ -53,6 +56,7 @@ NOTICES = {
     "created": "User created.",
     "roles": "Roles saved.",
     "deactivated": "User deactivated and signed out everywhere.",
+    "reactivated": "User reactivated. They can sign in again.",
     "password": "Password changed. The user was signed out everywhere.",
     "uploaded-inventory": "Inventory file uploaded and now in use.",
     "uploaded-labor": "Labor-rates file uploaded and now in use.",
@@ -158,6 +162,12 @@ def deactivate(user_id: str, actor: User = AdminUser, s: Session = DB) -> Respon
     return _done("/admin/users", "deactivated")
 
 
+@router.post("/users/{user_id}/reactivate")
+def reactivate(user_id: str, actor: User = AdminUser, s: Session = DB) -> Response:
+    user_service.reactivate(s, user_id, actor_id=actor.id)
+    return _done("/admin/users", "reactivated")
+
+
 @router.post("/users/{user_id}/password")
 def set_password(
     user_id: str,
@@ -195,8 +205,18 @@ def _marker(value: object) -> str:
 def _database(settings: Settings) -> str:
     url = make_url(settings.database_url)
     if url.get_backend_name() == "sqlite":
-        return f"sqlite: {url.database or 'in memory'}"
+        name = PurePath(url.database).name if url.database else "in memory"
+        return f"sqlite: {name}"  # the file name only, not where it lives
     return f"{url.get_backend_name()} (host and credentials hidden)"
+
+
+def _public_url(value: str) -> str:
+    """The configured URL without any user name or password typed into it."""
+    parts = urlsplit(value)
+    if parts.username is None and parts.password is None:
+        return value
+    host = parts.hostname or ""
+    return parts._replace(netloc=f"{host}:{parts.port}" if parts.port else host).geturl()
 
 
 def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
@@ -282,7 +302,7 @@ def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
             "Web, sign-in and email",
             [
                 plain("app_env", settings.app_env),
-                plain("public_url", settings.public_url),
+                plain("public_url", _public_url(settings.public_url)),
                 plain("session_max_age_s", settings.session_max_age_s),
                 plain("login_max_failures", settings.login_max_failures),
                 plain("login_lockout_s", settings.login_lockout_s),
@@ -293,7 +313,13 @@ def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
                 hidden("smtp_user", settings.smtp_user),
                 hidden("smtp_password", settings.smtp_password),
                 hidden("cron_token", settings.cron_token),
-                hidden("secret_key", settings.secret_key),
+                Setting(
+                    "RENO_SECRET_KEY",
+                    "default (insecure): set your own"
+                    if settings.secret_key.get_secret_value() == DEFAULT_SECRET_KEY
+                    else "set (hidden)",
+                    masked=True,
+                ),
             ],
         ),
     ]
@@ -364,11 +390,22 @@ def reference_page(request: Request, _: User = AdminUser, s: Session = DB) -> Re
     return _page(request, "admin/reference.html", "reference", _reference_context(s))
 
 
+def _clip(text: str | None, limit: int) -> str | None:
+    if text is None or len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
 def _upload_failed(
     request: Request, s: Session, kind: str, errors: list[RowError], message: str | None = None
 ) -> Response:
     context = _reference_context(s)
-    context.update(errors=errors[:MAX_SHOWN_ERRORS], error_kind=kind, error_message=message)
+    # A cell's text can be megabytes; show enough to find it (the page escapes it).
+    shown = [
+        replace(e, message=_clip(e.message, 300) or "", field=_clip(e.field, 80))
+        for e in errors[:MAX_SHOWN_ERRORS]
+    ]
+    context.update(errors=shown, error_kind=kind, error_message=message)
     return render(
         request,
         "admin/reference.html",
@@ -377,11 +414,22 @@ def _upload_failed(
     )
 
 
+async def _uploaded_file(request: Request, _: User = AdminUser) -> UploadFile | None:
+    """The ``file`` part of a multipart body, read only after the CSRF and role checks.
+
+    Declaring ``File()`` on the route would make FastAPI parse (and spool) up to 5 MB before any
+    dependency runs, so an anonymous caller could make the server do that work.
+    """
+    form = await request.form()
+    part = form.get("file")
+    return part if isinstance(part, UploadFile) else None
+
+
 @_uploads.post("/reference/{kind}")
 def upload_csv(
     request: Request,
     kind: str,
-    file: UploadFile | None = File(default=None),
+    file: UploadFile | None = Depends(_uploaded_file),
     actor: User = AdminUser,
     s: Session = DB,
 ) -> Response:
@@ -460,6 +508,7 @@ def outbox_page(
     context = {
         "status": status,
         "statuses": [(name, counts.get(name, 0)) for name in OUTBOX_STATUSES],
+        "failed_count": counts.get("failed", 0),
         "messages": messages,
         "limit": OUTBOX_LIMIT,
     }

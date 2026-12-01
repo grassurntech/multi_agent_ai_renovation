@@ -4,6 +4,8 @@ Every admin route is for the ``admin`` role only; the role x route matrix lives 
 ``access_rows_admin.py``. These tests cover what each screen does.
 """
 
+import csv
+import io
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -329,7 +331,9 @@ def secret_app(web_settings: Settings, factory: sessionmaker[Session]) -> FastAP
             "smtp_password": SecretStr("smtp-password-value-123"),
             "cron_token": SecretStr("cron-token-value-456"),
             "secret_key": SecretStr("signing-key-value-789-abcdefghij"),
-            "database_url": "postgresql://dbuser:db-password-value-000@db.example.com/reno",
+            "database_url": "@".join(
+                ["postgresql://dbuser:db-password-value-000", "db.example.com/reno"]
+            ),
             "gcs_bucket": "example-bucket",
         }
     )
@@ -642,3 +646,157 @@ def test_outbox_page_never_shows_the_body(
 @pytest.mark.parametrize("path", ADMIN_GETS)
 def test_pages_carry_a_csrf_token(client: TestClient, admin: User, path: str) -> None:
     assert extract_csrf(client.get(path).text) == csrf(client)
+
+
+# --- Review follow-ups -------------------------------------------------------------------------
+
+
+def test_reactivate_brings_a_user_back(
+    client: TestClient,
+    admin: User,
+    app: FastAPI,
+    make_user: Callable[..., User],
+    factory: sessionmaker[Session],
+) -> None:
+    other = make_user("pm")
+    assert post(client, f"/admin/users/{other.id}/deactivate").status_code == 303
+    page = client.get("/admin/users").text
+    assert f"/admin/users/{other.id}/reactivate" in page
+    assert post(client, f"/admin/users/{other.id}/reactivate").status_code == 303
+    with factory() as s:
+        row = s.get(User, other.id)
+        assert row is not None and row.active
+    with TestClient(app, follow_redirects=False) as fresh:
+        assert login(fresh, other.email) == 303  # same password, same roles
+
+
+def test_reactivate_unknown_user_is_404(client: TestClient, admin: User) -> None:
+    missing = "00000000-0000-0000-0000-000000000000"
+    assert post(client, f"/admin/users/{missing}/reactivate").status_code == 404
+
+
+def test_non_admin_cannot_reactivate(
+    client: TestClient, login_as: LoginAs, make_user: Callable[..., User]
+) -> None:
+    login_as("pm")
+    victim = make_user("leasing")
+    assert post(client, f"/admin/users/{victim.id}/reactivate").status_code == 403
+
+
+@pytest.fixture
+def parse_spy(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from starlette.formparsers import MultiPartParser
+
+    calls: list[int] = []
+    real = MultiPartParser.parse
+
+    async def spy(self: MultiPartParser) -> object:
+        calls.append(1)
+        return await real(self)
+
+    monkeypatch.setattr(MultiPartParser, "parse", spy)
+    return calls
+
+
+def test_anonymous_multipart_is_not_parsed(client: TestClient, parse_spy: list[int]) -> None:
+    resp = client.post(
+        "/admin/reference/labor", files={"file": ("x.csv", b"x" * 100_000, "text/csv")}
+    )
+    assert resp.status_code in (303, 403)  # no session: sign-in or CSRF refusal
+    assert parse_spy == []
+
+
+def test_non_admin_multipart_is_not_parsed(
+    client: TestClient, login_as: LoginAs, parse_spy: list[int]
+) -> None:
+    login_as("pm")
+    assert upload(client, "labor", LABOR_OK).status_code == 403
+    assert parse_spy == []
+
+
+def test_admin_multipart_is_parsed_once(
+    client: TestClient, admin: User, parse_spy: list[int]
+) -> None:
+    assert upload(client, "labor", LABOR_OK).status_code == 303
+    assert len(parse_spy) == 1
+
+
+def test_long_cell_text_is_clipped_in_the_error_table(client: TestClient, admin: User) -> None:
+    sample = Path(__file__).resolve().parents[2] / "data" / "sample" / "inventory.csv"
+    rows = list(csv.reader(sample.read_text().splitlines()))
+    header, first = rows[0], rows[1]
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(header)
+    for i in range(60):
+        row = first[:]
+        row[header.index("sku")] = f"BIG-{i}"
+        row[header.index("currency")] = "Q" * 9000  # the loader echoes this cell in its error
+        writer.writerow(row)
+    resp = upload(client, "inventory", out.getvalue())
+    assert resp.status_code == 422
+    assert len(resp.text) < 150_000  # 60 rows x 9 KB, not echoed whole
+    assert "…" in resp.text
+
+
+def test_bom_and_crlf_files_upload(client: TestClient, admin: User) -> None:
+    text = "﻿" + LABOR_OK.replace("\n", "\r\n")
+    assert upload(client, "labor", text).status_code == 303
+
+
+def test_activating_an_upload_that_no_longer_loads_is_422(
+    client: TestClient, admin: User, factory: sessionmaker[Session]
+) -> None:
+    with factory() as s:
+        row = ReferenceUpload(
+            kind="labor", content=LABOR_BAD, sha256="0" * 64, row_count=1, active=False
+        )
+        s.add(row)
+        s.commit()
+        row_id = row.id
+    assert post(client, f"/admin/reference/uploads/{row_id}/activate").status_code == 422
+    with factory() as s:
+        stored = s.get(ReferenceUpload, row_id)
+        assert stored is not None and not stored.active
+
+
+def test_settings_hide_url_credentials_and_directories(
+    web_settings: Settings, factory: sessionmaker[Session], make_user: Callable[..., User]
+) -> None:
+    settings = web_settings.model_copy(
+        update={
+            "public_url": "@".join(["https://urluser:url-pass-value", "reno.example.com:8443/app"]),
+            "database_url": "sqlite:////srv/private-dir/reno.sqlite3",
+        }
+    )
+    app = create_app(settings, factory, LocalMediaStore(settings.media_root))
+    admin = make_user("admin")
+    with TestClient(app, follow_redirects=False) as c:
+        assert login(c, admin.email) == 303
+        html = c.get("/admin/settings").text
+    assert "urluser" not in html and "url-pass-value" not in html
+    assert "reno.example.com:8443" in html
+    assert "private-dir" not in html and "reno.sqlite3" in html
+
+
+def test_settings_flag_the_default_secret_key(
+    web_settings: Settings, factory: sessionmaker[Session], make_user: Callable[..., User]
+) -> None:
+    from reno_agents.config import DEFAULT_SECRET_KEY
+
+    settings = web_settings.model_copy(update={"secret_key": SecretStr(DEFAULT_SECRET_KEY)})
+    app = create_app(settings, factory, LocalMediaStore(settings.media_root))
+    admin = make_user("admin")
+    with TestClient(app, follow_redirects=False) as c:
+        assert login(c, admin.email) == 303
+        html = c.get("/admin/settings").text
+    assert "default (insecure)" in html
+    assert f">{DEFAULT_SECRET_KEY}<" not in html
+
+
+def test_retry_all_button_says_how_many(
+    client: TestClient, admin: User, factory: sessionmaker[Session]
+) -> None:
+    _outbox(factory, status="failed")
+    _outbox(factory, status="failed")
+    assert "Retry all 2 failed" in client.get("/admin/outbox").text

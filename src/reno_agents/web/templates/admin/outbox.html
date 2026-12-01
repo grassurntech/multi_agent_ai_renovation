@@ -13,7 +13,7 @@
 {% if status == "failed" and messages %}
 <form class="inline-form" method="post" action="/admin/outbox/retry-all">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button class="btn btn-teal btn-sm" type="submit">Retry all failed</button>
+  <button class="btn btn-teal btn-sm" type="submit">Retry all {{ failed_count }} failed</button>
 </form>
 {% endif %}
 {% if messages %}
