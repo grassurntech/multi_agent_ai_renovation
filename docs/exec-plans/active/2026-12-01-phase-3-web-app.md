@@ -37,7 +37,7 @@ Rule 2 QA runs once for the whole phase, in wave 5.
 | Wave | Tasks | Starts from |
 |---|---|---|
 | 0 | Task 1 (settings, deps, migration 0003) + Task 2 (app shell, auth, design system) | `main` |
-| 1 (parallel) | Task 3 · Task 4 · Task 5 · Task 6 · Task 7 | `phase-3-web` after wave 0 |
+| 1 (parallel) | Task 3 · Task 4 · Task 5 · Task 6 · Task 7 · Task 7A (agent-first CLI) | `phase-3-web` after wave 0 |
 | 2 (parallel) | Task 8 · Task 9 · Task 10 · Task 11 | after wave 1 merge |
 | 3 (parallel) | Task 12 · Task 13 | after wave 2 merge |
 | 4 | Task 14 (deploy) | after wave 3 merge |
@@ -88,6 +88,10 @@ A later task that needs something new adds its own file instead:
   - fix every Phase 3 tech-debt row;
   - ship a GCS media adapter as an optional `gcs` extra (S3 stays interface-only);
   - use the **Grassurn Tech design system**.
+- **Owner decisions on forkability (2026-12-01):**
+  - **Agent-first CLI in wave 1 (Task 7A).** A forker can clone, set one key, and run the Assessor and Planner on their own photos from the command line, without the web app.
+  - **Branding stays Grassurn, fixed.** There is no brand setting; a fork that wants other branding edits `static/app.css` and `templates/base.html`.
+- **The repo must stay forkable.** The commit-author check in `tests/test_repo_hygiene.py` applies only to the upstream repository. In a fork, contributors' own commit emails must not fail CI. (Task 1.)
 - **Scheduler: the worker, not APScheduler.** The spec's §13 lists APScheduler as a designer's call.
   The worker loop already wakes every 2 s, and the daily run already holds a DB lock. So
   `jobs/schedule.py` enqueues `daily_run` once the local time passes `daily_run_hour`, unless a
@@ -200,7 +204,12 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
 ### Task 1: Settings, dependencies and migration 0003
 
 **Files:**
-- Modify: `pyproject.toml`, `uv.lock`, `src/reno_agents/config.py`, `src/reno_agents/db/models.py`, `.env.example`, `docs/generated/db-schema.md` (regenerated), `.github/workflows/ci.yml` (add `--extra gcs` to the test sync)
+- Modify:
+  - `pyproject.toml`, `uv.lock`, `src/reno_agents/config.py`, `src/reno_agents/db/models.py`
+  - `.env.example`
+  - `docs/generated/db-schema.md` (regenerated)
+  - `.github/workflows/ci.yml`: add `--extra gcs` to the test sync, and set `RENO_UPSTREAM_REPO_CHECKS=1` only when `github.repository == 'grassurntech/multi_agent_ai_renovation'`
+  - `tests/test_repo_hygiene.py`: `test_commit_author_emails_are_allowed` skips unless `RENO_UPSTREAM_REPO_CHECKS=1`
 - Create: `src/reno_agents/timeutil.py`, `src/reno_agents/db/migrations/versions/0003_phase3.py`
 - Test: `tests/test_config.py` (extend), `tests/db/test_migration_0003.py`, `tests/test_timeutil.py`
 
@@ -233,6 +242,7 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
   - dev group: `httpx>=0.27`
   - script: `reno-web = "reno_agents.web.app:main"`
   - script: `reno-admin = "reno_agents.web.cli:main"`
+  - script: `reno = "reno_agents.cli.main:main"`. Task 7A builds it; wave 0 registers the entry point with a stub that prints "not built yet".
 - Migration 0003, mirrored in `models.py`:
   - `users`: `failed_logins int default 0`, `locked_until datetime?`, `session_epoch int default 0`.
   - `jobs`: `heartbeat_at datetime?`.
@@ -257,6 +267,7 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
   - `test_one_active_reference_upload_per_kind`
   - `test_same_media_hash_allowed_in_two_phases`
   - `test_holidays_refuse_epoch_and_datetime`
+  - `test_commit_author_check_skipped_outside_upstream`
 - [ ] **Step 2: Run** `uv run pytest tests/test_config.py tests/db tests/test_timeutil.py -v` → FAIL.
 - [ ] **Step 3: Implement**, then `uv sync --all-extras` and `uv run python scripts/gen_db_schema.py`. Add the new variables to `.env.example` as placeholders, with `RENO_SECRET_KEY=changeme` kept.
 - [ ] **Step 4: Run** the full suite, `ruff` and `mypy src` → PASS.
@@ -588,6 +599,62 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
 
 ---
 
+### Task 7A: Agent-first CLI, `adk web` playground and adopter guide
+
+The goal is that someone who forks the repo can run the agents on their own photos in a few
+minutes, with no web app and no Python code.
+
+**Files:**
+- Create:
+  - `src/reno_agents/cli/__init__.py`, `src/reno_agents/cli/main.py` (argparse, no new dependency)
+  - `src/reno_agents/cli/demo.py`
+  - `adk_apps/assessor/agent.py`, `adk_apps/planner/agent.py`, `adk_apps/README.md`
+  - `docs/guides/adopting.md`
+- Modify:
+  - `README.md`: a new first section, "Try the agents in 5 minutes"
+  - `CONTRIBUTING.md`: a note that forks don't need the upstream commit-email check
+- Test: `tests/cli/test_cli.py`, `tests/cli/test_demo.py`, `tests/test_adk_apps.py`
+
+**Interfaces:**
+- `reno` commands. Each one opens a session, calls the Phase 2 service **directly** (a CLI process is not a web request, so `asyncio.run` is fine), commits, and prints a table, or JSON with `--json`:
+  - `reno init`: runs `alembic upgrade head`, creates `media_root`, checks that the reference data loads, and prints next steps.
+  - `reno unit create CODE --label L [--bedrooms N --bathrooms N --sq-ft N]`
+  - `reno media add CODE FILE... --phase before|progress|after [--room ROOM]` calls `ingest_many` and prints stored, duplicate and rejected files with reasons.
+  - `reno assess CODE` calls `run_assessment` and prints the issues: room, category, severity, quantity, confidence, and evidence ids.
+  - `reno plan CODE` calls `run_planning` and prints the scope lines by tier, with code-computed costs, flags and tier totals.
+  - `reno show CODE [--json]` prints the unit, stage, issues and lines. `--json` is stable output for scripting: Decimals as strings, ids as given.
+  - `reno demo [--photos DIR] [--fake]`:
+    - uses a throwaway SQLite database under `data/local/demo/`;
+    - runs create → media add → assess → plan;
+    - prints the result and the path to the database.
+
+    `--fake` runs offline with canned answers built from the photo ids. They come from `DemoLlm(BaseLlm)` in `cli/demo.py`, because `tests/fakes.py` isn't shipped in the package. That shows the whole flow with no key and no cost, and the output is labelled "FAKE MODEL". Without `--fake`, it uses the configured models and needs the provider key. If the key is missing, it says which variable to set and exits with code 2.
+  - Errors are one line on stderr with exit code 1, the same messages the services raise. No traceback unless `--debug`.
+- `adk_apps/<agent>/agent.py` exposes `root_agent` built by the existing `build_*_agent(settings.<agent>_model)`, so `uv run adk web adk_apps` opens ADK's dev UI for each agent. `adk_apps/README.md` explains:
+  - this is a playground: output there is **not reconciled or stored**;
+  - media ids in the dev UI are whatever the user types;
+  - the CLI or the app is the real path.
+- `docs/guides/adopting.md`, "Use this for your own company", covers:
+  1. Fork or clone, then the one key to set.
+  2. Replace `data/sample/*.csv` with your inventory and labor rates: the column reference and common row errors. **Keep real prices out of a public fork**; use the admin upload (Task 7), which stores them in your database, not git.
+  3. Tune `config/tier_rules.toml` and the thresholds.
+  4. Choose models per agent, including local models through LiteLLM.
+  5. Run the CLI, then the web app, then deploy.
+  6. How to stay up to date with upstream (merge from `main`; migrations run with `reno init`).
+
+- [ ] **Step 1: Failing tests:**
+  - `test_init_then_create_add_assess_plan_show_with_fake_model` (CliRunner-style, through `main(argv)`, with `build_model` patched to a `FakeLlm`)
+  - `test_show_json_is_stable_and_has_decimal_strings`
+  - `test_demo_fake_runs_offline_and_labels_output` (`build_model` patched to raise if called)
+  - `test_demo_without_key_exits_2_with_variable_name`
+  - `test_media_add_reports_rejections_and_continues`
+  - `test_cli_error_is_one_line_exit_1`
+  - `test_adk_apps_expose_root_agent_with_preamble` (imports each `agent.py`; `assert_has_preamble(root_agent)`)
+- [ ] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS. Then from a clean clone, run `uv sync && uv run reno demo --fake` and paste its output into the README quick start.
+- [ ] **Step 5: Commit** `feat: agent-first reno CLI, adk web playground and adopter guide`.
+
+---
+
 ### Task 8: Portfolio dashboard, unit page, media serving, leasing view
 
 **Files:**
@@ -912,6 +979,7 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
   - upload abuse: slowloris-style partial uploads, oversized and zip-bomb-like files, polyglots;
   - Range header abuse;
   - the cron endpoint;
+  - CLI argument abuse: paths, globs, symlinks to files outside the working directory, and `--json` output fed to other tools;
   - SSRF through any URL setting;
   - outbox races;
   - container hardening (root, secrets in layers).
@@ -923,7 +991,7 @@ tests/web/test_*.py, tests/e2e/test_web_lifecycle.py
   - `docs/SECURITY.md`: auth, sessions, CSRF, headers, CSP, cron token, container;
   - `docs/RELIABILITY.md`: outbox, heartbeat, scheduler, SMTP failure, runbooks;
   - `docs/DESIGN.md` and `docs/FRONTEND.md`: confirm they match what was built;
-  - `docs/product-specs/`: one spec per screen group, and fill in `new-user-onboarding.md` (first admin, seed demo);
+  - `docs/product-specs/`: one spec per screen group, and fill in `new-user-onboarding.md` (the CLI demo, then the first admin, then the seed demo);
   - `docs/QUALITY_SCORE.md`;
   - the tech-debt tracker: delete the resolved rows.
 
