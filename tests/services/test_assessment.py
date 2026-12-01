@@ -549,24 +549,24 @@ def test_run_in_a_later_stage_fails_before_calling_the_model(
     assert fake.requests == []
 
 
-def test_negative_quantity_from_model_fails_validation_then_retry(
+@pytest.mark.parametrize("quantity", [-5, 0])
+def test_non_positive_quantity_from_model_is_dropped_by_code(
     session: Session,
     unit: Unit,
     store: LocalMediaStore,
     settings: Settings,
     model_override: Callable[..., FakeLlm],
+    quantity: int,
 ) -> None:
+    # The schema has no ``gt=0`` (Gemini's schema can't carry it); reconciliation drops the
+    # quantity and its unit, and keeps the issue.
     m = add_media(session, store, unit.id)
-    fake = model_override(
-        out(issue(m.id, est_quantity=-5, quantity_unit="sq_ft")),
-        out(issue(m.id, est_quantity=5, quantity_unit="sq_ft")),
-    )
+    fake = model_override(out(issue(m.id, est_quantity=quantity, quantity_unit="sq_ft")))
 
     (stored,) = run_assessment(session, store, unit.id, settings=settings)
 
-    assert len(fake.requests) == 2
-    assert any("previous answer was invalid" in t for t in request_texts(fake.requests[1]))
-    assert stored.est_quantity == Decimal("5.00")
+    assert len(fake.requests) == 1
+    assert stored.est_quantity is None and stored.quantity_unit is None
 
 
 def test_rerun_keeps_manual_and_edited_issues(

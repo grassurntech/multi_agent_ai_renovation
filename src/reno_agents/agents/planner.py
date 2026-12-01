@@ -29,7 +29,9 @@ class PlannerLineOut(BaseModel):
     substitution_group: str | None
     procurement_note: str | None  # what is needed when no group fits
     task_code: str | None
-    measured_qty: Decimal = Field(gt=0, le=MAX_MEASURED_QTY, allow_inf_nan=False)
+    # No ``gt=0`` (it becomes ``exclusiveMinimum``, which google-genai refuses to send to Gemini):
+    # ``services.planning`` skips a non-positive quantity and the issue gets a placeholder line.
+    measured_qty: Decimal = Field(le=MAX_MEASURED_QTY, allow_inf_nan=False)
     qty_unit: str
 
 

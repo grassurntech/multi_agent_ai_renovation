@@ -33,6 +33,26 @@ All four run in CI and must pass.
 - **Never commit real vendor pricing or supplier names.** Sample data is fictional.
 - Never commit secrets. Keys belong in your local `.env`, which is git-ignored.
 
+## Commit emails and forks
+
+Upstream CI checks that every commit's author and committer email on this repository is a
+GitHub noreply address (`<id>+<name>@users.noreply.github.com`) or a project address. The check runs only when CI runs in
+`grassurntech/multi_agent_ai_renovation` (`RENO_UPSTREAM_REPO_CHECKS=1`), so **a fork's own CI
+never runs it**: in your fork, commit with any address you like.
+
+A pull request from a fork to upstream is different: its CI runs in the upstream repository, so
+the check covers your PR's commits too. Before opening one, commit with your GitHub noreply
+address (GitHub → Settings → Emails → "Keep my email addresses private" shows it):
+
+```bash
+git config user.email "<id>+<name>@users.noreply.github.com"
+git commit --amend --reset-author --no-edit   # fixes the last commit
+# several commits: rewrite every commit since you branched from main
+git rebase origin/main --exec 'git commit --amend --reset-author --no-edit'
+```
+
+Your personal email then never lands in this public history.
+
 ## Review rules (from CLAUDE.md)
 
 1. **Independent QA after every dev task.** A functional QA pass (unit, integration, regression)
