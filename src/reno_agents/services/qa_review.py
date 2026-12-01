@@ -357,7 +357,7 @@ def qa_unit(s: Session, job: Job, ctx: WorkerContext) -> None:
     """Worker handler: QA ``job.unit_id`` (queued by ``mark_work_complete``). Never commits."""
     if job.unit_id is None:
         raise ValueError("a qa_unit job needs a unit")
-    run_qa(s, ctx.store, job.unit_id, settings=ctx.settings, ref=ctx.ref)
+    run_qa(s, ctx.store, job.unit_id, settings=ctx.settings, ref=ctx.reference(s))
 
 
 def _spent(s: Session, unit_id: str) -> Decimal:

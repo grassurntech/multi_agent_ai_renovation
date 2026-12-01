@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {# htmx: no inline styles or eval (the CSP forbids both), same-origin requests only. #}
+  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true}'>
+  <title>{% block title %}Reno Agents{% endblock %} · Grassurn Tech</title>
+  <link rel="stylesheet" href="{{ static_url('app.css') }}">
+  {% block head %}{% endblock %}
+  <script src="{{ static_url('vendor/htmx.min.js') }}" defer></script>
+</head>
+<body hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/"><span class="brand-strong">GRASSURN</span> <span class="brand-light">TECH</span></a>
+      {% if user %}
+      <input class="nav-toggle" type="checkbox" id="nav-toggle" aria-controls="site-nav">
+      <label class="nav-toggle-label" for="nav-toggle">Menu</label>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
+        <ul>
+          {% for item in nav %}
+          <li><a href="{{ item.href }}"{% if item.href == current_path %} aria-current="page"{% endif %}>{{ item.label }}</a></li>
+          {% endfor %}
+        </ul>
+        <form class="nav-signout" method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <span class="nav-user">{{ user.display_name }}</span>
+          <button class="btn btn-ghost-dark btn-sm" type="submit">Sign out</button>
+        </form>
+      </nav>
+      {% endif %}
+    </div>
+  </header>
+  <main id="main" class="container site-main">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-brand">GRASSURN TECH</span>
+      <span>Reno Agents · open source under Apache-2.0</span>
+    </div>
+  </footer>
+</body>
+</html>

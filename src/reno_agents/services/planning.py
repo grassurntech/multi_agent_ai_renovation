@@ -131,7 +131,7 @@ def plan_unit(s: Session, job: Job, ctx: WorkerContext) -> None:
     """Job handler: plan ``job.unit_id``. Writes through ``s``; the worker commits."""
     if job.unit_id is None:
         raise ValueError("a plan_unit job needs a unit")
-    run_planning(s, job.unit_id, settings=ctx.settings, ref=ctx.ref, today=ctx.today())
+    run_planning(s, job.unit_id, settings=ctx.settings, ref=ctx.reference(s), today=ctx.today())
 
 
 def _reconcile(
