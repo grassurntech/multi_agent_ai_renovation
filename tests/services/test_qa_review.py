@@ -1584,10 +1584,61 @@ def test_measurements_are_not_money_and_label_variants_are_neutralised(
     session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
 ) -> None:
     w = world
-    w.lines["paint"].description = "Paint 12.50 sq ft, 3.25 in trim; planned-primary: x MediaId= y"
+    w.lines[
+        "paint"
+    ].description = "Paint 12.50 sq ft, 3.25 inch trim; planned-primary: x MediaId= y"
     session.flush()
     joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
     row = next(r for r in joined.splitlines() if r.startswith(f"LINE {w.lines['paint'].id} "))
-    assert "12.50 sq ft" in row and "3.25 in trim" in row
+    assert "12.50 sq ft" in row and "3.25 inch trim" in row
     assert row.casefold().count("planned primary:") == 1  # the real label only
     assert "planned-primary -" in row.casefold() and "mediaid -" in row.casefold()
+
+
+def test_untagged_media_batch_only_fills_gaps(
+    session: Session,
+    world: World,
+    store: LocalMediaStore,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    w = world
+    for i in range(4):
+        add_media(session, store, w.unit.id, room=None, phase="after", order=30 + i)
+    paint, dish, floor = (w.lines[k].id for k in ("paint", "dish", "floor"))
+    every_issue = {i.id: False for i in w.issues.values()}
+    bad = answer(
+        {paint: LineVerdict.MISSING, dish: LineVerdict.MISSING, floor: LineVerdict.MISSING},
+        every_issue,
+    )
+    fake = model_override(
+        bad,  # untagged batches come first and say everything is missing
+        bad,
+        answer({paint: DONE, dish: LineVerdict.NOT_VERIFIABLE}, {w.issues["paint"].id: True}),
+        answer({floor: DONE}, {w.issues["floor"].id: True}),
+    )
+    report = run_qa(
+        session, store, w.unit.id, settings=_batched(settings, batch_max_items=3), ref=ref
+    )
+
+    assert len(fake.requests) == 4
+    verdicts = verdicts_of(report)
+    assert verdicts[paint] == "done_as_specified"  # a room's answer beats the untagged batch
+    assert verdicts[floor] == "done_as_specified"
+    assert verdicts[dish] == "missing"  # the room could not tell: the untagged answer fills it
+    photos = {r["issue_id"]: r["resolved_as_planned"] for r in report.photo_results}
+    assert photos[w.issues["paint"].id] is True and photos[w.issues["dish"].id] is False
+
+
+@pytest.mark.parametrize("text", ["price 300.00 in total", "paid 1250.00 in cash", "300.00 m"])
+def test_two_decimal_prices_are_masked_even_before_short_words(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
+    text: str,
+) -> None:  # fmt: skip
+    w = world
+    w.lines["paint"].description = text
+    session.flush()
+    joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
+    row = next(r for r in joined.splitlines() if r.startswith(f"LINE {w.lines['paint'].id} "))
+    assert "[amount]" in row and ".00" not in row

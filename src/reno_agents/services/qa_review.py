@@ -13,7 +13,9 @@ split unless it alone is over a limit; then each part keeps a share of its ``bef
 ``after`` media. Each batch carries only the LINE/ISSUE rows of its rooms; rows with no room, or
 whose room has no media, go in the first batch, with any media that has no room or whose room
 has no rows. If that media cannot share a batch it gets a batch of its own with every row, so it
-is never dropped. The model is called once per batch, sequentially. A unit that fits one batch gets
+is never dropped. Such a batch has no room context, so its answers only fill gaps: they never
+outrank a verifiable answer from a room's batch. The model is called once per batch,
+sequentially. A unit that fits one batch gets
 exactly the unbatched message (``qa_message``).
 
 Every answer is **reconciled** against the records before anything is stored, which is the
@@ -124,7 +126,7 @@ _CURRENCY_SIGN = r"[$€£¥₹₩₽¢]"
 _CURRENCY_CODE = r"(?:usd|us\$|eur|gbp|cad|aud|nzd|chf|jpy|inr)"
 _CURRENCY_WORD = r"(?:dollars?|bucks|euros?|cents?|usd|eur|gbp|cad|aud)"
 # A number with two decimals followed by one of these is a measurement (12.50 sq ft), not money.
-_MEASURE = r"(?:sq|sf|ft|feet|foot|in|inch|inches|mm|cm|m|lf|lb|lbs|oz|gal|gallons?|kg|amps?|v|w)\b"
+_MEASURE = r"(?:sq|sf|ft|foot|inch|inches|mm|cm|lf|lb|lbs|oz|gal|gallons?|kg)\b"
 _NUMBER = r"\d[\d,]*(?:\.\d+)?(?:\s?[km]\b)?"
 # Money-like amounts in free text (TD-016): a currency sign or code next to a number, a number
 # followed by a currency word, or a number with exactly two decimals (300.00).
@@ -178,6 +180,8 @@ class _Batch:
     line_ids: list[str] = field(default_factory=list)
     issue_ids: list[str] = field(default_factory=list)
     media: list[Media] = field(default_factory=list)
+    # Media no room could claim, judged against every row: its answers only fill gaps.
+    supporting: bool = False
 
 
 # --- the message ------------------------------------------------------------------------------
@@ -391,6 +395,7 @@ def _plan_batches(
         if not (b.line_ids or b.issue_ids):  # media no room can claim: judge it against every row
             b.line_ids = [line.id for line in rec.lines]
             b.issue_ids = [issue.id for issue in rec.issues]
+            b.supporting = True
     kept = batches
     for b in kept:  # rows and media in record order within each batch
         b.line_ids.sort(key=[line.id for line in rec.lines].index)
@@ -494,15 +499,21 @@ def run_qa(
     line_notes: dict[str, str] = {}
     photos_said: dict[str, bool | None] = {}
     photo_notes: dict[str, str] = {}
+    weak_lines: set[str] = set()
+    weak_photos: set[str] = set()
     for batch, answer in zip(batches, answers, strict=True):
         got, notes = _first_by_id(
             ((v.line_id, v.verdict, v.note) for v in answer.lines), batch.line_ids
         )
-        _keep_worst(said, line_notes, got, notes, _VERDICT_RANK.__getitem__)
+        _keep_worst(
+            said, line_notes, weak_lines, got, notes, _VERDICT_RANK.__getitem__, batch.supporting
+        )
         got_photos, notes = _first_by_id(
             ((p.issue_id, p.resolved_as_planned, p.note) for p in answer.photos), batch.issue_ids
         )
-        _keep_worst(photos_said, photo_notes, got_photos, notes, _photo_rank)
+        _keep_worst(
+            photos_said, photo_notes, weak_photos, got_photos, notes, _photo_rank, batch.supporting
+        )
     verdicts: dict[str, LineVerdict] = {
         i: said.get(i, LineVerdict.NOT_VERIFIABLE) for i in line_ids
     }
@@ -588,15 +599,33 @@ def _photo_rank(value: bool | None) -> int:
 def _keep_worst(
     values: dict[str, V],
     notes: dict[str, str],
+    weak: set[str],
     got: Mapping[str, V],
     got_notes: Mapping[str, str],
     rank: Callable[[V], int],
+    supporting: bool,
 ) -> None:
-    """Merge one batch's answers: a new id is kept; a repeated one only if it ranks higher."""
+    """Merge one batch's answers: a new id is kept; a repeated one only if it ranks higher.
+
+    A supporting batch (media no room could claim) only fills gaps: its answer is kept when
+    nothing verifiable is there yet, and marked ``weak``. A room batch's verifiable answer then
+    replaces a weak one, whatever its rank.
+    """
     for key, value in got.items():
-        if key not in values or rank(value) > rank(values[key]):
+        if key not in values:
+            take = True
+        elif supporting:
+            take = rank(values[key]) == 0 and rank(value) > 0
+        elif key in weak:
+            take = rank(value) > 0
+        else:
+            take = rank(value) > rank(values[key])
+        if take:
             values[key] = value
             notes[key] = got_notes[key]
+            weak.discard(key)
+            if supporting:
+                weak.add(key)
 
 
 @register(QA_JOB_KIND)
