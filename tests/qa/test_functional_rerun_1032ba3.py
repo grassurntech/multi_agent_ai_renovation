@@ -135,7 +135,6 @@ class TestFindings:
         with pytest.raises(ValueError):
             judge_lines(COSTS, VERDICTS, None)  # type: ignore[arg-type]
 
-    @LOW
     def test_overspend_alert_ignores_caller_decimal_context(self) -> None:
         # Low (pre-existing, outside the fixed context): 10.001% over is missed at prec=3.
         with localcontext(Context(prec=3)):
