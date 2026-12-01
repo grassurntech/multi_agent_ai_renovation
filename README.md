@@ -7,6 +7,83 @@ Open-source AI agents that run the apartment renovation loop — **inspect → s
 > background jobs over a database, with safe photo and video intake. There is no web app yet
 > (phase 3): services are called from Python, and agent runs go through the job worker.
 
+## Try the agents in 5 minutes
+
+Requires [uv](https://docs.astral.sh/uv/). No key and no web app needed:
+
+```bash
+git clone https://github.com/grassurntech/multi_agent_ai_renovation.git
+cd multi_agent_ai_renovation
+uv sync
+uv run reno demo --fake
+```
+
+`reno demo` creates a unit, adds five before photos, runs the Assessor and the Planner, and
+prints what they found and what code priced, on a throwaway database under `data/local/demo/`.
+`--fake` swaps in a canned offline model, so the run is free and clearly labelled (media ids
+differ on each run):
+
+```text
+$ uv run reno demo --fake
+reno demo: FAKE MODEL. Canned answers built from the photo ids: no model was called, nothing was billed, and the issues are not a real inspection.
+Throwaway database: data/local/demo/demo.sqlite3
+
+1. Created Unit DEMO-101 (Demo unit 101, 2 bed, 1 bath, 850 sq ft): stage draft
+2. Added before photos (synthetic samples):
+  Stored 5:
+    FILE                                     MEDIA     KIND   ROOM
+    data/local/demo/photos/01-kitchen.jpg    52a482fb  photo  Kitchen
+    data/local/demo/photos/02-bath-1.jpg     691760a6  photo  Bath 1
+    data/local/demo/photos/03-living.jpg     30176dde  photo  Living
+    data/local/demo/photos/04-entry.jpg      1e289234  photo  Entry
+    data/local/demo/photos/05-bedroom-1.jpg  7a0c0cf7  photo  Bedroom 1
+3. Assessor (FAKE MODEL): 5 issue(s)
+  #  ROOM       CATEGORY   SEVERITY  QTY        CONF          EVIDENCE  DESCRIPTION
+  1  Kitchen    appliance  major     1 each     0.88          52a482fb  Dishwasher door seal is torn and the lower rack is rusted...
+  2  Bath 1     fixture    moderate  1 each     0.81          691760a6  Vanity top is chipped and the vanity is water-stained.
+  3  Living     paint      moderate  320 sq_ft  0.90          30176dde  Interior walls are scuffed and marked and need a full rep...
+  4  Entry      hardware   safety    1 each     0.93          1e289234  Entry lock is loose and the deadbolt does not latch.
+  5  Bedroom 1  flooring   moderate  140 sq_ft  0.46 (check)  7a0c0cf7  Vinyl plank flooring is worn through, with lifted seams n...
+  (check): confidence is low, so a person should confirm the issue.
+4. Planner (FAKE MODEL): 5 line(s)
+  HIGH tier
+    - Dishwasher door seal is torn and the lower rack is rusted through.
+      APPL-DISHWASHER -> APL-002 x1 | L-APPL-INSTALL | 1 each
+      materials 529.00 + labor 150.00 = 679.00 USD
+    - Entry lock is loose and the deadbolt does not latch.
+      HW-ENTRY-LOCK -> HW-002 x1 | L-HW-LOCK | 1 each
+      materials 69.00 + labor 85.00 = 154.00 USD
+    Tier total: 833.00 USD
+  MEDIUM tier
+    - Vanity top is chipped and the vanity is water-stained.
+      FIX-VANITY -> FIX-002 x1 | L-FIX-VANITY | 1 each
+      materials 389.00 + labor 320.00 = 709.00 USD
+    - Interior walls are scuffed and marked and need a full repaint.
+      PAINT-INT-WALL -> PNT-002 x2 | L-PNT-WALL | 320 sq_ft
+      materials 76.00 + labor 400.00 = 476.00 USD
+    - Vinyl plank flooring is worn through, with lifted seams near the door.
+      FLR-LVP -> FLR-002 x8 | L-FLR-LVP | 140 sq_ft
+      materials 464.00 + labor 385.00 = 849.00 USD
+    Tier total: 2034.00 USD
+  Scope total: 2867.00 USD
+
+Unit DEMO-101 is now planned: a PM would pick lines and submit
+the scope for approval in the web app.
+Look again: RENO_DATABASE_URL=sqlite:///data/local/demo/demo.sqlite3 uv run reno show DEMO-101
+Run the real agents: set GOOGLE_API_KEY, then `uv run reno demo` (add `--photos DIR` for your own photos).
+```
+
+The issues are canned, but everything after them is real: the evidence checked against the stored
+photos, the rooms taken from the photo tags, the items picked from the sample catalog and every
+cost come from the same code the app uses.
+
+**With a real model:** set `GOOGLE_API_KEY` (or [another provider](docs/guides/adopting.md#4-choose-models)),
+then `uv run reno demo`, or `uv run reno demo --photos path/to/your/photos`. To work on your own
+units, use `reno init`, `reno unit create`, `reno media add`, `reno assess`, `reno plan` and
+`reno show` (each takes `--json`). [Use this for your own company](docs/guides/adopting.md)
+covers your inventory, labor rates, rules, models and deploy. `uv run adk web adk_apps` opens
+ADK's dev UI on the agents' prompts ([a playground](adk_apps/README.md)).
+
 ## What it does
 
 Four agents, built on [Google Agent Development Kit (ADK)](https://google.github.io/adk-docs/) and wrapped in a simple web app:
