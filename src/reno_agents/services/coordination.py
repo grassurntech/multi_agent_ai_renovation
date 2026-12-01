@@ -534,14 +534,23 @@ def link_procurement_line(
 
     - On a ``planned`` unit the line must be proposed; it is only repriced.
     - On an ``approved`` or ``in_progress`` unit the line must be approved. It also gets a draft
-      PO, and its unfinished tasks wait for the item's lead time from ``today``.
+      PO, and its unfinished tasks wait for the item's lead time from ``today``. The planned dates
+      are not re-scheduled; the daily run's projection shows the effect. A price rise that would
+      need the asset manager under the change-request rule (the live lines' new total against
+      baseline v1) is refused, so a low estimate can't bypass the approval.
     - Any other stage: ``ValueError`` (an awaiting scope must not change under the approver).
 
-    ``PermissionError`` unless ``actor_id`` is the unit's PM. ``settings`` is accepted for a
-    uniform call from the web app; linking needs none of it.
+    The item must be measured in the line's unit, and the new total must fit the database.
+    ``PermissionError`` unless ``actor_id`` is the unit's PM. The line row is locked first, so
+    two concurrent links can't both draft a PO.
     """
-    del settings
     line = _scope_line(s, scope_line_id)
+    s.scalars(
+        select(ScopeLine)
+        .where(ScopeLine.id == line.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
     unit = _unit(s, line.unit_id)
     _require_unit_pm(s, unit, actor_id)
     stage = Stage(unit.stage)
@@ -558,10 +567,19 @@ def link_procurement_line(
     item = {i.sku: i for i in ref.catalog.active(today)}.get(sku) if isinstance(sku, str) else None
     if item is None:
         raise ValueError(f"{sku!r} is not an active approved item")
+    if norm_unit(item.coverage_unit) != line.qty_unit:
+        raise ValueError(
+            f"{sku!r} covers {norm_unit(item.coverage_unit)}, but the line's unit is "
+            f"{line.qty_unit}"
+        )
     labor = ref.labor.get(line.task_code) if line.task_code else None
     cost = line_cost(line.measured_qty, item, labor)
+    if cost.total > MAX_SCOPE_TOTAL:
+        raise ValueError(f"line total {cost.total} is too large to store")
+    if stage in (Stage.APPROVED, Stage.IN_PROGRESS) and cost.total > line.total:
+        _require_within_change_limit(s, unit.id, line, cost.total, settings)
     estimate = line.pm_estimate
-    difference = cost.materials - estimate if estimate is not None else None
+    difference = to_money(cost.materials - estimate) if estimate is not None else None
 
     # Everything is valid: write.
     line.primary_sku = item.sku
@@ -964,7 +982,8 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
         )
     ).all()
     issue_ids = {line.issue_id for line in live if line.issue_id is not None}
-    rooms = {line.room for line in live if line.issue_id is None and line.room is not None}
+    # A change line stored before migration 0003 has no room: it needs an "Other" after photo.
+    rooms = {line.room or "Other" for line in live if line.issue_id is None}
     if issue_ids:
         rooms |= set(s.scalars(select(Issue.room).where(Issue.id.in_(issue_ids))))
     covered = {
@@ -1049,6 +1068,32 @@ def _require_unit_pm(s: Session, unit: Unit, user_id: str) -> None:
     user = s.get(User, user_id) if isinstance(user_id, str) else None
     if not _has_role(user, PM_ROLE) or (unit.pm_user_id is not None and unit.pm_user_id != user_id):
         raise PermissionError("only the unit's PM can do this")
+
+
+def _require_within_change_limit(
+    s: Session, unit_id: str, line: ScopeLine, new_line_total: Decimal, settings: Settings
+) -> None:
+    """``ValueError`` if raising ``line`` to ``new_line_total`` would need the asset manager."""
+    baselines = _baselines(s, unit_id)
+    if not baselines:
+        raise ValueError(f"unit {unit_id!r} has no baseline to change")
+    live = s.scalars(
+        select(ScopeLine).where(
+            ScopeLine.unit_id == unit_id,
+            ScopeLine.included.is_(True),
+            ScopeLine.status.in_(_LIVE_LINE),
+        )
+    ).all()
+    current = sum((ln.total for ln in live if ln.id != line.id), Decimal("0"))
+    new_total = to_money(current + new_line_total)
+    original = baselines[0].approved_budget
+    if change_request_needs_asset_manager(
+        original, new_total, settings.approval_threshold, settings.change_request_pct
+    ):
+        raise ValueError(
+            f"linking this item raises the scope to {new_total}, which needs the asset manager; "
+            "submit the work as a change request instead"
+        )
 
 
 def _require_costable(unit: Unit) -> None:

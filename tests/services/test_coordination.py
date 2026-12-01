@@ -1638,3 +1638,173 @@ def test_impossible_change_request_schedule_refused_before_approval_written(
     assert kinds == {"scope"}
     assert _cr_lines(session, unit) == []
     assert len(_baselines(session, unit)) == 1
+
+
+# --- Task 3 review follow-ups --------------------------------------------------------------------
+
+
+def test_link_over_the_change_limit_needs_a_change_request(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    # A lowball estimate of 1.00 is auto-approved (baseline 2673.00); the real item costs 529.00.
+    # +528.00 is over 10 % of the baseline, so it needs the asset manager like a change request.
+    submit_scope(
+        session,
+        unit.id,
+        _selection(planned, odd_estimate="1"),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    odd = planned["odd"]
+    pos_before = len(_pos(session, unit))
+    with pytest.raises(ValueError, match="change request"):
+        link_procurement_line(
+            session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+        )
+    assert odd.procurement_needed and odd.total == Decimal("1.00")
+    assert len(_pos(session, unit)) == pos_before
+    assert _activity(session, unit) == []
+
+
+def test_link_while_approved_at_the_estimate_drafts_a_po_without_the_flag(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    submit_scope(
+        session,
+        unit.id,
+        _selection(planned, odd_estimate="529"),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    session.refresh(unit)
+    assert unit.stage == Stage.APPROVED
+    odd = planned["odd"]
+    link_procurement_line(
+        session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+    )
+    assert "estimate_changed" not in odd.flags
+    drafts = [p for p in _pos(session, unit) if p.supplier == "ApplianceHub"]
+    assert len(drafts) == 2  # the dishwasher's PO and the linked line's own
+    assert _tasks(session, unit)[odd.id].materials_ready == TODAY + timedelta(days=7)
+
+
+def test_link_refuses_an_item_measured_in_another_unit(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    odd = in_progress["odd"]  # measured "each"; FLR-002 covers sq_ft
+    with pytest.raises(ValueError, match="unit"):
+        link_procurement_line(
+            session, odd.id, "FLR-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+        )
+    assert odd.procurement_needed
+
+
+def test_link_refuses_a_total_too_large_to_store(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    odd = planned["odd"]
+    odd.measured_qty = Decimal("10000000")
+    session.flush()
+    pricey = _repriced(ref, "APL-002", "1000000")
+    with pytest.raises(ValueError, match="too large"):
+        link_procurement_line(
+            session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=pricey, settings=settings
+        )
+    assert odd.procurement_needed and odd.primary_sku is None
+
+
+def test_impossible_schedule_refused_before_change_decision_written(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    approval = submit_change_request(
+        session,
+        unit.id,
+        [_change(group="PAINT-INT-WALL", task="L-PNT-WALL", qty="2000")],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert approval.decision == "pending"
+    with pytest.raises(ValueError, match="working days"):
+        decide_change_request(
+            session,
+            approval.id,
+            approver_id=am.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings.model_copy(update={"hours_per_day": Decimal("0.01")}),
+            ref=ref,
+        )
+    assert approval.decision == "pending" and approval.decided_by is None
+    assert len(_baselines(session, unit)) == 1
+    [cr] = _cr_lines(session, unit)
+    assert cr.status == "proposed"
+
+
+def test_change_line_with_no_issue_and_no_room_needs_other_after_media(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    submit_change_request(
+        session,
+        unit.id,
+        [_change(room="Bath 1", qty="10")],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    [cr] = _cr_lines(session, unit)
+    cr.room = None  # a change line stored before migration 0003, which back-fills from issues
+    session.flush()
+    _media(session, unit, "Kitchen")
+    _media(session, unit, "Living")
+    with pytest.raises(GuardFailed, match="Other"):
+        mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+
+
+def test_task_status_refuses_an_inactive_pm(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    task = _tasks(session, unit)[in_progress["paint"].id]
+    pm.active = False
+    session.flush()
+    with pytest.raises(PermissionError):
+        set_task_status(session, task.id, "done", actor_id=pm.id, today=TODAY)
+    assert task.status == "not_started"
