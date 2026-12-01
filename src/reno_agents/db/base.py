@@ -121,7 +121,12 @@ def utcnow() -> datetime:
 
 
 def make_engine(url: str, **kwargs: Any) -> Engine:
-    """Create an engine. SQLite gets foreign keys on and WAL; file databases get their folder."""
+    """Create an engine. SQLite gets foreign keys on and WAL; file databases get their folder.
+
+    Statement parameters are hidden from error messages (``hide_parameters``), so a failed
+    write never puts a password hash or user text into a log or traceback.
+    """
+    kwargs.setdefault("hide_parameters", True)
     parsed = make_url(url)
     is_sqlite = parsed.get_backend_name() == "sqlite"
     if is_sqlite and parsed.database and parsed.database != ":memory:":

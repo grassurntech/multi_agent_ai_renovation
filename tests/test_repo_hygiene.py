@@ -1,13 +1,20 @@
 """Public-repo hygiene: no real emails, no key-like strings, placeholder-only env example."""
 
+import os
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net"}
 # The project's own org domain: every commit author address uses it and history cannot be rewritten.
 PROJECT_ORG_EMAIL_DOMAINS = {"grassurntech.com"}
+# The commit-author check applies to the upstream repository only: CI sets this to 1 there, so a
+# fork's contributors can use their own commit emails.
+UPSTREAM_REPO = "grassurntech/multi_agent_ai_renovation"
+UPSTREAM_CHECKS_ENV = "RENO_UPSTREAM_REPO_CHECKS"
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".mp4", ".mov", ".lock"}
 KEY_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),  # Google API key
@@ -92,7 +99,25 @@ def test_license_has_project_copyright() -> None:
     assert "[yyyy]" not in (ROOT / "LICENSE").read_text()
 
 
+def upstream_checks_enabled() -> bool:
+    return os.environ.get(UPSTREAM_CHECKS_ENV) == "1"
+
+
+def test_commit_author_check_skipped_outside_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(UPSTREAM_CHECKS_ENV, raising=False)
+    assert not upstream_checks_enabled()
+    monkeypatch.setenv(UPSTREAM_CHECKS_ENV, "0")
+    assert not upstream_checks_enabled()
+    monkeypatch.setenv(UPSTREAM_CHECKS_ENV, "1")
+    assert upstream_checks_enabled()
+    # CI turns the check on only when the workflow runs in the upstream repository.
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert f"{UPSTREAM_CHECKS_ENV}: ${{{{ github.repository == '{UPSTREAM_REPO}'" in ci
+
+
 def test_commit_author_emails_are_allowed() -> None:
+    if not upstream_checks_enabled():
+        pytest.skip(f"upstream-only check: set {UPSTREAM_CHECKS_ENV}=1 to run")
     out = subprocess.run(
         ["git", "log", "--format=%ae%n%ce"], cwd=ROOT, capture_output=True, text=True, check=True
     )

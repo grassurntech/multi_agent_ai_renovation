@@ -159,8 +159,8 @@ class TestSettings:
         ("env", "value"),
         [
             ("RENO_QA_DEVIATION_PCT", "1e999999"),
-            pytest.param("RENO_HOLIDAYS", "1767225600", marks=LOW),
-            pytest.param("RENO_HOLIDAYS", "2026-01-01T00:00", marks=LOW),
+            ("RENO_HOLIDAYS", "1767225600"),  # TD-003 settings part, fixed in phase 3 wave 0
+            ("RENO_HOLIDAYS", "2026-01-01T00:00"),
         ],
     )
     def test_settings_refuse(self, monkeypatch: pytest.MonkeyPatch, env: str, value: str) -> None:

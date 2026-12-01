@@ -48,9 +48,18 @@ SQLITE_BUSY_TIMEOUT_S = 30.0
 class WorkerContext:
     settings: Settings
     store: MediaStore
-    ref: Reference
+    ref: Reference  # loaded at start-up; used where no admin upload is active
     notifier: Notifier
     today: Callable[[], date]
+
+    def reference(self, s: Session) -> Reference:
+        """The reference data in force now: an active admin upload wins over ``ref``.
+
+        Handlers call this (not ``ref``) so an upload takes effect without a worker restart.
+        """
+        from reno_agents.services.reference_admin import active_reference
+
+        return active_reference(s, self.settings, base=self.ref)
 
 
 Handler = Callable[[Session, Job, WorkerContext], None]
@@ -111,7 +120,7 @@ def default_context() -> WorkerContext:
     settings = get_settings()
     return WorkerContext(
         settings=settings,
-        store=LocalMediaStore(settings.media_root),
+        store=LocalMediaStore(settings.resolve(settings.media_root)),
         ref=load_reference(settings),
         notifier=LogNotifier(),
         today=date.today,
@@ -216,7 +225,7 @@ def main() -> None:
     settings = get_settings()
     load_handlers()
     ctx = default_context()
-    engine = make_worker_engine(settings.database_url)
+    engine = make_worker_engine(settings.effective_database_url)
     factory = make_session_factory(engine)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()

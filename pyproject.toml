@@ -13,19 +13,32 @@ dependencies = [
     "alembic>=1.13",
     "pillow>=10.4",
     "pillow-heif>=0.18",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.18",
+    "itsdangerous>=2.2",
+    "reportlab>=4.2",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
 providers = ["litellm>=1.84,!=1.82.7,!=1.82.8"]
+# Google Cloud Storage media backend (RENO_MEDIA_BACKEND=gcs).
+gcs = ["google-cloud-storage>=2.18"]
 
 [project.scripts]
 reno-worker = "reno_agents.jobs.worker:main"
+reno-web = "reno_agents.web.app:main"
+reno-admin = "reno_agents.web.cli:main"
+reno = "reno_agents.cli.main:main"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
     "mypy>=1.10",
+    "httpx>=0.27",
 ]
 
 [build-system]
@@ -46,6 +59,14 @@ exclude = ["*.md"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's parameter markers are meant to be called in argument defaults.
+extend-immutable-calls = [
+    "fastapi.Body", "fastapi.Cookie", "fastapi.Depends", "fastapi.File", "fastapi.Form",
+    "fastapi.Header", "fastapi.Path", "fastapi.Query", "fastapi.Security",
+    "reno_agents.web.deps.require_roles",
+]
+
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
@@ -55,4 +76,5 @@ testpaths = ["tests"]
 markers = [
     "requires_ffmpeg: needs ffmpeg/ffprobe on PATH",
     "live: calls a real model; runs only with RENO_LIVE_TESTS=1",
+    "real_cost: hashes passwords at the production scrypt cost",
 ]

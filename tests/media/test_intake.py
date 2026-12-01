@@ -254,6 +254,10 @@ def test_sha256_is_of_stored_bytes(
         ("Kitchen", "Kitchen"),
         ("  bath 1 ", "Bath 1"),
         ("Garage", "Other"),
+        ("living room", "Living"),  # TD-017: a trailing "room" is dropped before matching
+        (" Kitchen  Room ", "Kitchen"),
+        ("Garage room", "Other"),
+        ("room", "Other"),
         ("x" * 200, "Other"),
         (None, None),
         ("   ", None),

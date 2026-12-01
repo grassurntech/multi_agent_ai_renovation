@@ -1,0 +1,3 @@
+<div class="alert {% if status >= 500 %}alert-error{% elif status == 409 %}alert-warn{% else %}alert-error{% endif %}" role="alert">
+  <strong>{{ title }}.</strong> {{ message }}{% if error_id %} Error id <code>{{ error_id }}</code>{% endif %}
+</div>

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<section class="auth-wrap">
+  <div class="card auth-card">
+    <p class="eyebrow">Reno Agents</p>
+    <h1>Sign in</h1>
+    {% if user %}
+    <p class="muted">You're signed in as <strong>{{ user.display_name }}</strong>. Sign in below to switch account.</p>
+    {% endif %}
+    {% if error %}
+    <p class="alert alert-error" role="alert">{{ error }}</p>
+    {% endif %}
+    <form class="stack" method="post" action="/login" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="field">
+        <label for="email">Email</label>
+        <input class="input" id="email" name="email" type="email" autocomplete="username" required maxlength="254" value="{{ email | default('') }}">
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+    </form>
+    <p class="hint">Forgot your password? Ask an admin to reset it.</p>
+  </div>
+</section>
+{% endblock %}
