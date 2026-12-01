@@ -26,6 +26,7 @@ from reno_agents.web.app import create_app
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "data" / "sample"
+SESSION_COOKIE_NAME = "reno_session"
 PASSWORD = "correct horse battery"  # 21 characters; test-only
 ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer", "leasing", "admin")
 _CSRF_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')

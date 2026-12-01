@@ -83,7 +83,11 @@ def _local_path(url: str | None) -> str | None:
         return None
     parts = urlsplit(url)
     path = parts.path + ("?" + parts.query if parts.query else "")
-    return path if path.startswith("/") and not path.startswith("//") else None
+    if not path.startswith("/") or path.startswith(("//", "/\\")):
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in path):
+        return None
+    return path
 
 
 def return_path(request: Request) -> str:

@@ -7,6 +7,7 @@ request or job, without a restart. Task 7 adds the upload functions.
 
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import TypeVar
 
 from sqlalchemy import select
@@ -16,7 +17,7 @@ from reno_agents.config import Settings
 from reno_agents.db.models import ReferenceUpload
 from reno_agents.inventory.catalog import Catalog
 from reno_agents.inventory.loader import load_inventory, load_labor_rates
-from reno_agents.inventory.schema import LaborRate
+from reno_agents.inventory.schema import LaborRate, RowError
 from reno_agents.reference import Reference, ReferenceError, load_reference
 
 KINDS = ("inventory", "labor")
@@ -40,12 +41,22 @@ class _Lru(OrderedDict[K, V]):
             self.popitem(last=False)
 
 
+@dataclass(frozen=True)
+class _Broken:
+    inventory_errors: tuple[RowError, ...]
+    labor_errors: tuple[RowError, ...]
+
+    def error(self) -> ReferenceError:
+        return ReferenceError(list(self.inventory_errors), list(self.labor_errors))
+
+
 _lock = threading.Lock()
-# Parsed uploads by row id (rows are never edited); a broken upload's error is cached too, so it
-# isn't re-parsed on every request. The combined reference is keyed by
-# (inventory upload id, labor upload id, base reference identity).
-_catalogs: _Lru[str, Catalog | ReferenceError] = _Lru()
-_labor: _Lru[str, dict[str, LaborRate] | ReferenceError] = _Lru()
+# Parsed uploads by row id (rows are never edited). A broken upload's row errors are cached too,
+# so it isn't re-parsed on every request; a fresh ReferenceError is raised each time (re-raising
+# one cached exception would keep every caller's frames alive on its traceback). The combined
+# reference is keyed by (inventory upload id, labor upload id, base reference identity).
+_catalogs: _Lru[str, Catalog | _Broken] = _Lru()
+_labor: _Lru[str, dict[str, LaborRate] | _Broken] = _Lru()
 _combined: _Lru[tuple[str | None, str | None, int], tuple[Reference, Reference]] = _Lru()
 _from_settings: _Lru[tuple[object, ...], Reference] = _Lru()
 
@@ -89,11 +100,11 @@ def _catalog(s: Session, upload_id: str, currency: str) -> Catalog:
         row = s.get(ReferenceUpload, upload_id)
         assert row is not None
         result = load_inventory(row.content, currency=currency)
-        cached = ReferenceError(result.errors, []) if result.errors else Catalog(result.items)
+        cached = _Broken(tuple(result.errors), ()) if result.errors else Catalog(result.items)
         with _lock:
             _catalogs.put(upload_id, cached)
-    if isinstance(cached, ReferenceError):
-        raise cached
+    if isinstance(cached, _Broken):
+        raise cached.error()
     return cached
 
 
@@ -105,14 +116,14 @@ def _labor_rates(s: Session, upload_id: str, currency: str) -> dict[str, LaborRa
         assert row is not None
         result = load_labor_rates(row.content, currency=currency)
         cached = (
-            ReferenceError([], result.errors)
+            _Broken((), tuple(result.errors))
             if result.errors
             else {rate.task_code: rate for rate in result.items}
         )
         with _lock:
             _labor.put(upload_id, cached)
-    if isinstance(cached, ReferenceError):
-        raise cached
+    if isinstance(cached, _Broken):
+        raise cached.error()
     return cached
 
 

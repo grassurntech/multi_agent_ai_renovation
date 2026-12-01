@@ -163,8 +163,14 @@ def authenticate(
         verify_password(password, None)
         return None
     if verify_password(password, user.password_hash):
-        user.failed_logins = 0
-        user.locked_until = None
+        # The reservation changed the row behind the ORM's back, so reset it explicitly.
+        s.execute(
+            update(User)
+            .where(User.id == user.id)
+            .values(failed_logins=0, locked_until=None)
+            .execution_options(synchronize_session=False)
+        )
+        s.refresh(user, ["failed_logins", "locked_until"])
         if needs_rehash(user.password_hash):
             user.password_hash = hash_password(password)
         s.flush()
@@ -183,6 +189,9 @@ def _reserve_attempt(s: Session, user: User, now: datetime, settings: Settings) 
     The row only changes while the account is unlocked and under the failure limit, so
     parallel guesses can't all slip in before the first failure locks it: at most
     ``login_max_failures`` attempts get a password check per window. Returns False when locked.
+
+    On SQLite this UPDATE takes the database write lock until the request commits, about one
+    scrypt (50-100 ms) later; other writers wait that long. PostgreSQL locks only the row.
     """
     result = s.execute(
         update(User)

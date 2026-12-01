@@ -146,3 +146,18 @@ def test_caches_are_bounded(session: Session, settings: Settings) -> None:
         active_reference(session, settings)
     assert len(reference_admin._catalogs) <= reference_admin.CACHE_SIZE
     assert len(reference_admin._combined) <= reference_admin.CACHE_SIZE
+
+
+def test_each_raise_of_a_cached_error_is_a_fresh_exception(
+    session: Session, settings: Settings
+) -> None:
+    from reno_agents.reference import ReferenceError
+
+    _upload(session, "inventory", "not,a,valid,inventory\n1,2,3,4\n")
+    seen = []
+    for _ in range(2):
+        with pytest.raises(ReferenceError) as exc:
+            active_reference(session, settings)
+        seen.append(exc.value)
+    assert seen[0] is not seen[1]
+    assert seen[0].errors == seen[1].errors

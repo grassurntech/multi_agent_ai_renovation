@@ -278,3 +278,15 @@ def test_inactive_user_cannot_authenticate(session: Session) -> None:
     user.active = False
     session.flush()
     assert authenticate(session, user.email, PW, now=NOW, settings=SETTINGS) is None
+
+
+def test_successful_logins_leave_no_failure_count(session: Session) -> None:
+    user = _user(session, "a@example.com", ["pm"])
+    for _ in range(4):
+        assert authenticate(session, user.email, PW, now=NOW, settings=SETTINGS) is user
+        session.expire_all()
+        assert session.get(User, user.id).failed_logins == 0  # type: ignore[union-attr]
+    # So a clean account still takes five wrong guesses to lock.
+    for _ in range(4):
+        authenticate(session, user.email, "wrong password!", now=NOW, settings=SETTINGS)
+    assert user.locked_until is None

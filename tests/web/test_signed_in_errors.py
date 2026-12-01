@@ -46,6 +46,11 @@ def _router() -> APIRouter:
         s.add(User(email=u.email, display_name="dup", roles=[]))
         return {"result": "handler-returned-ok"}
 
+    @router.post("/_t/not-null")
+    def not_null(_u: User = Depends(current_user), s: Session = DB) -> dict[str, str]:
+        s.add(User(email=None, display_name="x", roles=[]))  # type: ignore[arg-type]
+        return {"result": "handler-returned-ok"}
+
     @router.post("/_t/big", dependencies=[])
     def big() -> dict[str, bool]:
         return {"ok": True}
@@ -193,3 +198,23 @@ def test_post_without_session_is_refused_before_reading_the_body(c: TestClient) 
 def test_head_on_health_and_login(c: TestClient) -> None:
     assert c.head("/healthz").status_code == 200
     assert c.head("/login").status_code == 200
+
+
+def test_non_unique_integrity_error_is_a_500_not_a_409(c: TestClient, login_as: LoginAs) -> None:
+    login_as("pm", on=c)
+    resp = c.post("/_t/not-null", data={"csrf_token": csrf(c)})
+    assert resp.status_code == 500
+    assert "Error id" in resp.text
+
+
+def test_switching_account_ends_the_previous_users_sessions(
+    app: FastAPI, c: TestClient, login_as: LoginAs, make_user: object
+) -> None:
+    from conftest import SESSION_COOKIE_NAME, login
+
+    first = login_as("pm", on=c)
+    copy = TestClient(app, follow_redirects=False)
+    copy.cookies.set(SESSION_COOKIE_NAME, c.cookies[SESSION_COOKIE_NAME])
+    second = make_user("pm")  # type: ignore[operator]
+    assert login(c, second.email) == 303
+    assert first.display_name not in copy.get("/login").text

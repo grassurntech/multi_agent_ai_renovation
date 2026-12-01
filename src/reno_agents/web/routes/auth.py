@@ -66,6 +66,13 @@ def login(
     if user is None:
         context = {"next": safe_next(next), "error": LOGIN_ERROR, "email": email[:EMAIL_MAX]}
         return render(request, "auth/login.html", context, status_code=401)
+    # Switching account on this browser ends the previous user's sessions too, so a copy of
+    # their cookie left on a shared device stops working.
+    previous = request.session.get(SESSION_USER)
+    if isinstance(previous, str) and previous != user.id:
+        prev_user = s.get(User, previous)
+        if prev_user is not None:
+            prev_user.session_epoch += 1
     # Rebuild the session: nothing from the anonymous session carries over (fixation).
     request.session.clear()
     request.session.update(

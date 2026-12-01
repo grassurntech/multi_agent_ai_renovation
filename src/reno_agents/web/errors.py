@@ -127,7 +127,17 @@ async def _conflict(request: Request, exc: Exception) -> Response:
     return error_response(request, 409, str(exc) or "Reload the page and try again.")
 
 
+def _is_unique_violation(exc: IntegrityError) -> bool:
+    orig = exc.orig
+    if getattr(orig, "sqlstate", None) == "23505" or getattr(orig, "pgcode", None) == "23505":
+        return True  # PostgreSQL unique_violation
+    return "UNIQUE constraint failed" in str(orig)  # SQLite
+
+
 async def _integrity(request: Request, exc: Exception) -> Response:
+    assert isinstance(exc, IntegrityError)
+    if not _is_unique_violation(exc):  # NOT NULL / foreign key: a bug, not a race
+        return await _unexpected(request, exc)
     _log_refusal(request, 409, exc)  # never the statement or its parameters
     return error_response(
         request, 409, "Someone else changed this at the same time. Reload and try again."
