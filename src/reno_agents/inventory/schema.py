@@ -51,9 +51,10 @@ _FORMULA_ACTIVE = frozenset("|!=")
 # A function call: a name (in any script: localized spreadsheets translate function names), then
 # "(" with or without spaces between.
 _FUNCTION_CALL = re.compile(r"\w\s*\(")
-# A leading number with a letter stuck to it (-20F, not the exponent e) can't be parsed as a
-# formula by any spreadsheet, so a function-like bracket later in the cell is harmless.
-_UNPARSEABLE_START = re.compile(r"^[+-]\s*[0-9][0-9.,]*[^\W\deE_]")
+# A leading number whose last ASCII digit has an ASCII letter stuck to it (-20F, not the exponent
+# e) can't be parsed as a formula by any spreadsheet, so a function-like bracket later in the
+# cell is harmless. "1," "1." and non-ASCII letters (fullwidth E) don't qualify.
+_UNPARSEABLE_START = re.compile(r"^[+-]\s*[0-9](?:[0-9.,]*[0-9])?[A-DF-Za-df-z]")
 # A signed number followed by an operator reads as arithmetic: +1+1, -2 +3. Not "/": a range
 # like -20/+40C is common, and division alone can't do harm.
 _SIGNED_ARITHMETIC = re.compile(r"^[+-]\s*[0-9.,]*[0-9]\s*[-+*^&<>]")

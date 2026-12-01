@@ -190,6 +190,12 @@ def test_minus_twenty_f_rated_accepted(spec: str) -> None:
         "-1/\u0413\u0418\u041f\u0415\u0420\u0421\u0421\u042b\u041b\u041a\u0410(1)",
         "-1 \u0412\u0415\u0411\u0421\u041b\u0423\u0416\u0411\u0410(1)",
         "-1E5 SUM (1)",
+        '-1,WEBSERVICE("x")',
+        '+1,B2,WEBSERVICE("x")',
+        '-1,A1:A2 WEBSERVICE("x")',
+        '-1.WEBSERVICE("x")',
+        '-1\uff255/WEBSERVICE("x")',  # fullwidth E
+        '-1\u00b2/WEBSERVICE("x")',
     ],
 )
 def test_formula_like_leading_symbol_refused(spec: str) -> None:
