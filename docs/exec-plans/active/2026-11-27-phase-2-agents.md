@@ -134,6 +134,25 @@ use the real one and note the difference in this plan's Decisions section.
   - **New `start_work(s, unit_id, *, pm_id)`** starts an approved unit that has no PO to sign. It reuses `FIRST_PO_SIGNED` with a note, rather than adding a lifecycle event to Phase 1.
   - **`installed_sku` stays `None`** until the PM records one. `None` means the primary item.
   - Known debt from this wave: TD-013, TD-014.
+- **Wave 4 changes (2026-12-01):**
+  - **Daily run order.** It runs: lock → evaluate → model call (timeout `min(300 s, job_stale_after_s / 2)`) → write the summary → claim check → send the summary → send each escalation.
+    - `daily_run` takes an optional `before_send` hook. The handler uses it to fail with `ClaimLost` if a stale job was re-claimed under the same holder.
+    - A failed escalation send is not recorded, so it retries the next day.
+  - **Alerts (TD-003).**
+    - The overspend check is exact.
+    - Spend on a zero budget raises an `overspend` alert with key `zero_budget`.
+    - Ids are normalised with `norm_id`.
+    - Slip and overspend rows sent before the latest baseline are ignored for dedupe.
+  - **The summary goes out as one send** to every active `pm` and `asset_manager` user. The handler function is `daily_run_job`.
+  - **QA.**
+    - `decide_qa` also takes `today`, used to date rework tasks.
+    - A re-run from `qa_review` marks the earlier pending report `superseded`.
+    - The user who applied `WORK_COMPLETED` can't review either.
+    - Model line ids are normalised before matching.
+    - `run_qa` refuses before the model call if the unit has no approved lines, baseline, `completed_on`, budget or readable `after` media.
+  - **TD-005 resolved:** `(QA_REVIEW, QA_RUN) → QA_REVIEW`. `QaOutcome` carries the not-verifiable ids and the budget and timeline figures.
+  - **For Task 13:** the live smoke test should also run QA on a unit with realistic media volume (TD-015).
+  - Known debt from this wave: TD-015, TD-016.
 
 ## Review Focus
 
@@ -779,7 +798,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
     6. Stores a `QaReport` with `decision="pending"`, including the not-verifiable line ids and the budget/timeline figures (TD-005).
     7. **TD-005:** add `(QA_REVIEW, QA_RUN) → QA_REVIEW` to the Phase 1 lifecycle, so a "Needs evidence" report can be re-run after more `after` media is uploaded, without recording a failure. Phase 1's pinned TD-005 tests in `tests/qa/` must pass.
     Registers `HANDLERS["qa_unit"]`.
-  - `def decide_qa(s, unit_id, *, reviewer_id, passed: bool, note: str | None) -> Stage`. Rules:
+  - `def decide_qa(s, unit_id, *, reviewer_id, passed: bool, note: str | None, today: date) -> Stage`. Rules:
     - the reviewer needs the `qa_reviewer` role and must **not** be `unit.pm_user_id` (`PermissionError`);
     - passing a `flagged` or `needs_evidence` report requires a non-empty note (`ValueError`);
     - pass → `QA_PASSED`;
