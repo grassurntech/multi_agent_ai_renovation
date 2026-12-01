@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Approvals{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('plan.css') }}">{% endblock %}
+{% block content %}
+<p class="eyebrow">Approvals</p>
+<h1>Waiting for you</h1>
+
+{% if show_approvals %}
+<section class="inbox-section" aria-labelledby="inbox-approvals">
+  <h2 id="inbox-approvals">Plans and changes to approve</h2>
+  {% for item in approvals %}
+  <article class="card inbox-item">
+    <div class="inbox-item-head">
+      <div>
+        <span class="tag warn">{{ item.kind_label }}</span>
+        <h3><a href="/units/{{ item.unit_id }}/plan">{{ item.unit_code }}</a></h3>
+        <p class="muted">{{ item.unit_label }}</p>
+      </div>
+      <p class="plan-money">{{ item.currency }} {{ item.total }}</p>
+    </div>
+    <p class="muted">Requested by {{ item.requested_by }}{% if item.requested_on %} on {{ item.requested_on }}{% endif %}{% if item.change %} · {{ item.change }}{% endif %}</p>
+    {% if item.can_decide %}
+    <form class="stack" method="post" action="/approvals/{{ item.id }}/decide">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="note-{{ item.id }}">Note (optional)</label>
+        <input class="input" type="text" id="note-{{ item.id }}" name="note" maxlength="300" autocomplete="off">
+      </div>
+      <div class="inbox-actions">
+        <button class="btn btn-teal" type="submit" name="decision" value="approve">Approve</button>
+        <button class="btn btn-ghost" type="submit" name="decision" value="reject">Send back</button>
+      </div>
+    </form>
+    {% else %}
+    <p class="alert">This is your own request. Another asset manager has to decide it.</p>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="muted">Nothing waiting for your approval.</p>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if show_pos %}
+<section class="inbox-section" aria-labelledby="inbox-pos">
+  <h2 id="inbox-pos">Purchase orders to sign</h2>
+  {% for po in pos %}
+  <article class="card inbox-item">
+    <div class="inbox-item-head">
+      <div>
+        <h3><a href="/units/{{ po.unit_id }}/pos/{{ po.id }}">{{ po.supplier }}</a></h3>
+        <p class="muted">{{ po.unit_code }} · {{ po.unit_label }}</p>
+      </div>
+      <p class="plan-money">{{ po.currency }} {{ po.total }}</p>
+    </div>
+    <p><a class="btn btn-primary btn-sm" href="/units/{{ po.unit_id }}/pos/{{ po.id }}">Review and sign</a></p>
+  </article>
+  {% else %}
+  <p class="muted">Nothing waiting for your signature.</p>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,168 @@
+"""The approvals inbox and the asset manager's decisions.
+
+``GET /approvals`` shows each signed-in user only what they can act on:
+- an asset manager sees pending scope approvals and change requests (their own requests are
+  listed, without a decide form: no self-approval);
+- a PM sees the draft POs of their own units.
+
+``POST /approvals/{id}/decide`` calls ``decide_am_approval`` or ``decide_change_request``. The
+service rules stay authoritative (an active asset manager who didn't make the request). A request
+that was already decided is a 409, so two asset managers acting together get one effect.
+"""
+
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.responses import RedirectResponse, Response
+
+from reno_agents.config import Settings
+from reno_agents.db.models import Approval, PurchaseOrder, Unit, User
+from reno_agents.services.coordination import decide_change_request
+from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
+from reno_agents.services.reference_admin import active_reference
+from reno_agents.timeutil import local_today
+from reno_agents.web.deps import DB, has_role, require_roles
+from reno_agents.web.errors import error_response
+from reno_agents.web.templating import render
+
+router = APIRouter()
+
+KIND_LABELS = {"scope": "Plan", "change_request": "Change request"}
+DECISIONS = {"approve": True, "reject": False}
+ALREADY_DECIDED = "This request was already decided, or changed. Reload to see the latest."
+
+
+def _money(amount: Any) -> str:
+    return f"{amount:,.2f}"
+
+
+@router.get("/approvals")
+def inbox(
+    request: Request,
+    user: User = Depends(require_roles("pm", "asset_manager")),
+    s: Session = DB,
+) -> Response:
+    settings: Settings = request.app.state.settings
+    show_approvals = has_role(user, "asset_manager")
+    show_pos = has_role(user, "pm")
+    approvals: list[dict[str, Any]] = []
+    if show_approvals:
+        rows = s.execute(
+            select(Approval, Unit)
+            .join(Unit, Unit.id == Approval.unit_id)
+            .where(Approval.decision == "pending")
+            .order_by(Approval.created_at, Approval.id)
+        ).all()
+        names = {
+            u.id: u.display_name
+            for u in s.scalars(
+                select(User).where(User.id.in_({a.requested_by for a, _ in rows if a.requested_by}))
+            )
+        }
+        for approval, unit in rows:
+            change = ""
+            if approval.original_total is not None:
+                change = f"first approved at {_money(approval.original_total)}"
+            approvals.append(
+                {
+                    "id": approval.id,
+                    "kind_label": KIND_LABELS.get(approval.kind, "Approval"),
+                    "unit_id": unit.id,
+                    "unit_code": unit.code,
+                    "unit_label": unit.label,
+                    "total": _money(approval.total),
+                    "currency": settings.currency,
+                    "requested_by": names.get(approval.requested_by or "", "someone"),
+                    "requested_on": approval.created_at.date().isoformat(),
+                    "change": change,
+                    "can_decide": approval.requested_by != user.id,
+                }
+            )
+    pos: list[dict[str, Any]] = []
+    if show_pos:
+        for po, unit in s.execute(
+            select(PurchaseOrder, Unit)
+            .join(Unit, Unit.id == PurchaseOrder.unit_id)
+            .where(PurchaseOrder.status == "draft", Unit.pm_user_id == user.id)
+            .order_by(Unit.code, PurchaseOrder.supplier, PurchaseOrder.id)
+        ).all():
+            pos.append(
+                {
+                    "id": po.id,
+                    "unit_id": unit.id,
+                    "unit_code": unit.code,
+                    "unit_label": unit.label,
+                    "supplier": po.supplier,
+                    "total": _money(po.total),
+                    "currency": settings.currency,
+                }
+            )
+    return render(
+        request,
+        "approvals/inbox.html",
+        {
+            "show_approvals": show_approvals,
+            "approvals": approvals,
+            "show_pos": show_pos,
+            "pos": pos,
+        },
+    )
+
+
+@router.post("/approvals/{approval_id}/decide")
+def decide(
+    request: Request,
+    approval_id: str,
+    decision: str = Form(max_length=20),
+    note: str = Form(default="", max_length=NOTE_MAX),
+    user: User = Depends(require_roles("asset_manager")),
+    s: Session = DB,
+) -> Response:
+    if decision not in DECISIONS:
+        raise ValueError("decision must be approve or reject")
+    approve = DECISIONS[decision]
+    approval = s.get(Approval, approval_id)
+    if approval is None or approval.kind not in KIND_LABELS:
+        raise LookupError("approval not found")
+    if approval.decision != "pending":
+        return error_response(request, 409, ALREADY_DECIDED)
+    text = clean_text(note) or None
+    settings: Settings = request.app.state.settings
+    today: date = local_today(settings)
+    ref = active_reference(s, settings)
+    if approval.kind == "scope":
+        # The service decides the unit's newest pending scope approval; make sure that is this one.
+        pending = s.scalars(
+            select(Approval).where(
+                Approval.unit_id == approval.unit_id,
+                Approval.kind == "scope",
+                Approval.decision == "pending",
+            )
+        ).all()
+        if max(pending, key=lambda a: (a.created_at, a.id)).id != approval.id:
+            return error_response(request, 409, ALREADY_DECIDED)
+        decide_am_approval(
+            s,
+            approval.unit_id,
+            approver_id=user.id,
+            approve=approve,
+            note=text,
+            today=today,
+            settings=settings,
+            ref=ref,
+        )
+    else:
+        decide_change_request(
+            s,
+            approval.id,
+            approver_id=user.id,
+            approve=approve,
+            note=text,
+            today=today,
+            settings=settings,
+            ref=ref,
+        )
+    return RedirectResponse("/approvals", status_code=303)

@@ -1,0 +1,440 @@
+"""The plan page: tiers, live total, scope submission and the stale-submit conflict (Task 10)."""
+
+import re
+from decimal import Decimal
+
+import pytest
+from conftest import LoginAs
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from plan_support import (
+    TODAY,
+    PlannedUnit,
+    full_form,
+    make_planned_unit,
+    page_tokens,
+    pin_today,  # noqa: F401  (fixture)
+    post_form,
+)
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from reno_agents.calc.costing import line_cost
+from reno_agents.config import Settings
+from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, StageEvent, Unit, User
+from reno_agents.reference import load_reference
+
+pytestmark = pytest.mark.usefixtures("pin_today")
+
+
+@pytest.fixture
+def pm(login_as: LoginAs) -> User:
+    return login_as("pm")
+
+
+@pytest.fixture
+def planned(factory: sessionmaker[Session], web_settings: Settings, pm: User) -> PlannedUnit:
+    return make_planned_unit(factory, web_settings, pm_user_id=pm.id)
+
+
+def _stage(factory: sessionmaker[Session], unit_id: str) -> str:
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        return unit.stage
+
+
+# --- the page ---------------------------------------------------------------------------------
+
+
+def test_plan_page_shows_tiers_side_by_side_with_controls(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    resp = client.get(f"/units/{planned.unit_id}/plan")
+    assert resp.status_code == 200
+    html = resp.text
+    for tier in ("High", "Medium", "Low"):
+        assert re.search(rf"<h2[^>]*>\s*{tier}\b", html), tier
+    # an include checkbox per line, checked for every included line, not for the spare
+    for name, line_id in planned.lines.items():
+        box = re.search(rf'<input[^>]*name="include"[^>]*value="{line_id}"[^>]*>', html)
+        assert box, name
+        assert ("checked" in box.group(0)) == (name != "spare"), name
+    # the swap select offers the primary and the fallbacks with grade and lead time
+    select_ = re.search(
+        rf'<select[^>]*name="swap_{planned.lines["paint"]}".*?</select>', html, re.S
+    )
+    assert select_
+    options = select_.group(0)
+    assert "PNT-002" in options and "PNT-001" in options and "PNT-003" in options
+    assert "better" in options and "best" in options and "2 days" in options
+    assert re.search(r"<option[^>]*value=\"PNT-002\"[^>]*selected", options)
+    # an estimate input only for the procurement line
+    assert f'name="estimate_{planned.lines["odd"]}"' in html
+    assert f'name="estimate_{planned.lines["paint"]}"' not in html
+    # the form carries the stale-check fields and the live-total hook
+    assert 'name="stage_seen" value="planned"' in html
+    assert f'hx-post="/units/{planned.unit_id}/plan/_total"' in html
+
+
+def test_plan_page_escapes_hostile_text(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    hostile = '<script>alert(1)</script><img src=x onerror="alert(2)">'
+    with factory() as s:
+        line = s.get(ScopeLine, planned.lines["paint"])
+        assert line is not None
+        line.description = hostile
+        line.room = '"><b>x</b>'
+        s.commit()
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    assert hostile not in html
+    assert "&lt;script&gt;" in html
+    assert "<b>x</b>" not in html
+
+
+def test_plan_page_for_unknown_unit_is_404(client: TestClient, pm: User) -> None:
+    assert client.get("/units/no-such-unit/plan").status_code == 404
+
+
+def test_unit_without_a_plan_says_so(
+    client: TestClient, factory: sessionmaker[Session], pm: User
+) -> None:
+    with factory() as s:
+        unit = Unit(code="U-EMPTY", label="No plan yet", pm_user_id=pm.id)
+        s.add(unit)
+        s.commit()
+        unit_id = unit.id
+    resp = client.get(f"/units/{unit_id}/plan")
+    assert resp.status_code == 200
+    assert "no plan yet" in resp.text.lower()
+    assert "stage_seen" not in resp.text
+
+
+def test_asset_manager_sees_the_plan_read_only(
+    app: FastAPI,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+    pm: User,
+    planned: PlannedUnit,
+) -> None:
+    with TestClient(app, follow_redirects=False) as am_client:
+        login_as("asset_manager", on=am_client)
+        resp = am_client.get(f"/units/{planned.unit_id}/plan")
+        assert resp.status_code == 200
+        assert "stage_seen" not in resp.text
+        assert 'name="include"' not in resp.text
+        assert "601.00" in resp.text
+
+
+def test_another_pm_sees_the_plan_without_the_form(
+    app: FastAPI, login_as: LoginAs, planned: PlannedUnit
+) -> None:
+    with TestClient(app, follow_redirects=False) as other:
+        login_as("pm", on=other)
+        resp = other.get(f"/units/{planned.unit_id}/plan")
+        assert resp.status_code == 200
+        assert "stage_seen" not in resp.text
+
+
+# --- the live total ---------------------------------------------------------------------------
+
+
+def test_plan_total_matches_code_price(
+    client: TestClient, web_settings: Settings, planned: PlannedUnit
+) -> None:
+    ref = load_reference(web_settings)
+    # include paint (swapped to PNT-003, best), floor and the procurement line at 250.50
+    data: dict[str, object] = {
+        "include": [planned.lines["paint"], planned.lines["floor"], planned.lines["odd"]],
+        f"swap_{planned.lines['paint']}": "PNT-003",
+        f"estimate_{planned.lines['odd']}": "250.50",
+    }
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", data)
+    assert resp.status_code == 200
+
+    best = next(i for i in ref.catalog.active(TODAY) if i.sku == "PNT-003")
+    paint = line_cost(Decimal("420"), best, ref.labor["L-PNT-WALL"])
+    floor = line_cost(
+        Decimal("200"), next(i for i in ref.catalog.active(TODAY) if i.sku == "FLR-002"),
+        ref.labor["L-FLR-LVP"],
+    )  # fmt: skip
+    odd = line_cost(Decimal("1"), None, None, estimate=Decimal("250.50"))
+    expected = paint.total + floor.total + odd.total
+    assert f"{expected:,.2f}" in resp.text
+    # a total-only fragment, not a whole page
+    assert "<html" not in resp.text
+
+
+def test_total_with_a_default_selection_is_the_stored_sum(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+    assert resp.status_code == 200
+    assert "3,172.00" in resp.text
+
+
+def test_total_warns_when_an_included_procurement_line_has_no_estimate(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    data: dict[str, object] = {"include": [planned.lines["paint"], planned.lines["odd"]]}
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", data)
+    assert resp.status_code == 200
+    assert "estimate" in resp.text.lower()
+
+
+def test_total_shows_when_the_asset_manager_is_needed(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned, odd_estimate="20000")
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+    assert "asset manager" in resp.text.lower()
+    low = post_form(client, f"/units/{planned.unit_id}/plan/_total", full_form(client, planned))
+    assert "asset manager" not in low.text.lower()
+
+
+def test_total_with_a_bad_estimate_says_what_to_fix(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned, odd_estimate="1,000")
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+    assert resp.status_code == 200
+    assert "estimate" in resp.text.lower()
+    assert "3,172.00" not in resp.text
+
+
+# --- submit -----------------------------------------------------------------------------------
+
+
+def test_submit_under_threshold_approves_and_drafts_pos(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", full_form(client, planned))
+    assert resp.status_code == 303
+    assert resp.headers["location"] == f"/units/{planned.unit_id}/plan"
+    assert _stage(factory, planned.unit_id) == "approved"
+    with factory() as s:
+        approval = s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).one()
+        assert approval.decision == "auto"
+        assert approval.total == Decimal("3172.00")
+        pos = s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == planned.unit_id)).all()
+        assert pos and all(po.status == "draft" for po in pos)
+    page = client.get(f"/units/{planned.unit_id}/plan")
+    assert "approved" in page.text.lower()
+    assert f"/units/{planned.unit_id}/pos/" in page.text
+
+
+def test_submit_over_threshold_goes_to_inbox(
+    app: FastAPI,
+    login_as: LoginAs,
+    client: TestClient,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+) -> None:
+    form = full_form(client, planned, odd_estimate="20000")
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 303
+    assert _stage(factory, planned.unit_id) == "awaiting_am_approval"
+    with factory() as s:
+        approval = s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).one()
+        assert approval.decision == "pending"
+        assert approval.total == Decimal("22672.00")
+    with TestClient(app, follow_redirects=False) as am_client:
+        login_as("asset_manager", on=am_client)
+        inbox = am_client.get("/approvals")
+    assert inbox.status_code == 200
+    assert "22,672.00" in inbox.text
+    assert f"/units/{planned.unit_id}/plan" in inbox.text
+    page = client.get(f"/units/{planned.unit_id}/plan")
+    assert "waiting for the asset manager" in page.text.lower()
+    assert "stage_seen" not in page.text  # no editing while it waits
+
+
+def test_stale_submit_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    """Two tabs: the first submits; the second, still showing the old stage, is refused."""
+    stale = full_form(client, planned)
+    first = post_form(client, f"/units/{planned.unit_id}/plan/submit", full_form(client, planned))
+    assert first.status_code == 303
+    second = post_form(client, f"/units/{planned.unit_id}/plan/submit", stale)
+    assert second.status_code == 409
+    assert "this unit changed" in second.text.lower()
+    assert "reload" in second.text.lower()
+    with factory() as s:  # one effect only
+        assert (
+            len(s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).all()) == 1
+        )
+        events = s.scalars(
+            select(StageEvent).where(
+                StageEvent.unit_id == planned.unit_id, StageEvent.event == "scope_submitted"
+            )
+        ).all()
+        assert len(events) == 1
+
+
+def test_submit_after_the_planner_replaced_the_lines_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    stale = full_form(client, planned)
+    with factory() as s:  # a re-plan: new line ids, same stage
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == planned.unit_id)):
+            line.id = line.id[:-4] + "ffff"
+        s.commit()
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", stale)
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_submit_without_the_stale_check_fields_is_422(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    del form["stage_seen"]
+    assert post_form(client, f"/units/{planned.unit_id}/plan/submit", form).status_code == 422
+
+
+def test_only_the_units_pm_submits_403(
+    app: FastAPI,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+    client: TestClient,
+) -> None:
+    form = full_form(client, planned)
+    with TestClient(app, follow_redirects=False) as other:
+        login_as("pm", on=other)
+        resp = post_form(other, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 403
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_asset_manager_cannot_submit_403(
+    app: FastAPI, login_as: LoginAs, planned: PlannedUnit, client: TestClient
+) -> None:
+    form = full_form(client, planned)
+    with TestClient(app, follow_redirects=False) as am:
+        login_as("asset_manager", on=am)
+        assert post_form(am, f"/units/{planned.unit_id}/plan/submit", form).status_code == 403
+
+
+def test_submit_with_a_missing_estimate_is_422(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    form[f"estimate_{planned.lines['odd']}"] = ""
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert "estimate" in resp.text.lower()
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+@pytest.mark.parametrize("bad", ["abc", "-5", "1,000", "10.123", "１２", "1e3", " "])
+def test_submit_with_a_bad_estimate_is_422(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, bad: str
+) -> None:
+    form = full_form(client, planned, odd_estimate=bad)
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_submit_with_an_empty_scope_is_422(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned)
+    form["include"] = []
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert "scope is empty" in resp.text
+
+
+def test_submit_swap_to_a_sku_that_is_not_an_option_is_422(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    form[f"swap_{planned.lines['paint']}"] = "APL-001"
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_submit_swap_is_priced_in_code_and_stored(
+    client: TestClient, factory: sessionmaker[Session], web_settings: Settings, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    form[f"swap_{planned.lines['paint']}"] = "PNT-003"
+    assert post_form(client, f"/units/{planned.unit_id}/plan/submit", form).status_code == 303
+    ref = load_reference(web_settings)
+    best = next(i for i in ref.catalog.active(TODAY) if i.sku == "PNT-003")
+    expected = line_cost(Decimal("420"), best, ref.labor["L-PNT-WALL"])
+    with factory() as s:
+        line = s.get(ScopeLine, planned.lines["paint"])
+        assert line is not None
+        assert line.primary_sku == "PNT-003"
+        assert line.total == expected.total
+
+
+def test_submit_with_another_units_line_id_is_422(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+    planned: PlannedUnit,
+    pm: User,
+) -> None:
+    other = make_planned_unit(factory, web_settings, pm_user_id=pm.id, code="U-PLAN-2")
+    form = full_form(client, planned)
+    form["include"] = [other.lines["paint"]]
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert _stage(factory, planned.unit_id) == "planned"
+    assert _stage(factory, other.unit_id) == "planned"
+
+
+def test_submit_on_an_unknown_unit_is_404(client: TestClient, pm: User) -> None:
+    resp = post_form(
+        client, "/units/nope/plan/submit", {"stage_seen": "planned", "lines_seen": "x"}
+    )
+    assert resp.status_code == 404
+
+
+def test_submit_needs_csrf(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned)
+    resp = client.post(f"/units/{planned.unit_id}/plan/submit", data=form)  # type: ignore[arg-type]
+    assert resp.status_code == 403
+
+
+def test_rejected_plan_shows_the_note_and_can_be_resubmitted(
+    app: FastAPI,
+    login_as: LoginAs,
+    client: TestClient,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+) -> None:
+    post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/submit",
+        full_form(client, planned, odd_estimate="20000"),
+    )
+    with factory() as s:
+        approval = s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).one()
+        approval_id = approval.id
+    with TestClient(app, follow_redirects=False) as am:
+        login_as("asset_manager", on=am)
+        resp = post_form(
+            am, f"/approvals/{approval_id}/decide", {"decision": "reject", "note": "Too pricey <b>"}
+        )
+        assert resp.status_code == 303
+    page = client.get(f"/units/{planned.unit_id}/plan")
+    assert "Too pricey &lt;b&gt;" in page.text
+    assert _stage(factory, planned.unit_id) == "planned"
+    again = post_form(client, f"/units/{planned.unit_id}/plan/submit", full_form(client, planned))
+    assert again.status_code == 303
+    assert _stage(factory, planned.unit_id) == "approved"
+
+
+def test_tokens_helper_reads_both_fields(client: TestClient, planned: PlannedUnit) -> None:
+    tokens = page_tokens(client, planned.unit_id)
+    assert tokens["stage_seen"] == "planned"
+    assert re.fullmatch(r"[0-9a-f]{16}", tokens["lines_seen"])

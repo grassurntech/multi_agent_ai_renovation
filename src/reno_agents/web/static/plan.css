@@ -1,0 +1,114 @@
+/* Plan, approvals and purchase-order pages (Task 10). Tokens from app.css only: no new colours. */
+
+.plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+.plan-head h1 { margin-bottom: var(--space-2); }
+.plan-meta { color: var(--gray-600); font-size: var(--text-small); margin: 0; }
+
+.tier-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+@media (min-width: 1024px) {
+  .tier-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.tier-col {
+  background: var(--gray-50);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.tier-title { font-size: var(--text-h3); font-weight: 600; margin-bottom: var(--space-1); }
+.tier-sub { color: var(--gray-600); font-size: var(--text-small); margin-bottom: var(--space-4); }
+
+.plan-line {
+  background: var(--white);
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.plan-line + .plan-line { margin-top: var(--space-3); }
+.plan-line.is-out { border-style: dashed; background: var(--off-white); }
+.plan-line-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.plan-line-title { font-size: var(--text-body); margin: var(--space-2) 0 var(--space-1); }
+.plan-line-desc { margin: 0 0 var(--space-2); }
+.plan-line-meta { font-size: var(--text-small); margin: 0 0 var(--space-3); }
+.plan-flags { margin: var(--space-3) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.plan-money { font-variant-numeric: tabular-nums; font-weight: 600; margin: 0; white-space: nowrap; }
+
+.check-row { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; }
+.check-row input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--teal-dark); }
+
+/* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
+.plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+  padding: var(--space-4) 0;
+  background: var(--white);
+  border-top: 1px solid var(--gray-200);
+}
+@media (min-width: 768px) {
+  .plan-summary { position: sticky; bottom: 0; }
+}
+.plan-summary > div { flex: 1 1 280px; }
+.plan-total-amount { margin: 0 0 var(--space-2); }
+.plan-total-amount strong { font-size: var(--text-h3); font-variant-numeric: tabular-nums; }
+.plan-tier-totals {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.plan-section { margin-top: var(--space-6); }
+.plain-list { list-style: none; margin: 0 0 var(--space-4); padding: 0; }
+.plain-list li { padding: var(--space-2) 0; border-bottom: 1px solid var(--gray-200); }
+
+/* Approvals inbox */
+.inbox-section { margin-bottom: var(--space-6); }
+.inbox-item + .inbox-item { margin-top: var(--space-4); }
+.inbox-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.inbox-item-head h3 { margin: var(--space-2) 0 var(--space-1); }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+/* Purchase order page */
+.po-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-4);
+  margin: 0 0 var(--space-5);
+}
+.po-facts dt { color: var(--gray-600); font-size: var(--text-small); }
+.po-facts dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.po-form { margin-top: var(--space-5); max-width: 420px; }
+.po-form h2 { font-size: var(--text-h3); font-weight: 500; }
+/* The PO lines keep their columns on a phone; the table scrolls inside .table-wrap, not the page. */
+.po-table { min-width: 520px; }
+.po-table th, .po-table td { overflow-wrap: normal; }
+.po-table td.num, .po-table th.num { white-space: nowrap; }
+.po-table td:nth-child(2) { min-width: 180px; overflow-wrap: anywhere; }
