@@ -1,10 +1,14 @@
-"""Daily run: projections, escalations and the portfolio summary (plan Task 11).
+"""Daily run: projections, escalations and the portfolio summary (plan Task 11, Phase 3 Task 5).
 
 Every number in the summary is computed and rendered by code. The model only writes the
 highlights paragraph, and only unit codes that exist survive its ``watch_units`` (Review Focus 5:
 the run happens once a day, and each escalation is sent once until it gets worse).
+
+Since Phase 3 the run queues its messages in the outbox, one row per recipient, in the same
+transaction as the summary; the worker sends them after commit. "Sent" below means "queued".
 """
 
+import asyncio
 import json
 import os
 from collections.abc import Callable, Iterator, Sequence
@@ -30,6 +34,7 @@ from reno_agents.db.models import (
     DailySummary,
     EscalationSent,
     Job,
+    Outbox,
     PurchaseOrder,
     QaReport,
     ScopeLine,
@@ -202,20 +207,31 @@ def _task(
 def _run(
     s: Session,
     settings: Settings,
-    notifier: MemoryNotifier,
     *,
     today: date = TODAY,
     holder: str = "job-1",
 ) -> DailySummary | None:
-    return daily_run(s, today=today, notifier=notifier, settings=settings, holder=holder)
+    return daily_run(s, today=today, settings=settings, holder=holder)
 
 
-def _summaries(notifier: MemoryNotifier) -> list[SentMessage]:
-    return [m for m in notifier.sent if m.subject.startswith("[Reno] Daily summary")]
+def _queued(s: Session) -> list[SentMessage]:
+    """Every message in the outbox, oldest first, as (to, subject, body)."""
+    s.flush()
+    rows = s.scalars(select(Outbox).order_by(Outbox.created_at, Outbox.id))
+    return [SentMessage(tuple(r.to), r.subject, r.body) for r in rows]
 
 
-def _escalations(notifier: MemoryNotifier) -> list[SentMessage]:
-    return [m for m in notifier.sent if not m.subject.startswith("[Reno] Daily summary")]
+def _summaries(s: Session) -> list[SentMessage]:
+    return [m for m in _queued(s) if m.subject.startswith("[Reno] Daily summary")]
+
+
+def _escalations(s: Session) -> list[SentMessage]:
+    return [m for m in _queued(s) if not m.subject.startswith("[Reno] Daily summary")]
+
+
+def _sent(notifier: MemoryNotifier, *, summary: bool) -> list[SentMessage]:
+    """Messages a notifier actually delivered (after the worker's outbox step)."""
+    return [m for m in notifier.sent if m.subject.startswith("[Reno] Daily summary") == summary]
 
 
 # --- the summary agent ----------------------------------------------------------------------------
@@ -293,41 +309,42 @@ def test_projected_finish_with_all_tasks_done_is_last_done_day(
 # --- escalations ----------------------------------------------------------------------------------
 
 
-def _slipping_unit(s: Session, pm: User) -> tuple[Unit, Task]:
+def _slipping_unit(s: Session, pm: User | None, code: str = "U-SLIP") -> tuple[Unit, Task]:
     """Planned to finish 2026-11-20; work waits for materials on 2026-12-07, so it slips."""
-    u = _unit(s, "U-SLIP", pm, planned_finish=date(2026, 11, 20))
+    u = _unit(s, code, pm, planned_finish=date(2026, 11, 20))
     line = _line(s, u, D("1000.00"))
     task = _task(s, u, line, remaining=D("8"), materials_ready=date(2026, 12, 7))
     return u, task
 
 
-def test_escalation_sent_immediately_to_pm_and_deduped_next_day(
+def test_escalation_queued_to_pm_and_deduped_next_day(
     session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
 ) -> None:
     u, task = _slipping_unit(session, pm)
-    notifier = MemoryNotifier()
 
-    assert _run(session, settings, notifier) is not None
-    [first] = _escalations(notifier)
+    assert _run(session, settings) is not None
+    [first] = _escalations(session)
     assert first.to == ("pm@example.com",)
     assert first.subject == "[Reno] U-SLIP: slip"
     assert "2026-11-20" in first.body
     sent = session.scalars(select(EscalationSent)).one()
     assert (sent.unit_id, sent.kind, sent.key) == (u.id, "slip", "unit")
     first_magnitude = sent.magnitude
+    row = session.scalars(select(Outbox).where(Outbox.subject == first.subject)).one()
+    assert row.dedupe_key is not None
+    magnitude = f"{first_magnitude.normalize():f}"
+    assert row.dedupe_key == f"esc:{u.id}:slip:unit@v1:{magnitude}|to:pm@example.com"
 
-    # Next day, same projected finish: same slip, not re-sent.
-    notifier.sent.clear()
-    assert _run(session, settings, notifier, today=TODAY + timedelta(days=1)) is not None
-    assert _escalations(notifier) == []
+    # Next day, same projected finish: same slip, not queued again.
+    assert _run(session, settings, today=TODAY + timedelta(days=1)) is not None
+    assert len(_escalations(session)) == 1
 
-    # The day after, more work remains: a worse slip is re-sent.
+    # The day after, more work remains: a worse slip is queued again.
     task.remaining_hours = D("40")
     session.flush()
-    notifier.sent.clear()
-    assert _run(session, settings, notifier, today=TODAY + timedelta(days=2)) is not None
-    [worse] = _escalations(notifier)
-    assert worse.subject == "[Reno] U-SLIP: slip"
+    assert _run(session, settings, today=TODAY + timedelta(days=2)) is not None
+    first_again, worse = _escalations(session)
+    assert worse.subject == "[Reno] U-SLIP: slip" and worse.body != first_again.body
     assert session.scalars(select(EscalationSent)).one().magnitude > first_magnitude
 
 
@@ -337,13 +354,12 @@ def test_overspend_and_blocked_escalations(
     u = _unit(session, "U-2", pm, budget=D("1000.00"))
     line = _line(session, u, D("1000.00"), actual=[D("1200.00")])
     _task(session, u, line, status="blocked", blocked_since=TODAY - timedelta(days=3))
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
+    _run(session, settings)
 
-    subjects = sorted(m.subject for m in _escalations(notifier))
+    subjects = sorted(m.subject for m in _escalations(session))
     assert subjects == ["[Reno] U-2: blocked", "[Reno] U-2: overspend"]
-    assert all(m.to == ("pm@example.com",) for m in _escalations(notifier))
+    assert all(m.to == ("pm@example.com",) for m in _escalations(session))
 
 
 def test_zero_budget_spend_escalates(
@@ -351,11 +367,10 @@ def test_zero_budget_spend_escalates(
 ) -> None:
     u = _unit(session, "U-0", pm, budget=D("0.00"))
     _line(session, u, D("0.00"), actual=[D("50.00")])
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
+    _run(session, settings)
 
-    [m] = _escalations(notifier)
+    [m] = _escalations(session)
     assert m.subject == "[Reno] U-0: overspend"
 
 
@@ -363,9 +378,8 @@ def test_rebaseline_resets_slip_dedup(
     session: Session, settings: Settings, pm: User, quiet_model: FakeLlm
 ) -> None:
     u, _ = _slipping_unit(session, pm)
-    notifier = MemoryNotifier()
-    _run(session, settings, notifier)
-    assert len(_escalations(notifier)) == 1
+    _run(session, settings)
+    assert len(_escalations(session)) == 1
 
     # An approved change request writes baseline v2 (still slipping, by less): sent again.
     session.add(
@@ -379,22 +393,71 @@ def test_rebaseline_resets_slip_dedup(
         )
     )
     session.flush()
-    notifier.sent.clear()
-    _run(session, settings, notifier, today=TODAY + timedelta(days=1))
+    _run(session, settings, today=TODAY + timedelta(days=1))
 
-    [again] = _escalations(notifier)
+    _, again = _escalations(session)
     assert "2026-11-27" in again.body
 
 
-def test_unit_without_pm_is_not_escalated_or_recorded(
+def test_rebaseline_to_the_same_slip_is_sent_again(
+    session: Session, settings: Settings, pm: User, quiet_model: FakeLlm
+) -> None:
+    """The outbox dedupe key names the baseline, so a same-size slip after a re-baseline goes."""
+    u, _ = _slipping_unit(session, pm)
+    _run(session, settings)
+    session.add(
+        Baseline(
+            unit_id=u.id,
+            version=2,
+            start_on=date(2026, 11, 2),
+            planned_finish=date(2026, 11, 20),
+            approved_budget=D("1000.00"),
+            created_at=utcnow() + timedelta(seconds=1),
+        )
+    )
+    session.flush()
+    _run(session, settings, today=TODAY + timedelta(days=1))
+    assert len(_escalations(session)) == 2
+
+
+def test_escalation_without_pm_goes_to_asset_managers(
     session: Session, settings: Settings, am: User, quiet_model: FakeLlm
 ) -> None:
+    """TD-015: a unit with no active PM escalates to every active asset manager, once each."""
+    _user(session, "am2@example.com", ["asset_manager", "pm"])
+    _user(session, "gone@example.com", ["asset_manager"], active=False)
+    _user(session, "viewer@example.com", ["viewer"])
+    inactive_pm = _user(session, "oldpm@example.com", ["pm"], active=False)
+    u, _ = _slipping_unit(session, None, "U-NOPM")
+    u2, _ = _slipping_unit(session, inactive_pm, "U-OLDPM")
+
+    summary = _run(session, settings)
+
+    escalations = _escalations(session)
+    assert sorted((m.subject, m.to) for m in escalations) == [
+        ("[Reno] U-NOPM: slip", ("am2@example.com",)),
+        ("[Reno] U-NOPM: slip", ("am@example.com",)),
+        ("[Reno] U-OLDPM: slip", ("am2@example.com",)),
+        ("[Reno] U-OLDPM: slip", ("am@example.com",)),
+    ]
+    assert all("No active PM" in m.body for m in escalations)
+    recorded = {(r.unit_id, r.kind) for r in session.scalars(select(EscalationSent))}
+    assert recorded == {(u.id, "slip"), (u2.id, "slip")}
+    assert summary is not None and "U-NOPM" in summary.body
+
+    # Recorded once: the next day's run doesn't repeat them.
+    _run(session, settings, today=TODAY + timedelta(days=1))
+    assert len(_escalations(session)) == 4
+
+
+def test_escalation_with_no_pm_and_no_asset_manager_is_not_recorded(
+    session: Session, settings: Settings, quiet_model: FakeLlm
+) -> None:
     _unit(session, "U-NOPM", None, planned_finish=date(2026, 11, 1))
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
-    assert _escalations(notifier) == []
+    assert _escalations(session) == []
     assert session.scalars(select(EscalationSent)).all() == []
     assert summary is not None and "U-NOPM" in summary.body  # still at risk in the summary
 
@@ -402,18 +465,17 @@ def test_unit_without_pm_is_not_escalated_or_recorded(
 # --- once a day -----------------------------------------------------------------------------------
 
 
-def test_daily_run_twice_same_day_sends_once(
+def test_daily_run_twice_same_day_queues_once(
     session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
 ) -> None:
     _slipping_unit(session, pm)
-    notifier = MemoryNotifier()
 
-    assert _run(session, settings, notifier, holder="job-1") is not None
-    assert _run(session, settings, notifier, holder="job-1") is None  # same holder: row exists
-    assert _run(session, settings, notifier, holder="job-2") is None  # other holder: lock
+    assert _run(session, settings, holder="job-1") is not None
+    assert _run(session, settings, holder="job-1") is None  # same holder: row exists
+    assert _run(session, settings, holder="job-2") is None  # other holder: lock
 
-    assert len(_summaries(notifier)) == 1
-    assert len(_escalations(notifier)) == 1
+    assert sorted(m.to for m in _summaries(session)) == [("am@example.com",), ("pm@example.com",)]
+    assert len(_escalations(session)) == 1
     assert len(session.scalars(select(DailySummary)).all()) == 1
 
 
@@ -422,11 +484,10 @@ def test_concurrent_holder_blocked_by_lock(
 ) -> None:
     _slipping_unit(session, pm)
     assert try_acquire(session, f"daily:{TODAY.isoformat()}", "other-worker", 3600)
-    notifier = MemoryNotifier()
 
-    assert _run(session, settings, notifier, holder="job-1") is None
+    assert _run(session, settings, holder="job-1") is None
 
-    assert notifier.sent == []
+    assert _queued(session) == []
     assert session.scalars(select(DailySummary)).all() == []
     assert session.scalars(select(EscalationSent)).all() == []
     assert quiet_model.requests == []
@@ -446,9 +507,8 @@ def test_summary_numbers_come_from_code_not_model(
     _line(session, u, D("600.00"), actual=[D("250.00")])
     _line(session, u, D("400.00"), status="done", actual=[D("150.00")])
     fake = model_override([_summary("We spent $999,999 this week.", ["U-1", "NOPE-9", "U-1"])])
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
     assert summary is not None
     assert summary.highlights == "We spent $999,999 this week."
@@ -457,9 +517,9 @@ def test_summary_numbers_come_from_code_not_model(
     assert "Spent: 400.00" in body
     assert "Projected: 750.00" in body
     assert "Watch: U-1\n" in body and "NOPE-9" not in body
-    [sent] = _summaries(notifier)
-    assert sent.body == body
-    assert sorted(sent.to) == ["am@example.com", "pm@example.com"]
+    queued = _summaries(session)
+    assert {m.body for m in queued} == {body}
+    assert sorted(m.to for m in queued) == [("am@example.com",), ("pm@example.com",)]
     # The model saw the facts as JSON in the message, with no database ids.
     texts = "\n".join(request_texts(fake.requests[0]))
     assert '"approved": "1000.00"' in texts and u.id not in texts
@@ -475,13 +535,40 @@ def test_model_failure_still_sends_figures(
     u = _unit(session, "U-1", pm)
     _line(session, u, D("1000.00"), actual=[D("100.00")])
     model_override(["not json", "still not json"])
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
     assert summary is not None and summary.highlights == FALLBACK_HIGHLIGHTS
-    [sent] = _summaries(notifier)
+    sent = _summaries(session)[0]
     assert FALLBACK_HIGHLIGHTS in sent.body and "Spent: 100.00" in sent.body
+
+
+def test_daily_model_timeout_falls_back(
+    session: Session,
+    settings: Settings,
+    pm: User,
+    am: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TD-016: a model that never answers is cut off, and the figures go out anyway."""
+    started: list[float] = []
+
+    async def hang(*args: Any, **kwargs: Any) -> Any:
+        started.append(1)
+        await asyncio.sleep(30)
+        raise AssertionError("the timeout did not fire")
+
+    monkeypatch.setattr(daily, "run_with_retry", hang)
+    monkeypatch.setattr(daily, "SUMMARY_TIMEOUT_S", 0.05)
+    u = _unit(session, "U-1", pm)
+    _line(session, u, D("1000.00"), actual=[D("100.00")])
+
+    summary = _run(session, settings)
+
+    assert started == [1]
+    assert summary is not None and summary.highlights == FALLBACK_HIGHLIGHTS
+    assert "Spent: 100.00" in summary.body
+    assert len(_summaries(session)) == 2
 
 
 def test_summary_recipients_are_active_pms_and_asset_managers(
@@ -490,13 +577,19 @@ def test_summary_recipients_are_active_pms_and_asset_managers(
     _user(session, "old@example.com", ["pm"], active=False)
     _user(session, "viewer@example.com", ["viewer"])
     _user(session, "both@example.com", ["pm", "asset_manager"])
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
+    _run(session, settings)
 
-    [sent] = _summaries(notifier)
-    assert sent.subject == "[Reno] Daily summary 2026-12-01"
-    assert sent.to == ("am@example.com", "both@example.com", "pm@example.com")
+    queued = _summaries(session)
+    assert {m.subject for m in queued} == {"[Reno] Daily summary 2026-12-01"}
+    # One message per recipient: no one sees the others' addresses (TD-016).
+    assert sorted(m.to for m in queued) == [
+        ("am@example.com",),
+        ("both@example.com",),
+        ("pm@example.com",),
+    ]
+    keys = {r.dedupe_key for r in session.scalars(select(Outbox))}
+    assert all(k is not None and k.startswith("summary:2026-12-01") for k in keys)
 
 
 def test_summary_lists_stages_completions_and_pending_decisions(
@@ -530,9 +623,8 @@ def test_summary_lists_stages_completions_and_pending_decisions(
         )
     )
     session.flush()
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
     assert summary is not None
     body = summary.body
@@ -554,9 +646,8 @@ def test_unit_whose_projection_fails_is_listed_not_fatal(
     u = _unit(session, "U-BAD", pm)
     line = _line(session, u, D("100.00"))
     _task(session, u, line, trade="not-a-trade")
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
     assert summary is not None
     assert "U-BAD: finish unavailable" in summary.body
@@ -567,11 +658,10 @@ def test_unit_code_text_is_kept_on_one_line(
 ) -> None:
     u = _unit(session, "U-9\nBcc: x@example.com", pm, planned_finish=date(2026, 11, 1))
     _task(session, u, _line(session, u, D("10.00")), materials_ready=TODAY)
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
+    _run(session, settings)
 
-    [esc] = _escalations(notifier)
+    [esc] = _escalations(session)
     assert "\n" not in esc.subject and "\r" not in esc.subject
 
 
@@ -603,15 +693,20 @@ def _ctx(settings: Settings, ref: Reference, notifier: Any) -> worker.WorkerCont
     )
 
 
-def _seed(factory: Any) -> str:
+def _seed(factory: Any, payload: dict[str, Any] | None = None) -> str:
     from reno_agents.jobs.queue import enqueue
 
     with factory() as s:
         _user(s, "am@example.com", ["asset_manager"])
-        job = enqueue(s, "daily_run")
+        job = enqueue(s, "daily_run", payload=payload)
         job.run_after = utcnow()
         s.commit()
         return job.id
+
+
+def _outbox_rows(factory: Any) -> list[Outbox]:
+    with factory() as s:
+        return list(s.scalars(select(Outbox)))
 
 
 def test_daily_run_handler_is_registered() -> None:
@@ -619,107 +714,146 @@ def test_daily_run_handler_is_registered() -> None:
     assert worker.HANDLERS["daily_run"] is daily.daily_run_job
 
 
-def test_worker_runs_daily_job(
+def test_summary_queued_once_per_recipient_and_sent_after_commit(
     file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
 ) -> None:
     _seed(file_factory)
+    with file_factory() as s:
+        _user(s, "pm@example.com", ["pm"])
+        s.commit()
     notifier = MemoryNotifier()
+    ctx = _ctx(settings, ref, notifier)
 
-    assert worker.run_once(file_factory, _ctx(settings, ref, notifier), "w1") is True
-
+    # The tick that runs the job commits the summary and its outbox rows; nothing is sent yet.
+    assert worker.run_once(file_factory, ctx, "w1") is True
     with file_factory() as s:
         assert s.scalars(select(Job)).one().status == "done"
         assert s.scalars(select(DailySummary)).one().run_date == TODAY
-    assert len(_summaries(notifier)) == 1
+    rows = _outbox_rows(file_factory)
+    assert sorted(r.to for r in rows) == [["am@example.com"], ["pm@example.com"]]
+    assert {r.status for r in rows} == {"pending"}
+    assert notifier.sent == []
+
+    # The next tick sends them, one message per recipient; later ticks send nothing more.
+    assert worker.run_once(file_factory, ctx, "w1") is False
+    assert worker.run_once(file_factory, ctx, "w1") is False
+    sent = _sent(notifier, summary=True)
+    assert sorted(m.to for m in sent) == [("am@example.com",), ("pm@example.com",)]
+    assert {r.status for r in _outbox_rows(file_factory)} == {"sent"}
 
 
-class _FailOnce(MemoryNotifier):
-    def __init__(self) -> None:
-        super().__init__()
-        self.failed = False
+def test_handler_reads_run_date_from_payload(
+    file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
+) -> None:
+    _seed(file_factory, payload={"run_date": "2026-11-28"})
+    assert worker.run_once(file_factory, _ctx(settings, ref, MemoryNotifier()), "w1") is True
+    with file_factory() as s:
+        assert s.scalars(select(DailySummary)).one().run_date == date(2026, 11, 28)
+        [row] = s.scalars(select(Outbox)).all()
+        assert row.subject == "[Reno] Daily summary 2026-11-28"
 
-    def send(self, to: Sequence[str], subject: str, body: str) -> None:
-        if not self.failed:
-            self.failed = True
+
+@pytest.mark.parametrize("bad", [17, "yesterday", "2026-13-01", "2026-12-01T07:00"])
+def test_handler_refuses_a_bad_run_date(
+    file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm, bad: Any
+) -> None:
+    job_id = _seed(file_factory, payload={"run_date": bad})
+    assert worker.run_once(file_factory, _ctx(settings, ref, MemoryNotifier()), "w1") is True
+    with file_factory() as s:
+        job = s.get(Job, job_id)
+        assert job is not None and job.status == "queued" and "run_date" in (job.error or "")
+        assert s.scalars(select(DailySummary)).all() == []
+
+
+def test_smtp_down_does_not_fail_the_daily_run(
+    file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
+) -> None:
+    """Review Focus 5: the summary is written once and the outbox retries it."""
+
+    class Down(MemoryNotifier):
+        def send(self, to: Sequence[str], subject: str, body: str) -> None:
             raise ConnectionError("mail relay down")
-        super().send(to, subject, body)
+
+    job_id = _seed(file_factory)
+    ctx = _ctx(settings, ref, Down())
+    assert worker.run_once(file_factory, ctx, "w1") is True
+    assert worker.run_once(file_factory, ctx, "w1") is False  # the send fails
+    with file_factory() as s:
+        assert s.get(Job, job_id).status == "done"  # type: ignore[union-attr]
+        assert len(s.scalars(select(DailySummary)).all()) == 1
+    [row] = _outbox_rows(file_factory)
+    assert (row.status, row.attempts) == ("pending", 1)
+
+    # The server is back after the backoff: delivered once.
+    notifier = MemoryNotifier()
+    later = utcnow() + timedelta(minutes=2)
+    ctx = _ctx(settings, ref, notifier)
+    assert worker.run_once(file_factory, ctx, "w1", now=lambda: later) is False
+    assert worker.run_once(file_factory, ctx, "w1", now=lambda: later) is False
+    assert [m.to for m in notifier.sent] == [("am@example.com",)]
 
 
 def test_retry_of_the_same_job_reacquires_its_lock(
-    file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
+    file_factory: Any,
+    settings: Settings,
+    ref: Reference,
+    quiet_model: FakeLlm,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     job_id = _seed(file_factory)
-    notifier = _FailOnce()
-    ctx = _ctx(settings, ref, notifier)
+    real = daily._summary_recipients
+    calls: list[int] = []
+
+    def fail_once(s: Session) -> list[str]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("database went away")
+        return real(s)
+
+    monkeypatch.setattr(daily, "_summary_recipients", fail_once)
+    ctx = _ctx(settings, ref, MemoryNotifier())
 
     assert worker.run_once(file_factory, ctx, "w1") is True
     with file_factory() as s:
         job = s.get(Job, job_id)
         assert job is not None and job.status == "queued"
         assert s.scalars(select(DailySummary)).all() == []  # rolled back
+        assert s.scalars(select(Outbox)).all() == []  # and nothing was queued
 
     # Past the retry backoff. The lock (held by the job id, 1 h TTL) is still live, and the
     # retry is the same holder, so it gets the lock back.
-    assert worker.run_once(file_factory, ctx, "w2", now=lambda: utcnow() + timedelta(minutes=10))
+    later = utcnow() + timedelta(minutes=10)
+    assert worker.run_once(file_factory, ctx, "w2", now=lambda: later)
     with file_factory() as s:
         assert s.get(Job, job_id).status == "done"  # type: ignore[union-attr]
         assert s.scalars(select(DailySummary)).one().run_date == TODAY
-    assert len(_summaries(notifier)) == 1
+    assert len(_outbox_rows(file_factory)) == 1
 
 
 # --- review findings -----------------------------------------------------------------------------
 
 
-class _FailFor(MemoryNotifier):
-    """Raises for a message to ``bad`` alone, or whose subject starts with ``bad_subject``."""
-
-    def __init__(self, bad: str = "", bad_subject: str = "") -> None:
-        super().__init__()
-        self.bad, self.bad_subject = bad, bad_subject
-
-    def send(self, to: Sequence[str], subject: str, body: str) -> None:
-        if (self.bad and tuple(to) == (self.bad,)) or (
-            self.bad_subject and subject.startswith(self.bad_subject)
-        ):
-            raise ConnectionError("rejected")
-        super().send(to, subject, body)
-
-
-def test_failed_escalation_send_is_not_recorded_and_others_still_go(
+def test_each_escalation_is_queued_and_recorded_once(
     session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
 ) -> None:
+    """Delivery is the outbox's job now: a run records what it queued, and never repeats it."""
     other = _user(session, "pm2@example.com", ["pm"])
     _slipping_unit(session, pm)
     u2 = _unit(session, "U-OTHER", other, planned_finish=date(2026, 11, 20))
     _task(session, u2, _line(session, u2, D("10.00")), materials_ready=date(2026, 12, 7))
-    notifier = _FailFor(bad="pm2@example.com")
 
-    assert _run(session, settings, notifier) is not None
+    assert _run(session, settings) is not None
+    assert sorted((m.subject, m.to) for m in _escalations(session)) == [
+        ("[Reno] U-OTHER: slip", ("pm2@example.com",)),
+        ("[Reno] U-SLIP: slip", ("pm@example.com",)),
+    ]
+    assert len(session.scalars(select(EscalationSent)).all()) == 2
 
-    assert [m.subject for m in _escalations(notifier)] == ["[Reno] U-SLIP: slip"]
-    assert len(_summaries(notifier)) == 1
-    [row] = session.scalars(select(EscalationSent)).all()
-    assert row.unit_id != u2.id
-
-    # Next day the failed one is tried again; the delivered one is not repeated.
-    notifier = _FailFor()
-    _run(session, settings, notifier, today=TODAY + timedelta(days=1))
-    assert [m.subject for m in _escalations(notifier)] == ["[Reno] U-OTHER: slip"]
+    _run(session, settings, today=TODAY + timedelta(days=1))
+    assert len(_escalations(session)) == 2
 
 
-def test_summary_send_failure_sends_no_escalation_and_raises(
-    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
-) -> None:
-    _slipping_unit(session, pm)
-    notifier = _FailFor(bad_subject="[Reno] Daily summary")
-
-    with pytest.raises(ConnectionError):
-        _run(session, settings, notifier)
-
-    assert notifier.sent == []  # the worker rolls back and retries with nothing sent
-
-
-def test_lost_claim_before_sending_sends_nothing(
+def test_lost_claim_before_queueing_queues_nothing(
     file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
 ) -> None:
     from sqlalchemy import update
@@ -737,6 +871,7 @@ def test_lost_claim_before_sending_sends_nothing(
             other.commit()
         with pytest.raises(ClaimLost):
             daily.daily_run_job(s, job, _ctx(settings, ref, notifier))
+        assert s.scalars(select(Outbox)).all() == []
     assert notifier.sent == []
 
 
@@ -747,11 +882,10 @@ def test_projection_failure_still_raises_overspend_and_blocked(
     line = _line(session, u, D("100.00"), actual=[D("500.00")])
     _task(session, u, line, trade="not-a-trade")
     _task(session, u, line, status="blocked", blocked_since=TODAY - timedelta(days=30))
-    notifier = MemoryNotifier()
 
-    summary = _run(session, settings, notifier)
+    summary = _run(session, settings)
 
-    assert sorted(m.subject for m in _escalations(notifier)) == [
+    assert sorted(m.subject for m in _escalations(session)) == [
         "[Reno] U-BAD: blocked",
         "[Reno] U-BAD: overspend",
     ]
@@ -763,12 +897,11 @@ def test_capped_overspend_is_not_resent_daily(
 ) -> None:
     u = _unit(session, "U-HUGE", pm, budget=D("0.01"))
     _line(session, u, D("0.01"), actual=[D("999999999.99")])
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
-    _run(session, settings, notifier, today=TODAY + timedelta(days=1))
+    _run(session, settings)
+    _run(session, settings, today=TODAY + timedelta(days=1))
 
-    assert len(_escalations(notifier)) == 1
+    assert len(_escalations(session)) == 1
 
 
 def test_blocked_message_names_the_work_not_the_task_id(
@@ -782,10 +915,9 @@ def test_blocked_message_names_the_work_not_the_task_id(
         status="blocked",
         blocked_since=TODAY - timedelta(days=3),
     )
-    notifier = MemoryNotifier()
 
-    _run(session, settings, notifier)
+    _run(session, settings)
 
-    [m] = _escalations(notifier)
+    [m] = _escalations(session)
     assert task.id not in m.body and u.id not in m.body
     assert "paint" in m.body and "Repaint walls" in m.body and "3 days" in m.body

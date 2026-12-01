@@ -607,7 +607,6 @@ def test_change_line_without_issue_is_judged_and_daily_run_handles_rework(
     summary = daily_run(
         s,
         today=finish + timedelta(days=3),
-        notifier=w.ctx.notifier,
         settings=settings,
         holder="h1",
     )
