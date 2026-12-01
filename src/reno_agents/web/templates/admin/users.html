@@ -1,0 +1,84 @@
+{% extends "admin/_layout.html" %}
+{% block title %}Users{% endblock %}
+{% block admin_content %}
+<h1>Users</h1>
+
+<section class="card" aria-labelledby="new-user">
+  <h2 id="new-user">Add a user</h2>
+  <form class="stack" method="post" action="/admin/users">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="new-email">Email</label>
+      <input class="input" id="new-email" name="email" type="email" required maxlength="254" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="new-name">Name</label>
+      <input class="input" id="new-name" name="display_name" type="text" required maxlength="200" autocomplete="off">
+    </div>
+    <fieldset class="roles">
+      <legend>Roles</legend>
+      {% for role, label in role_labels.items() %}
+      <label class="check"><input type="checkbox" name="roles" value="{{ role }}"> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
+    <div class="field">
+      <label for="new-password">Password</label>
+      <input class="input" id="new-password" name="password" type="password" required minlength="{{ min_password }}" maxlength="256" autocomplete="new-password">
+      <span class="hint-inline">At least {{ min_password }} characters. Pass it to the person yourself; they can't change it, only an admin can.</span>
+    </div>
+    <button class="btn btn-primary" type="submit">Add user</button>
+  </form>
+</section>
+
+<h2 class="section-title">All users</h2>
+<ul class="user-list">
+  {% for u in users %}
+  <li class="card user-card">
+    <div class="user-head">
+      <div>
+        <h3>{{ u.display_name }}</h3>
+        <p class="muted">{{ u.email }}</p>
+      </div>
+      <p class="tags">
+        {% if u.active %}<span class="tag teal">Active</span>{% else %}<span class="tag danger">Deactivated</span>{% endif %}
+        {% if u.locked %}<span class="tag warn">Locked after failed sign-ins</span>{% endif %}
+      </p>
+    </div>
+    <p class="muted">
+      {% for role in u.roles %}<span class="tag">{{ role_labels.get(role, role) }}</span> {% else %}<span class="tag">No roles</span>{% endfor %}
+    </p>
+    <details>
+      <summary>Change roles</summary>
+      <form class="stack" method="post" action="/admin/users/{{ u.id }}/roles">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <fieldset class="roles">
+          <legend>Roles of {{ u.display_name }}</legend>
+          {% for role, label in role_labels.items() %}
+          <label class="check"><input type="checkbox" name="roles" value="{{ role }}"{% if role in u.roles %} checked{% endif %}> {{ label }}</label>
+          {% endfor %}
+        </fieldset>
+        <button class="btn btn-ghost btn-sm" type="submit">Save roles</button>
+      </form>
+    </details>
+    <details>
+      <summary>Set a new password</summary>
+      <form class="stack" method="post" action="/admin/users/{{ u.id }}/password">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="pw-{{ u.id }}">New password for {{ u.display_name }}</label>
+          <input class="input" id="pw-{{ u.id }}" name="password" type="password" required minlength="{{ min_password }}" maxlength="256" autocomplete="new-password">
+          <span class="hint-inline">Ends every session of this user and clears a sign-in lock.</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="submit">Set password</button>
+      </form>
+    </details>
+    {% if u.active %}
+    <form class="inline-form" method="post" action="/admin/users/{{ u.id }}/deactivate">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-ghost btn-sm" type="submit" aria-label="Deactivate {{ u.display_name }}">Deactivate</button>
+    </form>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

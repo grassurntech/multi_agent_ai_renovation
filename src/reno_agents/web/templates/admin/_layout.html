@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('admin.css') }}">{% endblock %}
+{% block content %}
+<p class="eyebrow">Admin</p>
+<nav class="admin-tabs" aria-label="Admin sections">
+  <ul>
+    <li><a href="/admin/users"{% if section == "users" %} aria-current="page"{% endif %}>Users</a></li>
+    <li><a href="/admin/settings"{% if section == "settings" %} aria-current="page"{% endif %}>Settings</a></li>
+    <li><a href="/admin/reference"{% if section == "reference" %} aria-current="page"{% endif %}>Reference data</a></li>
+    <li><a href="/admin/outbox"{% if section == "outbox" %} aria-current="page"{% endif %}>Outbox</a></li>
+    <li><a href="/jobs?status=failed">Failed jobs</a></li>
+  </ul>
+</nav>
+{% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
+{% block admin_content %}{% endblock %}
+{% endblock %}
