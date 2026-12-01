@@ -31,7 +31,8 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 18 px or larger (`#5B9490` on white is 3.5:1); smaller teal text and links use `--teal-dark`.
 
 ## Patterns
-- **Buttons:** `.btn-primary` (black → `#374151`), `.btn-teal` (`#2D5C5A` → `#5B9490`),
+- **Buttons:** `.btn-primary` (black → `#374151`), `.btn-teal` (`#2D5C5A` → `#5B9490` with black text,
+  because white on `#5B9490` is 3.4:1),
   `.btn-ghost` (outline), `.btn-ghost-dark` (on the black header); `.btn-sm`, `.btn-block`.
 - **Card:** `.card`, gray-50 with 24 px padding; `.card-link` adds the hover lift.
 - **Forms:** `.field` wraps a `<label>` and `.input` (1 px `#E5E7EB`, focus ring
