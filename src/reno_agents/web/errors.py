@@ -2,28 +2,36 @@
 
 | Raised | Status | Shown |
 |---|---|---|
-| ``PermissionError``, HTTP 403 | 403 | a fixed message (no details) |
-| ``LookupError``, HTTP 404 | 404 | a fixed message (no ids) |
+| ``PermissionError`` (raised by a service, no errno), HTTP 403 | 403 | a fixed message |
+| ``LookupError`` (not ``KeyError``/``IndexError``), HTTP 404 | 404 | a fixed message (no ids) |
 | ``InvalidTransition``, ``GuardFailed`` | 409 | the reason, escaped |
-| ``ValueError``, ``MissingEstimate``, form validation | 422 | the reason, escaped |
-| anything else | 500 | an error id; the traceback goes to the log only |
+| ``IntegrityError`` at commit (two people acted at once) | 409 | a fixed "reload" message |
+| ``ValueError`` (not a parsing error), ``MissingEstimate``, form validation | 422 | the reason |
+| anything else, including the built-ins excluded above | 500 | an error id; details logged |
+
+Built-in exceptions are mapped only when a service raised them on purpose: an ``OSError``
+``PermissionError`` from the media store, a ``KeyError`` bug or a ``UnicodeDecodeError`` (whose
+text can quote input) is a 500, logged, not a friendly page.
 
 HTMX requests get the message as a fragment (``errors/_fragment.html``), not a whole page.
 ``LoginRequired`` redirects to the login form (HTMX: 401 with ``HX-Redirect``).
 """
 
+import json
 import logging
 import secrets
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from reno_agents.calc.costing import MissingEstimate
 from reno_agents.domain.lifecycle import GuardFailed, InvalidTransition
-from reno_agents.web.deps import LoginRequired, login_redirect_target
-from reno_agents.web.security import SECURITY_HEADERS
+from reno_agents.web.deps import LoginRequired, login_redirect_target, return_path
+from reno_agents.web.security import CsrfFailed
 from reno_agents.web.templating import is_htmx, render
 
 log = logging.getLogger(__name__)
@@ -61,6 +69,7 @@ def error_response(
         "title": TITLES.get(status, "Error"),
         "message": message,
         "error_id": error_id,
+        "reload_url": return_path(request),
     }
     if is_htmx(request):
         name = "errors/_fragment.html"
@@ -84,23 +93,50 @@ async def _http_error(request: Request, exc: Exception) -> Response:
     status = exc.status_code
     if request.url.path == "/healthz":
         return JSONResponse({"ok": False}, status_code=status)
-    message = FIXED.get(status) or (exc.detail if isinstance(exc.detail, str) else "")
+    if isinstance(exc, CsrfFailed):
+        message = str(exc.detail)
+    else:
+        message = FIXED.get(status) or (exc.detail if isinstance(exc.detail, str) else "")
     return error_response(request, status, message, headers=dict(exc.headers or {}))
 
 
+_NOT_A_SERVICE_VALUE_ERROR = (UnicodeError, json.JSONDecodeError, ValidationError)
+_NOT_A_SERVICE_LOOKUP_ERROR = (KeyError, IndexError)
+
+
+def _log_refusal(request: Request, status: int, exc: Exception) -> None:
+    log.info("%d on %s %s: %s", status, request.method, request.url.path, type(exc).__name__)
+
+
 async def _forbidden(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, OSError) and exc.errno is not None:  # file system, not a service rule
+        return await _unexpected(request, exc)
+    _log_refusal(request, 403, exc)
     return error_response(request, 403, FIXED[403])
 
 
 async def _not_found(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, _NOT_A_SERVICE_LOOKUP_ERROR):
+        return await _unexpected(request, exc)
+    _log_refusal(request, 404, exc)
     return error_response(request, 404, FIXED[404])
 
 
 async def _conflict(request: Request, exc: Exception) -> Response:
+    _log_refusal(request, 409, exc)
     return error_response(request, 409, str(exc) or "Reload the page and try again.")
 
 
+async def _integrity(request: Request, exc: Exception) -> Response:
+    _log_refusal(request, 409, exc)  # never the statement or its parameters
+    return error_response(
+        request, 409, "Someone else changed this at the same time. Reload and try again."
+    )
+
+
 async def _invalid(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, _NOT_A_SERVICE_VALUE_ERROR):
+        return await _unexpected(request, exc)
     return error_response(request, 422, str(exc) or "Check the form and try again.")
 
 
@@ -115,6 +151,8 @@ async def _validation(request: Request, exc: Exception) -> Response:
 
 async def _unexpected(request: Request, exc: Exception) -> Response:
     error_id = secrets.token_hex(6)
+    # The traceback goes to the log only. Engines hide statement parameters (make_engine), so a
+    # database error doesn't log password hashes or typed text.
     log.error(
         "error id=%s on %s %s: %s",
         error_id,
@@ -123,11 +161,9 @@ async def _unexpected(request: Request, exc: Exception) -> Response:
         type(exc).__name__,
         exc_info=exc,
     )
-    # A 500 is sent by Starlette's outermost middleware, outside SecurityHeadersMiddleware, so
-    # it carries the headers itself.
     return error_response(
         request, 500, "The error was logged. Try again, or give an admin the error id.",
-        error_id=error_id, headers={**SECURITY_HEADERS, "Cache-Control": "no-store"},
+        error_id=error_id,
     )  # fmt: skip
 
 
@@ -139,6 +175,7 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(LookupError, _not_found)
     app.add_exception_handler(InvalidTransition, _conflict)
     app.add_exception_handler(GuardFailed, _conflict)
+    app.add_exception_handler(IntegrityError, _integrity)
     app.add_exception_handler(ValueError, _invalid)
     app.add_exception_handler(MissingEstimate, _invalid)
     app.add_exception_handler(Exception, _unexpected)

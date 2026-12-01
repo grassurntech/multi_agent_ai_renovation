@@ -8,12 +8,17 @@ import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
 from reno_agents.db.models import User
-from reno_agents.passwords import check_password_rule, hash_password, verify_password
+from reno_agents.passwords import (
+    check_password_rule,
+    hash_password,
+    needs_rehash,
+    verify_password,
+)
 
 ROLES: tuple[str, ...] = (
     "field_inspector",
@@ -154,31 +159,39 @@ def authenticate(
         verify_password(password, None)
         return None
     user = s.scalar(select(User).where(func.lower(User.email) == address))
-    if user is None or not user.active:
-        verify_password(password, None)
-        return None
-    if user.locked_until is not None and user.locked_until > now:
+    if user is None or not user.active or not _reserve_attempt(s, user, now, settings):
         verify_password(password, None)
         return None
     if verify_password(password, user.password_hash):
         user.failed_logins = 0
         user.locked_until = None
+        if needs_rehash(user.password_hash):
+            user.password_hash = hash_password(password)
         s.flush()
         return user
-    _record_failure(s, user, now=now, settings=settings)
-    return None
-
-
-def _record_failure(s: Session, user: User, *, now: datetime, settings: Settings) -> None:
-    # Atomic increment, so parallel guesses can't each read the same count.
-    s.execute(
-        update(User)
-        .where(User.id == user.id)
-        .values(failed_logins=User.failed_logins + 1)
-        .execution_options(synchronize_session=False)
-    )
     s.refresh(user, ["failed_logins"])
     if user.failed_logins >= settings.login_max_failures:
         user.locked_until = now + timedelta(seconds=settings.login_lockout_s)
         user.failed_logins = 0  # a fresh count once the lock expires
     s.flush()
+    return None
+
+
+def _reserve_attempt(s: Session, user: User, now: datetime, settings: Settings) -> bool:
+    """Count this attempt before checking the password, atomically.
+
+    The row only changes while the account is unlocked and under the failure limit, so
+    parallel guesses can't all slip in before the first failure locks it: at most
+    ``login_max_failures`` attempts get a password check per window. Returns False when locked.
+    """
+    result = s.execute(
+        update(User)
+        .where(
+            User.id == user.id,
+            or_(User.locked_until.is_(None), User.locked_until <= now),
+            User.failed_logins < settings.login_max_failures,
+        )
+        .values(failed_logins=User.failed_logins + 1)
+        .execution_options(synchronize_session=False)
+    )
+    return bool(getattr(result, "rowcount", 0))

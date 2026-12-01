@@ -64,6 +64,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 extend-immutable-calls = [
     "fastapi.Body", "fastapi.Cookie", "fastapi.Depends", "fastapi.File", "fastapi.Form",
     "fastapi.Header", "fastapi.Path", "fastapi.Query", "fastapi.Security",
+    "reno_agents.web.deps.require_roles",
 ]
 
 [tool.mypy]

@@ -4,8 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  {# htmx: no inline styles or eval (the CSP forbids both), same-origin requests only. #}
-  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true}'>
+  {# htmx: no inline styles or eval (the CSP forbids both), same-origin requests only; error
+     fragments (403/404/409/422/500) are swapped in so the user sees the reason; no page
+     snapshots in localStorage (shared phones). #}
+  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true}]}'>
   <title>{% block title %}Reno Agents{% endblock %} · Grassurn Tech</title>
   <link rel="stylesheet" href="{{ static_url('app.css') }}">
   {% block head %}{% endblock %}

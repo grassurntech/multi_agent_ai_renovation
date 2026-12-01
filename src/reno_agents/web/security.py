@@ -1,9 +1,14 @@
 """Passwords, CSRF and response headers for the web app.
 
-CSRF: each session holds one random token. Every POST (and PUT/PATCH/DELETE) must send it back
-as the form field ``csrf_token`` or the header ``X-CSRF-Token``; ``include_routes`` attaches
-``csrf_protect`` to every router unless its module sets ``CSRF_EXEMPT = True`` (only the
-bearer-token cron endpoint does). GET never changes state, so it's never checked.
+CSRF: each session holds one random token. Every POST (and PUT/PATCH/DELETE) must send it back:
+
+- the header ``X-CSRF-Token`` (htmx sends it on every request; ``upload.js`` should too), or
+- for an urlencoded form, the field ``csrf_token``, or
+- for a multipart form, the query parameter ``csrf_token`` in the form's ``action``. A multipart
+  body is never parsed for the token, so an upload route can stream and size-check its own body.
+
+``include_routes`` attaches ``csrf_protect`` to every router unless its module sets
+``CSRF_EXEMPT = True`` (only the bearer-token cron endpoint does). GET never changes state.
 """
 
 import hmac
@@ -65,21 +70,36 @@ def csrf_matches(request: Request, sent: str | None) -> bool:
     return hmac.compare_digest(expected.encode(), sent.encode())
 
 
-async def check_csrf(request: Request) -> None:
-    """403 unless the request carries this session's CSRF token (header, else form field).
+class CsrfFailed(HTTPException):
+    """403: the form's token is missing or stale (an old tab, or the session expired)."""
 
-    The header is checked first, so an upload route that streams its own body (Task 9) can send
-    the token as ``X-CSRF-Token`` and the body is never parsed here.
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=403,
+            detail="This form has expired. Reload the page and try again.",
+        )
+
+
+async def check_csrf(request: Request) -> None:
+    """Raise ``CsrfFailed`` unless the request carries this session's CSRF token.
+
+    Async: ``await`` it. Fails before reading any body when the session has no token. Order:
+    the header; else the query parameter for a multipart body (never parsed here); else the
+    field of an urlencoded form (Starlette caches the parsed form for the route).
     """
+    if not isinstance(request.session.get(CSRF_SESSION_KEY), str):
+        raise CsrfFailed()
     sent = request.headers.get(CSRF_HEADER)
     if sent is None:
-        content_type = request.headers.get("content-type", "")
-        if content_type.startswith(("application/x-www-form-urlencoded", "multipart/form-data")):
-            form = await request.form()  # Starlette caches it for the route's own Form fields
+        content_type = request.headers.get("content-type", "").lower()
+        if content_type.startswith("multipart/form-data"):
+            sent = request.query_params.get(CSRF_FIELD)
+        elif content_type.startswith("application/x-www-form-urlencoded"):
+            form = await request.form()
             value = form.get(CSRF_FIELD)
             sent = value if isinstance(value, str) else None
     if not csrf_matches(request, sent):
-        raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
+        raise CsrfFailed()
 
 
 async def csrf_protect(request: Request) -> None:

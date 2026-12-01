@@ -6,6 +6,8 @@ request or job, without a restart. Task 7 adds the upload functions.
 """
 
 import threading
+from collections import OrderedDict
+from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,14 +20,34 @@ from reno_agents.inventory.schema import LaborRate
 from reno_agents.reference import Reference, ReferenceError, load_reference
 
 KINDS = ("inventory", "labor")
+CACHE_SIZE = 8  # entries per cache; old uploads fall out
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+class _Lru(OrderedDict[K, V]):
+    def get_fresh(self, key: K) -> V | None:
+        if key not in self:
+            return None
+        self.move_to_end(key)
+        return self[key]
+
+    def put(self, key: K, value: V) -> None:
+        self[key] = value
+        self.move_to_end(key)
+        while len(self) > CACHE_SIZE:
+            self.popitem(last=False)
+
 
 _lock = threading.Lock()
-# Parsed uploads by row id (rows are never edited), and the combined reference by
+# Parsed uploads by row id (rows are never edited); a broken upload's error is cached too, so it
+# isn't re-parsed on every request. The combined reference is keyed by
 # (inventory upload id, labor upload id, base reference identity).
-_catalogs: dict[str, Catalog] = {}
-_labor: dict[str, dict[str, LaborRate]] = {}
-_combined: dict[tuple[str | None, str | None, int], tuple[Reference, Reference]] = {}
-_from_settings: dict[tuple[object, ...], Reference] = {}
+_catalogs: _Lru[str, Catalog | ReferenceError] = _Lru()
+_labor: _Lru[str, dict[str, LaborRate] | ReferenceError] = _Lru()
+_combined: _Lru[tuple[str | None, str | None, int], tuple[Reference, Reference]] = _Lru()
+_from_settings: _Lru[tuple[object, ...], Reference] = _Lru()
 
 
 def clear_cache() -> None:
@@ -45,11 +67,11 @@ def _settings_reference(settings: Settings) -> Reference:
         settings.currency,
     )
     with _lock:
-        cached = _from_settings.get(key)
+        cached = _from_settings.get_fresh(key)
     if cached is None:
         cached = load_reference(settings)
         with _lock:
-            _from_settings[key] = cached
+            _from_settings.put(key, cached)
     return cached
 
 
@@ -62,34 +84,36 @@ def _active_ids(s: Session) -> dict[str, str]:
 
 def _catalog(s: Session, upload_id: str, currency: str) -> Catalog:
     with _lock:
-        cached = _catalogs.get(upload_id)
-    if cached is not None:
-        return cached
-    row = s.get(ReferenceUpload, upload_id)
-    assert row is not None
-    result = load_inventory(row.content, currency=currency)
-    if result.errors:
-        raise ReferenceError(result.errors, [])
-    catalog = Catalog(result.items)
-    with _lock:
-        _catalogs[upload_id] = catalog
-    return catalog
+        cached = _catalogs.get_fresh(upload_id)
+    if cached is None:
+        row = s.get(ReferenceUpload, upload_id)
+        assert row is not None
+        result = load_inventory(row.content, currency=currency)
+        cached = ReferenceError(result.errors, []) if result.errors else Catalog(result.items)
+        with _lock:
+            _catalogs.put(upload_id, cached)
+    if isinstance(cached, ReferenceError):
+        raise cached
+    return cached
 
 
 def _labor_rates(s: Session, upload_id: str, currency: str) -> dict[str, LaborRate]:
     with _lock:
-        cached = _labor.get(upload_id)
-    if cached is not None:
-        return cached
-    row = s.get(ReferenceUpload, upload_id)
-    assert row is not None
-    result = load_labor_rates(row.content, currency=currency)
-    if result.errors:
-        raise ReferenceError([], result.errors)
-    rates = {rate.task_code: rate for rate in result.items}
-    with _lock:
-        _labor[upload_id] = rates
-    return rates
+        cached = _labor.get_fresh(upload_id)
+    if cached is None:
+        row = s.get(ReferenceUpload, upload_id)
+        assert row is not None
+        result = load_labor_rates(row.content, currency=currency)
+        cached = (
+            ReferenceError([], result.errors)
+            if result.errors
+            else {rate.task_code: rate for rate in result.items}
+        )
+        with _lock:
+            _labor.put(upload_id, cached)
+    if isinstance(cached, ReferenceError):
+        raise cached
+    return cached
 
 
 def active_reference(s: Session, settings: Settings, *, base: Reference | None = None) -> Reference:
@@ -106,7 +130,7 @@ def active_reference(s: Session, settings: Settings, *, base: Reference | None =
         return fallback
     key = (inv_id, labor_id, id(fallback))
     with _lock:
-        hit = _combined.get(key)
+        hit = _combined.get_fresh(key)
     if hit is not None and hit[1] is fallback:
         return hit[0]
     combined = Reference(
@@ -115,5 +139,5 @@ def active_reference(s: Session, settings: Settings, *, base: Reference | None =
         tier_rules=fallback.tier_rules,
     )
     with _lock:
-        _combined[key] = (combined, fallback)
+        _combined.put(key, (combined, fallback))
     return combined

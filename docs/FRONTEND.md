@@ -25,25 +25,39 @@
   The CSP forbids them.
 - **State changes are POST** and call a Phase 2 service. A route never writes `unit.stage` and
   never calls a model: model work is enqueued as a job. GET never changes state.
-- **CSRF.** Every POST sends the session token as the form field `csrf_token`, or as the
-  `X-CSRF-Token` header. `base.html` puts the header on every htmx request with `hx-headers`,
-  and it renders the token in `<meta name="csrf-token">`. `include_routes` attaches the check to
-  every router; only a module that sets `CSRF_EXEMPT = True` (the bearer-token cron endpoint) is
-  exempt. An upload route that streams its body should take the token from the header, which is
-  checked before any form parsing.
+- **CSRF.** Every POST sends the session token, in one of three ways:
+  - the `X-CSRF-Token` header. `base.html` adds it to every htmx request with `hx-headers`, and
+    renders the token in `<meta name="csrf-token">` for scripts such as `upload.js`;
+  - for an urlencoded form, the hidden field `csrf_token`;
+  - for a **multipart** form, `?csrf_token=...` in the form's `action`. A multipart body is never
+    parsed for the token, so an upload route can stream and size-check its own body.
+
+  `include_routes` attaches the check to every router. Only a module that sets
+  `CSRF_EXEMPT = True` is exempt, and the access matrix pins that list. A failed check is 403
+  "This form has expired".
+- **Body size.** Requests are capped at 1 MiB (413 while reading). A route that takes bigger
+  bodies sets its own cap on its router: `router = APIRouter(max_body_size=...)`.
 - **Dependencies** (`web/deps.py`):
-  - `db`: one session per request; commits on return, rolls back on an exception.
-  - `current_user`: re-reads the user and checks `active` and `session_epoch`.
+  - `s: Session = DB` (or `s: DbSession`): one session per request. It commits when the handler
+    returns, **before the response is sent**, and rolls back on an exception. Never write
+    `Depends(db)`: that commits after the response, and a test fails on it.
+  - `current_user`: re-reads the user and checks `active` and `session_epoch`. Templates get a
+    plain `UserView` copy, so an error page still renders after a rollback. Logout bumps the
+    epoch, which signs the user out everywhere.
   - `require_roles(...)`: `admin` doesn't imply the other roles.
   - `unit_for`: the unit, or 404.
   - `owned(s, Model, id, unit_id)`: any unit-scoped id must belong to the unit, else 404.
 - **Errors** (`web/errors.py`). Raise the service exception and let the handler map it:
   - `PermissionError` → 403;
   - `LookupError` → 404;
-  - `InvalidTransition` / `GuardFailed` → 409;
+  - `InvalidTransition` / `GuardFailed`, or an `IntegrityError` at commit → 409;
   - `ValueError` / `MissingEstimate` → 422.
 
-  Reasons are shown escaped. A 500 shows an error id only.
+  Built-in errors that aren't service rules are a logged 500, not a friendly page: an
+  `OSError`-style `PermissionError`, `KeyError`/`IndexError`, or `UnicodeError`. Reasons are
+  shown escaped. A 500 shows an error id only. `RenoApp` wraps the security headers around the
+  whole stack, so 413s and 500s carry them too. HTMX swaps the error fragments in
+  (`responseHandling` in `base.html`).
 - **Forms.** Parse amounts with `forms.parse_money` and dates with `forms.parse_date`. Both are
   strict and give a plain message.
 
@@ -57,5 +71,6 @@
 - **Access matrix** (`tests/web/test_access_matrix.py`). Every served route needs a row, or the
   test fails. Each role signs in alone and must get the row's `ok` status if allowed, else 403.
   Anonymous users are redirected to `/login?next=`. Add rows in `tests/web/access_rows_<area>.py`
-  as `ROWS: list[Row]`, with `params` to create the objects a path needs.
+  as `ROWS: list[Row]` (types from `tests/web/access_matrix.py`, example `access_rows_auth.py`),
+  with `params` to create the objects a path needs.
 - Test basenames must be unique across `tests/`, because test folders have no `__init__.py`.

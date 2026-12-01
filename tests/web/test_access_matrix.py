@@ -11,78 +11,31 @@ For each row, each of the six roles signs in (holding only that role) and calls 
 
 POST rows are always sent with a valid CSRF token, so the check is about roles, not CSRF.
 
-**Screen tasks add rows in their own file**, ``tests/web/access_rows_<area>.py``, defining
-``ROWS: list[Row]``; this module collects every such file. Use ``params`` to create the objects a
+**Rows live in ``tests/web/access_rows_<area>.py``** files defining ``ROWS: list[Row]`` (types in
+``access_matrix.py``); this module collects every such file. ``access_rows_auth.py`` is the
+first one. Use ``params`` to create the objects a
 path needs (it gets the ``World`` and the signed-in user, or None) and return the path values.
 """
 
-import importlib.util
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
+from access_matrix import ANY_USER, PUBLIC, Row, World, collect_rows
 from conftest import ROLES, csrf, login
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.routing import Mount
 
 from reno_agents.db.models import Unit, User
 
-PUBLIC = "public"  # no sign-in needed
-ANY_USER = "any signed-in user"
+ALL_ROWS = collect_rows()
 
 
-@dataclass(frozen=True)
-class World:
-    """Objects every row can use. ``params`` hooks may add more through ``factory``."""
-
-    factory: sessionmaker[Session]
-    unit_id: str
-
-
-@dataclass(frozen=True)
-class Row:
-    method: str
-    path: str  # the route's path template, e.g. "/units/{unit_id}"
-    allowed: frozenset[str] | str  # role names, ANY_USER or PUBLIC
-    ok: frozenset[int] = frozenset({200, 303})
-    data: Mapping[str, str] = field(default_factory=dict)
-    params: Callable[[World, User | None], Mapping[str, str]] | None = None
-
-    @property
-    def key(self) -> tuple[str, str]:
-        return self.method, self.path
-
-
-ROWS: list[Row] = [
-    Row("GET", "/healthz", PUBLIC, ok=frozenset({200})),
-    Row("GET", "/login", PUBLIC, ok=frozenset({200})),
-    Row(
-        "POST",
-        "/login",
-        PUBLIC,
-        ok=frozenset({401}),
-        data={"email": "nobody@example.com", "password": "not the password"},
-    ),
-    Row("POST", "/logout", ANY_USER, ok=frozenset({303})),
-]
-
-
-def _collect_rows() -> list[Row]:
-    rows = list(ROWS)
-    for path in sorted(Path(__file__).parent.glob("access_rows_*.py")):
-        spec = importlib.util.spec_from_file_location(f"_matrix_{path.stem}", path)
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        rows.extend(module.ROWS)
-    return rows
-
-
-ALL_ROWS = _collect_rows()
+# Route modules allowed to skip CSRF. Task 14 adds "reno_agents.web.routes.internal".
+EXPECTED_CSRF_EXEMPT: set[str] = set()
 
 
 def _walk(routes: list[Any], prefix: str = "") -> set[tuple[str, str]]:
@@ -94,11 +47,20 @@ def _walk(routes: list[Any], prefix: str = "") -> set[tuple[str, str]]:
             # FastAPI >= 0.16x keeps an included router as one entry; walk into it.
             sub_prefix = getattr(getattr(route, "include_context", None), "prefix", "") or ""
             out |= _walk(route.original_router.routes, prefix + sub_prefix)
+        elif isinstance(route, Mount) and route.path == "/static":
+            continue
+        else:
+            # A plain Starlette route gets no CSRF dependency and no matrix row: refuse it.
+            raise AssertionError(f"unexpected route type {type(route).__name__}: {route!r}")
     return out
 
 
 def _served_routes(app: FastAPI) -> set[tuple[str, str]]:
     return _walk(list(app.routes))
+
+
+def test_csrf_exempt_modules_are_only_the_expected_ones(app: FastAPI) -> None:
+    assert set(app.state.csrf_exempt_modules) == EXPECTED_CSRF_EXEMPT
 
 
 def test_every_route_has_a_row(app: FastAPI) -> None:
@@ -156,8 +118,34 @@ def test_access_matrix(
     expected = _expected(row, role)
     if expected == "ok":
         assert resp.status_code in row.ok, resp.text[:300]
+        if resp.status_code == 303:
+            assert not resp.headers["location"].startswith("/login?next=")
     elif expected == "forbidden":
         assert resp.status_code == 403
     else:
         assert resp.status_code == 303
         assert resp.headers["location"].startswith("/login?next=")
+
+
+UNSAFE_ROWS = [r for r in ALL_ROWS if r.method != "GET"]
+
+
+@pytest.mark.parametrize("row", UNSAFE_ROWS, ids=[f"{r.method} {r.path}" for r in UNSAFE_ROWS])
+def test_unsafe_routes_refuse_a_missing_csrf_token(
+    app: FastAPI, world: World, make_user: Callable[..., User], row: Row
+) -> None:
+    """Review Focus 3: a POST without the token is 403 even for a role that may call it."""
+    if any(row.path.startswith(f"/{m.rsplit('.', 1)[-1]}") for m in EXPECTED_CSRF_EXEMPT):
+        pytest.skip("CSRF-exempt route")
+    allowed = row.allowed
+    role = sorted(allowed)[0] if isinstance(allowed, frozenset) else "pm"
+    with TestClient(app, follow_redirects=False) as client:
+        user = None
+        if allowed != PUBLIC:
+            user = make_user(role)
+            assert login(client, user.email) == 303
+        else:
+            client.get("/login")  # an anonymous session with a token, which isn't sent
+        values = dict(row.params(world, user)) if row.params else {}
+        resp = client.request(row.method, row.path.format(**values), data=dict(row.data))
+    assert resp.status_code == 403

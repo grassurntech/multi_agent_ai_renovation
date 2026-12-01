@@ -18,10 +18,11 @@ DKLEN = 64
 SALT_BYTES = 16
 MIN_CHARS = 12
 MAX_CHARS = 256
-# Upper bound on a stored cost we're willing to compute: a corrupted row can't stall a login.
-_MAX_N = 2**20
-_MAX_R = 16
-_MAX_P = 4
+# Upper bound on a stored cost we're willing to compute (twice today's cost, about 128 MiB):
+# a corrupted row can't exhaust memory on every login.
+_MAX_N = 2**16
+_MAX_R = 8
+_MAX_P = 2
 
 
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
@@ -82,6 +83,12 @@ def _parse(stored: str) -> tuple[bytes, int, int, int, bytes] | None:
     if len(salt) < 8 or len(digest) != DKLEN:
         return None
     return salt, n, r, p, digest
+
+
+def needs_rehash(stored: str | None) -> bool:
+    """Whether ``stored`` uses other parameters than today's (rehash it at the next login)."""
+    parsed = _parse(stored) if stored else None
+    return parsed is None or parsed[1:4] != (SCRYPT_N, SCRYPT_R, SCRYPT_P)
 
 
 def verify_password(password: str, stored: str | None) -> bool:

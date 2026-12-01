@@ -2,16 +2,20 @@
 
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from conftest import PASSWORD, LoginAs, csrf, extract_csrf, login
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from reno_agents.db.base import utcnow
+from reno_agents.config import Settings
+from reno_agents.db.base import Base, make_engine, make_session_factory, utcnow
 from reno_agents.db.models import User
+from reno_agents.media.store import LocalMediaStore
 from reno_agents.services import users as users_service
-from reno_agents.services.users import set_password
+from reno_agents.services.users import create_user, set_password
+from reno_agents.web.app import create_app
 
 SESSION_COOKIE = "reno_session"
 
@@ -249,12 +253,86 @@ def test_next_param_keeps_local_path(client: TestClient, make_user: Callable[...
     assert resp.headers["location"] == "/units/abc?tab=plan"
 
 
-def test_login_redirect_carries_next(client: TestClient) -> None:
+def test_login_redirect_never_points_at_a_post_url(client: TestClient) -> None:
+    # A POST with no session returns to the page the form was on, never the POST URL.
     resp = client.post("/logout", data={"csrf_token": csrf(client)})
     assert resp.status_code == 303
-    assert resp.headers["location"] == "/login?next=%2Flogout"
+    assert resp.headers["location"] == "/login?next=%2F"
+    resp = client.post(
+        "/logout",
+        data={"csrf_token": csrf(client)},
+        headers={"Referer": "http://testserver/units/1?tab=plan"},
+    )
+    assert resp.headers["location"] == "/login?next=%2Funits%2F1%3Ftab%3Dplan"
+    offsite = client.post(
+        "/logout",
+        data={"csrf_token": csrf(client)},
+        headers={"Referer": "https://evil.example.com//x"},
+    )
+    assert offsite.headers["location"] == "/login?next=%2F"
     page = client.get("/login?next=%2Funits%2F1").text
     assert 'name="next" value="/units/1"' in page
+
+
+def test_htmx_login_redirect_targets_the_page_not_the_fragment(client: TestClient) -> None:
+    resp = client.post(
+        "/logout",
+        data={"csrf_token": csrf(client)},
+        headers={"HX-Request": "true", "HX-Current-URL": "http://testserver/units/7"},
+    )
+    assert resp.status_code == 401
+    assert resp.headers["HX-Redirect"] == "/login?next=%2Funits%2F7"
+
+
+def test_logout_ends_copies_of_the_cookie(
+    app: FastAPI, client: TestClient, login_as: LoginAs
+) -> None:
+    user = login_as("pm")
+    copy = TestClient(app, follow_redirects=False)
+    copy.cookies.set(SESSION_COOKIE, client.cookies[SESSION_COOKIE])
+    assert user.display_name in _whoami(copy)  # the copied cookie works while signed in
+    assert client.post("/logout", data={"csrf_token": csrf(client)}).status_code == 303
+    assert user.display_name not in _whoami(copy)  # and not after sign-out
+
+
+def test_parallel_wrong_guesses_get_at_most_the_limit_of_checks(
+    web_settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    # A file database with one connection per thread, like production (not the shared
+    # in-memory connection the other tests use).
+    engine = make_engine(f"sqlite:///{tmp_path / 'race.db'}", connect_args={"timeout": 30})
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+    app = create_app(web_settings, factory, LocalMediaStore(tmp_path / "media"))
+    with factory() as s:
+        user = create_user(s, email="race@example.com", display_name="Race", roles=["pm"],
+                           password=PASSWORD)  # fmt: skip
+        s.commit()
+    checked: list[str | None] = []
+    real = users_service.verify_password
+
+    def counting(password: str, stored: str | None) -> bool:
+        checked.append(stored)
+        return real(password, stored)
+
+    monkeypatch.setattr(users_service, "verify_password", counting)
+
+    def guess(i: int) -> int:
+        with TestClient(app, follow_redirects=False) as c:
+            token = csrf(c)
+            return c.post(
+                "/login",
+                data={"email": user.email, "password": f"wrong guess {i:04d}", "csrf_token": token},
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(guess, range(20)))
+    assert set(statuses) == {401}
+    real_checks = [h for h in checked if h is not None]
+    assert len(real_checks) <= 5  # the rest ran against the dummy hash
+    engine.dispose()
 
 
 def test_htmx_request_without_session_is_401(client: TestClient) -> None:

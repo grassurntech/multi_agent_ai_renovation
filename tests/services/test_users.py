@@ -194,7 +194,7 @@ def test_deactivate_bumps_epoch(session: Session) -> None:
     assert authenticate(session, pm.email, PW, now=NOW, settings=SETTINGS) is None
 
 
-def test_set_roles_bumps_epoch(session: Session) -> None:
+def test_set_roles_keeps_sessions(session: Session) -> None:
     admin = _user(session, "admin@example.com", ["admin"])
     pm = _user(session, "pm@example.com", ["pm"])
     set_roles(session, pm.id, ["pm", "asset_manager"], actor_id=admin.id)

@@ -16,7 +16,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from starlette.responses import Response
 
-from reno_agents.db.models import User
+from reno_agents.web.deps import UserView
 from reno_agents.web.security import csrf_token
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -47,11 +47,10 @@ NAV: tuple[NavItem, ...] = (
 )
 
 
-def nav_for(user: User | None) -> list[NavItem]:
+def nav_for(user: UserView | None) -> list[NavItem]:
     if user is None:
         return []
-    roles = set(user.roles) if isinstance(user.roles, list) else set()
-    return [item for item in NAV if item.roles & roles]
+    return [item for item in NAV if item.roles & set(user.roles)]
 
 
 @lru_cache(maxsize=256)
@@ -92,7 +91,7 @@ def render(
     headers: dict[str, str] | None = None,
 ) -> Response:
     """Render ``name`` with the base context (user, CSRF token, nav) merged under ``context``."""
-    user = getattr(request.state, "user", None)
+    user = getattr(request.state, "user", None)  # a UserView set by current_user, or None
     base: dict[str, Any] = {
         "user": user,
         "csrf_token": csrf_token(request),

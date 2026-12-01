@@ -5,8 +5,9 @@ something in another unit, the same as an id that doesn't exist, so ids don't le
 """
 
 from collections.abc import Callable, Iterator
-from typing import Any, TypeVar
-from urllib.parse import quote
+from dataclasses import dataclass
+from typing import Annotated, Any, TypeVar
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -31,6 +32,20 @@ SESSION_NONCE = "nonce"
 M = TypeVar("M")
 
 
+@dataclass(frozen=True)
+class UserView:
+    """A plain copy of the signed-in user for templates and error pages.
+
+    Kept on ``request.state.user``. It isn't an ORM object, so an error page rendered after the
+    request's session rolled back (which expires every loaded row) can still show the header.
+    """
+
+    id: str
+    email: str
+    display_name: str
+    roles: tuple[str, ...]
+
+
 class LoginRequired(Exception):
     """No valid session. Pages redirect to ``/login?next=``; HTMX requests get 401."""
 
@@ -40,7 +55,13 @@ class LoginRequired(Exception):
 
 
 def db(request: Request) -> Iterator[Session]:
-    """One session per request: commits if the handler returns, rolls back if it raises."""
+    """One session per request: commits if the handler returns, rolls back if it raises.
+
+    Always use it through ``DB`` (or ``DbSession``), never ``Depends(db)``: ``DB`` has
+    ``scope="function"``, so the commit runs **before** the response is sent. A commit that
+    fails (a unique clash, a lock) then becomes the error response instead of a lost write
+    behind a "done" redirect. ``tests/web/test_deps.py`` checks every route.
+    """
     factory = request.app.state.factory
     with factory() as s:
         try:
@@ -52,14 +73,33 @@ def db(request: Request) -> Iterator[Session]:
             s.commit()
 
 
-def _next_path(request: Request) -> str:
-    path = request.url.path
-    if request.url.query:
-        path += "?" + request.url.query
-    return path
+DB = Depends(db, scope="function")
+DbSession = Annotated[Session, DB]
 
 
-def current_user(request: Request, s: Session = Depends(db)) -> User:
+def _local_path(url: str | None) -> str | None:
+    """The path and query of a URL on this site, else None."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    return path if path.startswith("/") and not path.startswith("//") else None
+
+
+def return_path(request: Request) -> str:
+    """Where to send the user back to: the page they were on, never a POST URL or a fragment.
+
+    GET pages return themselves. HTMX requests return the page that made them
+    (``HX-Current-URL``); other requests (a POST) return the referring page, else ``/``.
+    """
+    if request.headers.get("HX-Request") == "true":
+        return _local_path(request.headers.get("HX-Current-URL")) or "/"
+    if request.method == "GET":
+        return _local_path(str(request.url)) or "/"
+    return _local_path(request.headers.get("referer")) or "/"
+
+
+def current_user(request: Request, s: Session = DB) -> User:
     """The signed-in user, re-read every request (roles and deactivation apply at once).
 
     The session must name an active user whose ``session_epoch`` still matches; a password change
@@ -71,14 +111,19 @@ def current_user(request: Request, s: Session = Depends(db)) -> User:
     if user is None or not user.active or epoch != user.session_epoch:
         if uid is not None:
             request.session.clear()
-        raise LoginRequired(_next_path(request))
-    request.state.user = user
+        raise LoginRequired(return_path(request))
+    request.state.user = UserView(
+        id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        roles=tuple(user.roles) if isinstance(user.roles, list) else (),
+    )
     return user
 
 
-def has_role(user: User, role: str) -> bool:
+def has_role(user: User | UserView, role: str) -> bool:
     """Whether the user holds ``role``. ``admin`` doesn't imply any other role."""
-    return isinstance(user.roles, list) and role in user.roles
+    return isinstance(user.roles, (list, tuple)) and role in user.roles
 
 
 def require_roles(*roles: str) -> Callable[..., User]:
@@ -95,7 +140,7 @@ def require_roles(*roles: str) -> Callable[..., User]:
     return dependency
 
 
-def unit_for(unit_id: str, s: Session = Depends(db)) -> Unit:
+def unit_for(unit_id: str, s: Session = DB) -> Unit:
     """The unit named in the path, else 404."""
     unit = s.get(Unit, unit_id)
     if unit is None:

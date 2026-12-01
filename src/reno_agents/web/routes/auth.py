@@ -11,11 +11,12 @@ from reno_agents.db.models import User
 from reno_agents.passwords import MAX_CHARS
 from reno_agents.services.users import EMAIL_MAX, authenticate
 from reno_agents.web.deps import (
+    DB,
     SESSION_EPOCH,
     SESSION_NONCE,
     SESSION_USER,
+    LoginRequired,
     current_user,
-    db,
 )
 from reno_agents.web.security import CSRF_SESSION_KEY, new_csrf_token
 from reno_agents.web.templating import render
@@ -37,17 +38,17 @@ def safe_next(target: str | None) -> str:
 def _signed_in_user(request: Request, s: Session) -> User | None:
     try:
         return current_user(request, s)
-    except Exception:
+    except LoginRequired:
         return None
 
 
-@router.get("/healthz")
+@router.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz() -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-@router.get("/login")
-def login_form(request: Request, next: str = "", s: Session = Depends(db)) -> Response:  # noqa: A002
+@router.api_route("/login", methods=["GET", "HEAD"])
+def login_form(request: Request, next: str = "", s: Session = DB) -> Response:  # noqa: A002
     _signed_in_user(request, s)  # shows "signed in as" when there is a session
     return render(request, "auth/login.html", {"next": safe_next(next), "error": None})
 
@@ -58,7 +59,7 @@ def login(
     email: str = Form(max_length=EMAIL_MAX + 20),
     password: str = Form(max_length=MAX_CHARS * 4),
     next: str = Form(default="", max_length=2000),  # noqa: A002
-    s: Session = Depends(db),
+    s: Session = DB,
 ) -> Response:
     settings = request.app.state.settings
     user = authenticate(s, email, password, now=utcnow(), settings=settings)
@@ -79,6 +80,9 @@ def login(
 
 
 @router.post("/logout")
-def logout(request: Request, _user: User = Depends(current_user)) -> Response:
+def logout(request: Request, user: User = Depends(current_user)) -> Response:
+    """Sign out everywhere: bumping the epoch also ends copies of the cookie (a shared phone,
+    a leaked cookie), which a signed cookie can't otherwise revoke."""
+    user.session_epoch += 1
     request.session.clear()
     return RedirectResponse("/login", status_code=303)

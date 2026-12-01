@@ -113,3 +113,36 @@ def test_broken_upload_raises(session: Session, settings: Settings) -> None:
     _upload(session, "inventory", "not,a,valid,inventory\n1,2,3,4\n")
     with pytest.raises(ReferenceError):
         active_reference(session, settings)
+
+
+def test_broken_upload_parsed_once_then_error_cached(
+    session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reno_agents.reference import ReferenceError
+
+    calls: list[str] = []
+    real = reference_admin.load_inventory
+
+    def counting(text: str, *, currency: str):  # type: ignore[no-untyped-def]
+        calls.append(text)
+        return real(text, currency=currency)
+
+    monkeypatch.setattr(reference_admin, "load_inventory", counting)
+    _upload(session, "inventory", "not,a,valid,inventory\n1,2,3,4\n")
+    for _ in range(3):
+        with pytest.raises(ReferenceError):
+            active_reference(session, settings)
+    assert len(calls) == 1
+
+
+def test_caches_are_bounded(session: Session, settings: Settings) -> None:
+    content = (SAMPLE / "inventory.csv").read_text(encoding="utf-8")
+    previous = None
+    for i in range(reference_admin.CACHE_SIZE + 4):
+        if previous is not None:
+            previous.active = False
+            session.flush()
+        previous = _upload(session, "inventory", content + "\n" * (i % 2))
+        active_reference(session, settings)
+    assert len(reference_admin._catalogs) <= reference_admin.CACHE_SIZE
+    assert len(reference_admin._combined) <= reference_admin.CACHE_SIZE

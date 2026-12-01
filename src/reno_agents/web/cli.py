@@ -14,6 +14,7 @@ import sys
 from collections.abc import Sequence
 
 from sqlalchemy import func, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from reno_agents.config import Settings, get_settings
 from reno_agents.db.base import make_engine, make_session_factory
@@ -91,6 +92,11 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         print(_run(args, settings or get_settings()))
     except CliError as exc:
         print(f"reno-admin: {exc}", file=sys.stderr)
+        return 1
+    except SQLAlchemyError as exc:  # no traceback: it could carry statement details
+        print(
+            f"reno-admin: database error ({type(exc).__name__}); nothing changed", file=sys.stderr
+        )
         return 1
     return 0
 

@@ -49,8 +49,10 @@
   /* Status (text colours meet 4.5:1 on their tint) */
   --danger: #B42318;
   --danger-bg: #FEF3F2;
+  --danger-border: #FECDCA;
   --warn: #8A4B08;
   --warn-bg: #FFF7E6;
+  --warn-border: #FEDF89;
   --ok: #2D5C5A;
   --ok-bg: #EEF5F4;
 
@@ -173,6 +175,9 @@ img, video { max-width: 100%; height: auto; }
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
@@ -264,7 +269,7 @@ img, video { max-width: 100%; height: auto; }
 
 @media (min-width: 768px) {
   .header-inner { flex-wrap: nowrap; }
-  .nav-toggle-label { display: none; }
+  .nav-toggle, .nav-toggle-label { display: none; }
   .site-nav, .nav-toggle:checked ~ .site-nav {
     display: flex;
     align-items: center;
@@ -332,7 +337,9 @@ img, video { max-width: 100%; height: auto; }
 .btn-primary:hover:not(:disabled) { background: var(--gray-700); color: var(--white); transform: translateY(-1px); }
 
 .btn-teal { background: var(--teal-dark); color: var(--white); }
-.btn-teal:hover:not(:disabled) { background: var(--teal-mid); color: var(--white); }
+/* White on --teal-mid is 3.4:1, under the 4.5:1 rule for 14px text, so the hover keeps the
+   brand's --teal-mid background with black text (5.9:1). */
+.btn-teal:hover:not(:disabled) { background: var(--teal-mid); color: var(--pure-black); }
 
 .btn-ghost { background: transparent; color: var(--black); border-color: var(--black); }
 .btn-ghost:hover:not(:disabled) { background: var(--black); color: var(--white); }
@@ -358,8 +365,12 @@ img, video { max-width: 100%; height: auto; }
   background: var(--gray-50);
   color: var(--gray-700);
 }
-.alert-error { background: var(--danger-bg); border-color: #FECDCA; color: var(--danger); }
-.alert-warn { background: var(--warn-bg); border-color: #FEDF89; color: var(--warn); }
+.alert-error { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.alert-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+
+/* htmx request indicators (htmx's own inline indicator styles are off for the CSP). */
+.htmx-indicator { opacity: 0; transition: opacity var(--motion); }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
 .alert-ok { background: var(--ok-bg); border-color: var(--teal-light); color: var(--ok); }
 
 .tag {
