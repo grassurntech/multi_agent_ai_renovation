@@ -142,11 +142,11 @@ def test_heartbeat_survives_database_errors(file_factory: sessionmaker[Session])
 def test_heartbeat_stops_after_its_runtime_cap(file_factory: sessionmaker[Session]) -> None:
     """A handler hung on a call with no timeout must stop looking alive, to be requeued."""
     job = _claimed(file_factory, utcnow())
-    with heartbeat(file_factory, job.id, 0.02, max_s=0.15):
+    with heartbeat(file_factory, job.id, 0.02, max_s=1.0):
         _wait_for_beat(file_factory, job.id)
-        time.sleep(0.4)
+        time.sleep(1.5)  # past the cap, even on a slow runner
         last = _get(file_factory, job.id).heartbeat_at
-        time.sleep(0.2)
+        time.sleep(0.3)
         assert _get(file_factory, job.id).heartbeat_at == last
 
 

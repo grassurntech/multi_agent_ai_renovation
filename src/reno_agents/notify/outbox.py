@@ -10,10 +10,11 @@ commit sends nothing (TD-015) and no recipient sees the others' addresses (TD-01
    be retried once the lease ends.
 2. **Send** through the ``Notifier``.
 3. **Record.** ``sent``; or back off ``60·2^(n-1)`` s (at most an hour) after the n-th failed
-   attempt; or ``failed``. A message-level failure (one address refused, bad content) fails the
-   row after ``settings.outbox_max_attempts``. A server-level failure (connection refused,
-   timeout, authentication) fails it only after the row is also ``GIVE_UP_AFTER_S`` old, so an
-   SMTP outage of several hours loses nothing (Review Focus 5).
+   attempt; or ``failed``. A permanent message-level failure (a 5xx refusal of one address, bad
+   content) fails the row after ``settings.outbox_max_attempts``. Anything else (connection
+   refused, timeout, authentication, or a temporary 4xx reply such as greylisting or throttling)
+   fails it only after the row is also ``GIVE_UP_AFTER_S`` old, so an SMTP outage of several hours
+   loses nothing (Review Focus 5).
 
 A server-level failure also ends the batch and pauses the outbox step of this process
 (``OutboxPause``), so a dead or slow server costs one probe per pause, not one timeout per pending
@@ -281,8 +282,9 @@ def _send_one(
             notifier.send(list(to), subject, body)
         except Exception as exc:
             message_level = isinstance(exc, _MESSAGE_ERRORS)
+            permanent = message_level and not _is_temporary(exc)
             final = attempts >= settings.outbox_max_attempts and (
-                message_level or now - created_at >= timedelta(seconds=GIVE_UP_AFTER_S)
+                permanent or now - created_at >= timedelta(seconds=GIVE_UP_AFTER_S)
             )
             values: dict[str, Any] = {"last_error": _describe(exc)}
             if final:
@@ -305,6 +307,17 @@ def _send_one(
         return _Outcome.SENT
 
 
+def _is_temporary(exc: Exception) -> bool:
+    """The server said "try later": every SMTP reply code involved is 4xx."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        codes = [code for code, _ in exc.recipients.values()]
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        codes = [exc.smtp_code]
+    else:
+        return False
+    return bool(codes) and all(400 <= code < 500 for code in codes)
+
+
 def _describe(exc: Exception) -> str:
     """What ``last_error`` keeps: the exception type and SMTP codes, never server text or
     addresses (the admin page shows this)."""
@@ -321,13 +334,20 @@ def requeue_failed(s: Session, ids: Sequence[str] | None = None) -> int:
     """Put ``failed`` rows (all, or those in ``ids``) back to ``pending`` for another full round
     of attempts. Returns how many. For the admin page; the caller commits.
 
-    The same row is reset, not a new one queued: its dedupe key still names it.
+    The same row is reset, not a new one queued: its dedupe key still names it. ``created_at`` is
+    reset too, so the give-up clock (``GIVE_UP_AFTER_S``) starts again.
     """
     stmt = update(_outbox).where(_outbox.c.status == "failed")
     if ids is not None:
         stmt = stmt.where(_outbox.c.id.in_(list(ids)))
     result = s.execute(
-        stmt.values(status="pending", attempts=0, next_attempt_at=utcnow(), last_error=None)
+        stmt.values(
+            status="pending",
+            attempts=0,
+            next_attempt_at=utcnow(),
+            created_at=utcnow(),
+            last_error=None,
+        )
     )
     return cast(CursorResult[Any], result).rowcount
 

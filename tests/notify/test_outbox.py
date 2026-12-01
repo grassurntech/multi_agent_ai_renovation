@@ -460,3 +460,50 @@ def test_send_outbox_logs_ids_only(
     assert all(i in caplog.text for i in ids)
     for leak in ("person@example.com", "Private", "body-text-x", "refused"):
         assert leak not in caplog.text
+
+
+@pytest.mark.parametrize("code", [450, 451, 452])
+def test_a_temporary_4xx_reply_is_retried_for_a_day_not_five_times(
+    factory: sessionmaker[Session], settings: Settings, code: int
+) -> None:
+    """Greylisting and throttling answer 4xx: a burst of summaries at 07:00 must not be lost."""
+    _queue(factory, ["a@example.com"])
+
+    class Throttled(MemoryNotifier):
+        def send(self, to: Sequence[str], subject: str, body: str) -> None:
+            raise smtplib.SMTPDataError(code, b"try again later")
+
+    now = utcnow()
+    for _ in range(settings.outbox_max_attempts + 3):
+        send_outbox(factory, Throttled(), now=now, settings=settings)
+        [row] = _rows(factory)
+        assert row.status == "pending"
+        now = row.next_attempt_at
+    assert row.attempts == settings.outbox_max_attempts + 3
+
+    # Permanent 5xx replies still fail after the attempt limit.
+    class Refused(MemoryNotifier):
+        def send(self, to: Sequence[str], subject: str, body: str) -> None:
+            raise smtplib.SMTPDataError(554, b"rejected")
+
+    _queue(factory, ["b@example.com"])
+    now = utcnow()
+    for _ in range(settings.outbox_max_attempts):
+        send_outbox(factory, Refused(), now=now, settings=settings)
+        now = max(r.next_attempt_at for r in _rows(factory) if r.to == ["b@example.com"])
+    assert [r.status for r in _rows(factory) if r.to == ["b@example.com"]] == ["failed"]
+
+
+def test_requeue_restarts_the_give_up_clock(
+    factory: sessionmaker[Session], settings: Settings
+) -> None:
+    _queue(factory, ["a@example.com"])
+    with factory() as s:
+        row = s.scalars(select(Outbox)).one()
+        row.status, row.created_at = "failed", utcnow() - timedelta(days=3)
+        s.commit()
+    with factory() as s:
+        assert requeue_failed(s) == 1
+        s.commit()
+    [row] = _rows(factory)
+    assert utcnow() - row.created_at < timedelta(minutes=1)
