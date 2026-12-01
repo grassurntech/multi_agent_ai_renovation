@@ -1127,7 +1127,13 @@ def awaiting(
 
 
 def test_am_decision_requires_role(
-    session: Session, assessed: Unit, awaiting: Approval, pm: User, am: User
+    session: Session,
+    assessed: Unit,
+    awaiting: Approval,
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
 ) -> None:
     inactive = _user(session, "old-am@example.com", ["asset_manager"])
     inactive.active = False
@@ -1135,14 +1141,28 @@ def test_am_decision_requires_role(
     for approver_id in (pm.id, inactive.id, "no-such-user"):
         with pytest.raises(PermissionError):
             decide_am_approval(
-                session, assessed.id, approver_id=approver_id, approve=True, note=None
+                session,
+                assessed.id,
+                approver_id=approver_id,
+                approve=True,
+                note=None,
+                today=TODAY,
+                settings=settings,
+                ref=ref,
             )
     assert awaiting.decision == "pending"
     session.refresh(assessed)
     assert assessed.stage == Stage.AWAITING_AM_APPROVAL
 
     stage = decide_am_approval(
-        session, assessed.id, approver_id=am.id, approve=True, note="Within budget plan"
+        session,
+        assessed.id,
+        approver_id=am.id,
+        approve=True,
+        note="Within budget plan",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
     )
     assert stage is Stage.APPROVED
     assert awaiting.decision == "approved"
@@ -1152,10 +1172,22 @@ def test_am_decision_requires_role(
 
 
 def test_am_rejection_returns_unit_to_planned(
-    session: Session, assessed: Unit, awaiting: Approval, am: User
+    session: Session,
+    assessed: Unit,
+    awaiting: Approval,
+    am: User,
+    settings: Settings,
+    ref: Reference,
 ) -> None:
     stage = decide_am_approval(
-        session, assessed.id, approver_id=am.id, approve=False, note="Too much"
+        session,
+        assessed.id,
+        approver_id=am.id,
+        approve=False,
+        note="Too much",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
     )
     assert stage is Stage.PLANNED
     assert awaiting.decision == "rejected"
@@ -1164,10 +1196,19 @@ def test_am_rejection_returns_unit_to_planned(
 
 
 def test_am_decision_without_pending_approval_raises(
-    session: Session, assessed: Unit, am: User
+    session: Session, assessed: Unit, am: User, settings: Settings, ref: Reference
 ) -> None:
     with pytest.raises(LookupError):
-        decide_am_approval(session, assessed.id, approver_id=am.id, approve=True, note=None)
+        decide_am_approval(
+            session,
+            assessed.id,
+            approver_id=am.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings,
+            ref=ref,
+        )
 
 
 # --- review follow-ups ---------------------------------------------------------------------------
@@ -1429,7 +1470,16 @@ def test_resubmit_after_rejection_clears_the_old_approval_from_excluded_lines(
 ) -> None:
     odd = planned["odd"]
     assert odd.approval_id == awaiting.id
-    decide_am_approval(session, assessed.id, approver_id=am.id, approve=False, note="No")
+    decide_am_approval(
+        session,
+        assessed.id,
+        approver_id=am.id,
+        approve=False,
+        note="No",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
+    )
 
     stage = submit_scope(
         session,
@@ -1558,7 +1608,14 @@ def test_am_cannot_approve_a_scope_they_submitted(
     for approve in (True, False):
         with pytest.raises(PermissionError, match="own"):
             decide_am_approval(
-                session, assessed.id, approver_id=both.id, approve=approve, note=None
+                session,
+                assessed.id,
+                approver_id=both.id,
+                approve=approve,
+                note=None,
+                today=TODAY,
+                settings=settings,
+                ref=ref,
             )
     [approval] = _approvals(session, assessed)
     assert approval.decision == "pending"
@@ -1567,7 +1624,16 @@ def test_am_cannot_approve_a_scope_they_submitted(
 
     # A different asset manager can still decide it.
     assert (
-        decide_am_approval(session, assessed.id, approver_id=am.id, approve=True, note=None)
+        decide_am_approval(
+            session,
+            assessed.id,
+            approver_id=am.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings,
+            ref=ref,
+        )
         is Stage.APPROVED
     )
 
