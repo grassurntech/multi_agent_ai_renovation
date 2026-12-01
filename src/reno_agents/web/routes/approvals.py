@@ -3,7 +3,8 @@
 ``GET /approvals`` shows each signed-in user only what they can act on:
 - an asset manager sees pending scope approvals and change requests (their own requests are
   listed, without a decide form: no self-approval);
-- a PM sees the draft POs of their own units.
+- a PM sees the draft POs they can sign: their own units' (and units with no PM yet, which any
+  PM may sign) while the unit is approved or in progress.
 
 ``POST /approvals/{id}/decide`` calls ``decide_am_approval`` or ``decide_change_request``. The
 service rules stay authoritative (an active asset manager who didn't make the request). A request
@@ -86,7 +87,11 @@ def inbox(
         for po, unit in s.execute(
             select(PurchaseOrder, Unit)
             .join(Unit, Unit.id == PurchaseOrder.unit_id)
-            .where(PurchaseOrder.status == "draft", Unit.pm_user_id == user.id)
+            .where(
+                PurchaseOrder.status == "draft",
+                (Unit.pm_user_id == user.id) | Unit.pm_user_id.is_(None),
+                Unit.stage.in_(["approved", "in_progress"]),
+            )
             .order_by(Unit.code, PurchaseOrder.supplier, PurchaseOrder.id)
         ).all():
             pos.append(
@@ -127,6 +132,11 @@ def decide(
     approval = s.get(Approval, approval_id)
     if approval is None or approval.kind not in KIND_LABELS:
         raise LookupError("approval not found")
+    # Serialise deciders per unit: lock the unit row, then re-read the approval, so a second
+    # asset manager (or a double click) waits and then sees "already decided". The scope path
+    # also locks it in apply_event; decide_change_request does not.
+    s.get(Unit, approval.unit_id, with_for_update=True, populate_existing=True)
+    s.refresh(approval)
     if approval.decision != "pending":
         return error_response(request, 409, ALREADY_DECIDED)
     text = clean_text(note) or None

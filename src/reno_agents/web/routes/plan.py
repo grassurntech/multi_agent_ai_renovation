@@ -61,9 +61,13 @@ _ZERO = Decimal("0")
 # --- helpers shared with the other task-10 modules ---------------------------------------------
 
 
-def lines_digest(line_ids: Iterable[str]) -> str:
-    """A short fingerprint of the proposed line ids: it changes when the Planner runs again."""
-    joined = "\n".join(sorted(line_ids))
+def lines_digest(line_ids: Iterable[str], latest_approval: str = "") -> str:
+    """A short fingerprint of the proposed line ids and the newest scope approval's id.
+
+    It changes when the Planner runs again, and when a scope is submitted (and so rejected and
+    reopened) since the page was loaded, even though the stage is ``planned`` both times.
+    """
+    joined = "\n".join([*sorted(line_ids), "|", latest_approval])
     return hashlib.sha256(joined.encode()).hexdigest()[:16]
 
 
@@ -173,16 +177,19 @@ def price_selection(
     total = _ZERO
     included = missing = 0
     for line in lines:
+        labor = ref.labor.get(line.task_code) if line.task_code else None
+        sku = selection.swaps.get(line.id)
+        if sku is not None:  # checked for every line, as submit_scope does, included or not
+            options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
+            if sku not in options or sku not in items:
+                raise ValueError(
+                    f"{clean_text(sku)[:40]} is not an available item for {_short(line)}"
+                )
         if line.id not in selection.included_line_ids:
             continue
         included += 1
         amount = line.total
-        labor = ref.labor.get(line.task_code) if line.task_code else None
-        sku = selection.swaps.get(line.id)
         if sku is not None:
-            options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
-            if sku not in options or sku not in items:
-                raise ValueError(f"{sku} is not an available item for {_short(line)}")
             amount = line_cost(line.measured_qty, items[sku], labor).total
         elif line.id in selection.estimates:
             amount = line_cost(
@@ -202,6 +209,13 @@ def price_selection(
         needs_asset_manager=total > settings.approval_threshold,
         threshold=settings.approval_threshold,
         currency=settings.currency,
+        error=(
+            "Include at least one line."
+            if included == 0
+            else "The scope total must be greater than 0."
+            if total <= 0
+            else None
+        ),
     )
 
 
@@ -333,7 +347,9 @@ def plan_page(
         "columns": columns,
         "editable": editable,
         "stage_seen": unit.stage,
-        "lines_seen": lines_digest(line.id for line in editable_lines),
+        "lines_seen": lines_digest(
+            (line.id for line in editable_lines), approval.id if approval else ""
+        ),
         "total": total,
         "total_text": _money(total.total),
         "approval": _approval_view(approval),
@@ -405,10 +421,15 @@ def plan_submit(
     unit = unit_for(unit_id, s)
     require_unit_pm(unit, user)
     lines = proposed(scope_lines(s, unit.id))
-    if stage_seen != unit.stage or lines_seen != lines_digest(line.id for line in lines):
+    latest = _approval_note(s, unit.id)
+    digest = lines_digest((line.id for line in lines), latest.id if latest else "")
+    if stage_seen != unit.stage or lines_seen != digest:
         return error_response(request, 409, STALE_MESSAGE)
     settings: Settings = request.app.state.settings
     selection = selection_from_form(form_data(request), lines)
+    unknown = selection.included_line_ids - {line.id for line in lines}
+    if unknown:  # not this unit's proposed lines; don't echo what was typed
+        raise ValueError(f"{len(unknown)} selected line(s) are not part of this plan")
     missing = [
         line
         for line in lines

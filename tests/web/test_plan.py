@@ -438,3 +438,52 @@ def test_tokens_helper_reads_both_fields(client: TestClient, planned: PlannedUni
     tokens = page_tokens(client, planned.unit_id)
     assert tokens["stage_seen"] == "planned"
     assert re.fullmatch(r"[0-9a-f]{16}", tokens["lines_seen"])
+
+
+def test_stale_tab_after_a_rejection_and_reopen_is_409(
+    app: FastAPI,
+    login_as: LoginAs,
+    client: TestClient,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+) -> None:
+    """A tab opened before the first submit must not resubmit after the asset manager's no."""
+    stale = full_form(client, planned, odd_estimate="20000")  # stage "planned", no approval yet
+    post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/submit",
+        full_form(client, planned, odd_estimate="20000"),
+    )
+    with factory() as s:
+        approval_id = (
+            s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).one().id
+        )
+    with TestClient(app, follow_redirects=False) as am:
+        login_as("asset_manager", on=am)
+        post_form(am, f"/approvals/{approval_id}/decide", {"decision": "reject", "note": "no"})
+    assert _stage(factory, planned.unit_id) == "planned"  # same stage as the stale tab saw
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", stale)
+    assert resp.status_code == 409
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_unknown_selected_line_ids_are_refused_without_echoing_them(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    form["include"] = [*form["include"], "X" * 5000]  # type: ignore[list-item]
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+    assert resp.status_code == 422
+    assert "XXXXX" not in resp.text
+
+
+def test_total_checks_swaps_on_excluded_lines_and_an_empty_selection(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    spare = planned.lines["spare"]
+    bogus: dict[str, object] = {"include": [planned.lines["paint"]], f"swap_{spare}": "NOPE-1"}
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", bogus)
+    assert "NOPE-1" in resp.text and "alert-error" in resp.text
+    empty = post_form(client, f"/units/{planned.unit_id}/plan/_total", {})
+    assert "at least one line" in empty.text.lower()
+    assert "approved when you submit" not in empty.text

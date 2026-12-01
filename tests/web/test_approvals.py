@@ -290,3 +290,42 @@ def test_decide_needs_csrf(am_client: TestClient, waiting: tuple[PlannedUnit, st
     _, approval_id = waiting
     resp = am_client.post(f"/approvals/{approval_id}/decide", data={"decision": "approve"})
     assert resp.status_code == 403
+
+
+def test_deciding_a_change_request_twice_is_409_with_one_effect(
+    am_client: TestClient,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+    pm: User,
+) -> None:
+    planned = make_planned_unit(factory, web_settings, pm_user_id=pm.id)
+    approval_id = pending_change_request(factory, web_settings, planned, pm_id=pm.id)
+    url = f"/approvals/{approval_id}/decide"
+    assert post_form(am_client, url, {"decision": "approve"}).status_code == 303
+    assert post_form(am_client, url, {"decision": "approve"}).status_code == 409
+    with factory() as s:
+        assert (
+            len(s.scalars(select(Baseline).where(Baseline.unit_id == planned.unit_id)).all()) == 2
+        )
+
+
+def test_pm_inbox_lists_signable_pos_only(
+    app: FastAPI,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    with TestClient(app, follow_redirects=False) as pm:
+        user = login_as("pm", on=pm)
+        no_pm = make_planned_unit(factory, web_settings, pm_user_id=None, code="U-NOPM")
+        submit_through_service(factory, web_settings, no_pm, pm_id=user.id)  # any PM may submit
+        done = make_planned_unit(factory, web_settings, pm_user_id=user.id, code="U-DONE")
+        submit_through_service(factory, web_settings, done, pm_id=user.id)
+        with factory() as s:
+            unit = s.get(Unit, done.unit_id)
+            assert unit is not None
+            unit.stage = "ready_to_lease"
+            s.commit()
+        html = pm.get("/approvals").text
+    assert f"/units/{no_pm.unit_id}/pos/" in html  # a PM-less unit any PM may sign
+    assert f"/units/{done.unit_id}/pos/" not in html  # nothing to sign any more

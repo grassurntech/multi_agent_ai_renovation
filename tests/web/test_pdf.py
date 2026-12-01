@@ -100,6 +100,8 @@ def test_po_pdf_hostile_description_is_text(settings: Settings) -> None:
     assert "<script>alert(1)</script>" in text
     assert "U-<i>1" in text
     # and nothing became a PDF object: no JavaScript or action dictionaries
+    for piece in (r"\)", r"\\", "%PDF-1.4", "/JS", "(app.alert(1))"):
+        assert piece in text, piece  # the typed characters are on the page, as text
     for needle in (b"/JavaScript", b"/OpenAction", b"/Launch", b"/URI"):
         assert needle not in pdf
 

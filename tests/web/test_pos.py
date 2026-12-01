@@ -318,3 +318,19 @@ def test_signing_in_a_unit_not_in_approved_or_progress_is_refused(
     resp = post_form(client, f"/units/{planned.unit_id}/pos/{po_ids[0]}/sign", {})
     assert resp.status_code in (409, 422)
     assert _po(factory, po_ids[0]).status == "draft"
+
+
+def test_delivery_date_outside_approved_or_in_progress_is_409(
+    client: TestClient, factory: sessionmaker[Session], approved: tuple[PlannedUnit, list[str]]
+) -> None:
+    planned, po_ids = approved
+    base = f"/units/{planned.unit_id}/pos/{po_ids[0]}"
+    assert post_form(client, f"{base}/sign", {}).status_code == 303
+    with factory() as s:
+        unit = s.get(Unit, planned.unit_id)
+        assert unit is not None
+        unit.stage = "ready_to_lease"
+        s.commit()
+    resp = post_form(client, f"{base}/delivery", {"expected_delivery": TODAY.isoformat()})
+    assert resp.status_code == 409
+    assert _po(factory, po_ids[0]).expected_delivery is None

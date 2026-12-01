@@ -35,6 +35,8 @@ VIEWERS = ("pm", "asset_manager", "admin")
 DELIVERY_DAYS_BACK = 30
 DELIVERY_DAYS_AHEAD = 730
 SIGNED_ALREADY = "This PO was already signed. Reload to see the latest."
+STAGE_CHANGED = "This unit changed: it is no longer approved or in progress. Reload the page."
+LIVE_STAGES = (Stage.APPROVED, Stage.IN_PROGRESS)
 
 
 def delivery_date(raw: str, *, today: date, optional: bool) -> date | None:
@@ -91,7 +93,7 @@ def po_page(
     unit, po = _po_of(s, unit_id, po_id)
     settings: Settings = request.app.state.settings
     is_pm = has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
-    live = Stage(unit.stage) in (Stage.APPROVED, Stage.IN_PROGRESS)
+    live = Stage(unit.stage) in LIVE_STAGES
     context = {
         "unit": {"id": unit.id, "code": unit.code, "label": unit.label},
         "po": {
@@ -170,6 +172,8 @@ def delivery(
 ) -> Response:
     unit, po = _po_of(s, unit_id, po_id)
     require_unit_pm(unit, user)
+    if Stage(unit.stage) not in LIVE_STAGES:  # set_expected_delivery checks neither stage nor actor
+        return error_response(request, 409, STAGE_CHANGED)
     today = local_today(request.app.state.settings)
     when = delivery_date(expected_delivery, today=today, optional=False)
     assert when is not None
