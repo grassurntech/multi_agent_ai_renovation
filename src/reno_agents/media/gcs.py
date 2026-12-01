@@ -97,6 +97,11 @@ class GcsMediaStore(MediaStore):
         self._bucket.blob(check_key(key)).upload_from_string(data)
         self._forget(key)
 
+    def put_file(self, key: str, path: Path) -> None:
+        # The client uploads from the file in chunks (resumable for big files).
+        self._bucket.blob(check_key(key)).upload_from_filename(str(path))
+        self._forget(key)
+
     def get(self, key: str) -> bytes:
         try:
             data: bytes = self._bucket.blob(check_key(key)).download_as_bytes()

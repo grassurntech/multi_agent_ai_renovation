@@ -1,0 +1,62 @@
+{# One issue. ``card`` = {issue, evidence}. The same markup is the HTMX answer to an edit. #}
+{% set issue = card.issue %}
+<article class="issue-card" id="issue-{{ issue.id }}">
+  <div class="issue-head">
+    <h3>{{ issue.description }}</h3>
+    <span class="tag {% if issue.severity in ('safety', 'system_level', 'major') %}danger{% elif issue.severity == 'moderate' %}warn{% else %}teal{% endif %}">{{ issue.severity|replace("_", " ") }}</span>
+    <span class="tag">{{ issue.room }}</span>
+    <span class="tag">{{ issue.category }}</span>
+    {% if issue.needs_review %}<span class="tag warn">needs a human look</span>{% endif %}
+    {% if issue.source == "manual" %}<span class="tag teal">added by hand</span>{% elif issue.edited_by %}<span class="tag teal">edited</span>{% endif %}
+  </div>
+  <p class="issue-meta">
+    {% if issue.confirmed_quantity is not none %}Confirmed: {{ "%.2f"|format(issue.confirmed_quantity) }} {{ (issue.quantity_unit or "")|replace("_", " ") }}
+    {% elif issue.est_quantity is not none %}Estimated: {{ "%.2f"|format(issue.est_quantity) }} {{ (issue.quantity_unit or "")|replace("_", " ") }} (not confirmed){% endif %}
+    · Confidence {{ "%.0f"|format(issue.confidence * 100) }}%
+  </p>
+  {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+  {% if card.evidence %}
+  <ul class="issue-evidence">
+    {% for ev in card.evidence %}
+    <li><a href="/units/{{ unit.id }}/media/{{ ev.media_id }}{% if ev.ts_s is not none %}#t={{ ev.ts_s }}{% endif %}">Evidence{% if ev.ts_s is not none %} at {{ ev.ts_s }} s{% endif %}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if editable %}
+  <details{% if error %} open{% endif %}>
+    <summary>Edit or remove</summary>
+    <form class="stack" method="post" action="/units/{{ unit.id }}/issues/{{ issue.id }}/edit" hx-post="/units/{{ unit.id }}/issues/{{ issue.id }}/edit" hx-target="#issue-{{ issue.id }}" hx-swap="outerHTML">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="issue-grid">
+        <div class="field wide">
+          <label for="d-{{ issue.id }}">Description</label>
+          <textarea id="d-{{ issue.id }}" name="description" rows="3" maxlength="500">{{ issue.description }}</textarea>
+        </div>
+        <div class="field">
+          <label for="s-{{ issue.id }}">Severity</label>
+          <select id="s-{{ issue.id }}" name="severity">{% for sev in severities %}<option value="{{ sev }}"{% if sev == issue.severity %} selected{% endif %}>{{ sev|replace("_", " ") }}</option>{% endfor %}</select>
+        </div>
+        <div class="field">
+          <label for="r-{{ issue.id }}">Room</label>
+          <select id="r-{{ issue.id }}" name="room">{% for r in rooms %}<option value="{{ r }}"{% if r == issue.room %} selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+        </div>
+        <div class="field">
+          <label for="q-{{ issue.id }}">Confirmed quantity</label>
+          <input class="input" id="q-{{ issue.id }}" name="confirmed_quantity" inputmode="decimal" maxlength="10" autocomplete="off" value="{{ '%.2f'|format(issue.confirmed_quantity) if issue.confirmed_quantity is not none else '' }}">
+        </div>
+        <div class="field">
+          <label for="u-{{ issue.id }}">Quantity unit</label>
+          <select id="u-{{ issue.id }}" name="quantity_unit"><option value="">Keep as is</option>{% for q in quantity_units %}<option value="{{ q }}"{% if q == issue.quantity_unit %} selected{% endif %}>{{ q|replace("_", " ") }}</option>{% endfor %}</select>
+        </div>
+      </div>
+      <div class="issue-actions">
+        <button class="btn btn-primary btn-sm" type="submit">Save changes</button>
+      </div>
+    </form>
+    <form class="issue-actions" method="post" action="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-post="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-target="#issue-{{ issue.id }}" hx-swap="outerHTML" hx-confirm="Remove this issue?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-ghost btn-sm" type="submit">Remove issue</button>
+    </form>
+  </details>
+  {% endif %}
+</article>

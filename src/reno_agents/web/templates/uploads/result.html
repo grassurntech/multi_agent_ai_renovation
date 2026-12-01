@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Upload result{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('uploads.css') }}">{% endblock %}
+{% block content %}
+<h1>Upload result</h1>
+<p><strong>{{ unit.code }}</strong> · {{ unit.label }}</p>
+<ul class="upload-list">
+{% include "uploads/_rows.html" %}
+</ul>
+<p>
+  <a class="btn btn-primary" href="/upload?unit_id={{ unit.id }}">Upload more</a>
+  <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
+</p>
+{% endblock %}
