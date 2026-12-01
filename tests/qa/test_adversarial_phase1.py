@@ -175,10 +175,6 @@ class TestGuardsBroken:
             ]
             qa_metrics.scope_deviation(lines)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Deferred (Low): zero approved budget skips overspend; see tech-debt tracker",
-    )
     def test_overspend_alert_when_budget_zero(self) -> None:
         out = alerts.evaluate_unit(
             "u1",
@@ -191,10 +187,6 @@ class TestGuardsBroken:
         )
         assert out, "1,000,000 spend on a 0 budget raised no escalation"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Deferred (Low): unit/task ids are not normalised; phase 2 ids come from the DB",
-    )
     def test_dedup_not_bypassed_by_whitespace_or_case(self) -> None:
         kw = dict(
             today=date(2026, 1, 10),

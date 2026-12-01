@@ -47,7 +47,22 @@ def test_overspend_magnitude_rounded_to_one_decimal() -> None:
 
 
 def test_zero_budget_does_not_crash() -> None:
-    assert run(approved_budget=Decimal("0")) == []
+    assert run(approved_budget=Decimal("0"), projected_spend=Decimal("0")) == []
+
+
+def test_spend_on_zero_budget_escalates_and_resends_only_when_it_grows() -> None:
+    [e] = run(approved_budget=Decimal("0"), projected_spend=Decimal("250.00"))
+    assert (e.kind, e.key, e.magnitude) == (EscalationKind.OVERSPEND, "zero_budget", Decimal("250"))
+    sent = {(e.unit_id, e.kind, e.key): e.magnitude}
+    assert filter_new(run(approved_budget=Decimal("0"), projected_spend=Decimal("250")), sent) == []
+    assert filter_new(run(approved_budget=Decimal("0"), projected_spend=Decimal("251")), sent)
+
+
+def test_absurd_money_digits_are_refused() -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        run(projected_spend=Decimal("1E+999999"))
 
 
 def test_blocked_more_than_two_days() -> None:

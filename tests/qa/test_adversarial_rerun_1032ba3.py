@@ -218,7 +218,6 @@ def test_none_recorded_swaps_is_valueerror() -> None:
 
 
 # --- 3. precision independence on the alert path (fixed for qa_metrics only) ------------------
-@LOW
 def test_overspend_alert_independent_of_caller_precision() -> None:
     d = date(2026, 1, 5)
     ctx = decimal.getcontext().copy()
