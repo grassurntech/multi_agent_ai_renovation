@@ -356,7 +356,7 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     finish = baseline.planned_finish
     clock[0] = finish
     for task in s.scalars(select(Task).where(Task.unit_id == unit_id)):
-        set_task_status(s, task.id, "done", today=finish)
+        set_task_status(s, task.id, "done", actor_id=pm.id, today=finish)
     for line in (paint, subfloor):
         record_cost(
             s,
