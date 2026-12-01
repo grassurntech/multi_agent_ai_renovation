@@ -1,0 +1,23 @@
+<section class="card unit-section" id="sec-plan" aria-labelledby="h-plan">
+  <h2 id="h-plan">Plan tiers</h2>
+  {% if plan_tiers %}
+  {% for tier in plan_tiers %}
+  <div class="tier" data-tier="{{ tier.key }}" data-total="{{ tier.total }}">
+    <h3>{{ tier.title }} <span class="muted">· {{ tier.total }}</span></h3>
+    <ul class="plain-list">
+      {% for line in tier.lines %}
+      <li>
+        <span>{{ line.description }}{% if line.room %} <span class="muted">({{ line.room }})</span>{% endif %}{% if line.needs_estimate %} <span class="tag warn">needs an estimate</span>{% endif %}</span>
+        <span class="num">{{ line.total }}</span>
+        <span class="tag">{{ line.status }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+  <p><strong>Plan total: {{ plan_total }}</strong>{% if plan_left_out %} <span class="muted">· {{ plan_left_out }} line{{ "" if plan_left_out == 1 else "s" }} left out</span>{% endif %}</p>
+  {% else %}
+  <p class="muted">No plan yet.</p>
+  {% endif %}
+  <p><a href="/units/{{ unit.id }}/plan">Open the plan</a></p>
+</section>

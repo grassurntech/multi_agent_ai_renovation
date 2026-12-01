@@ -1,0 +1,231 @@
+"""Media serving (Phase 3 Task 8): bytes, thumbnails, frames, Range, scoping."""
+
+import io
+
+import pytest
+from conftest import LoginAs
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
+from seed_units import (
+    FAKE_MP4,
+    FAKE_MP4_SIZE,
+    add_frame,
+    add_media,
+    add_unit,
+    jpeg_bytes,
+)
+from sqlalchemy.orm import Session, sessionmaker
+
+from reno_agents.media.store import MediaStore
+
+
+@pytest.fixture
+def store(app: FastAPI) -> MediaStore:
+    return app.state.store  # type: ignore[no-any-return]
+
+
+def test_photo_is_served_with_its_stored_type_and_a_safe_name(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-1")
+    media_id = add_media(factory, store, unit_id)
+    login_as("field_inspector")
+    resp = client.get(f"/units/{unit_id}/media/{media_id}")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert resp.headers["content-disposition"] == f'inline; filename="{media_id}.jpg"'
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"].startswith("private")
+    assert resp.headers["accept-ranges"] == "bytes"
+    assert resp.content == jpeg_bytes()
+
+
+def test_media_from_other_unit_is_404(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    mine = add_unit(factory, "M-MINE")
+    theirs = add_unit(factory, "M-THEIRS")
+    foreign = add_media(factory, store, theirs)
+    foreign_video = add_media(factory, store, theirs, kind="video")
+    frame = add_frame(factory, store, foreign_video, theirs)
+    login_as("pm")
+    for path in (
+        f"/units/{mine}/media/{foreign}",
+        f"/units/{mine}/media/{foreign}/thumb",
+        f"/units/{mine}/media/{foreign_video}/frames/{frame}",
+        f"/units/{mine}/media/{foreign}/frames/{frame}",
+        f"/units/{theirs}/media/{foreign_video}/frames/{foreign}",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 404, path
+        assert theirs not in resp.text and foreign not in resp.text  # nothing leaks into the error
+    assert client.get(f"/units/{theirs}/media/{foreign}").status_code == 200  # the right unit works
+
+
+def test_unknown_media_and_unknown_unit_are_404(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = add_unit(factory, "M-NONE")
+    login_as("pm")
+    assert client.get(f"/units/{unit_id}/media/nope").status_code == 404
+    assert client.get("/units/nope/media/nope").status_code == 404
+    assert client.get(f"/units/{unit_id}/media/nope/thumb").status_code == 404
+
+
+def test_video_range_request_206(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-VID")
+    media_id = add_media(factory, store, unit_id, kind="video")
+    login_as("pm")
+    url = f"/units/{unit_id}/media/{media_id}"
+
+    whole = client.get(url)
+    assert whole.status_code == 200
+    assert whole.headers["content-type"] == "video/mp4"
+    assert whole.headers["content-length"] == str(FAKE_MP4_SIZE)
+
+    part = client.get(url, headers={"Range": "bytes=100-199"})
+    assert part.status_code == 206
+    assert part.headers["content-range"] == f"bytes 100-199/{FAKE_MP4_SIZE}"
+    assert part.content == FAKE_MP4[100:200]
+    assert part.headers["content-type"] == "video/mp4"
+
+    tail = client.get(url, headers={"Range": "bytes=-50"})
+    assert tail.status_code == 206
+    assert tail.content == FAKE_MP4[-50:]
+
+    open_ended = client.get(url, headers={"Range": f"bytes={FAKE_MP4_SIZE - 10}-"})
+    assert open_ended.status_code == 206
+    assert open_ended.content == FAKE_MP4[-10:]
+
+
+def test_unsatisfiable_range_is_416(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-416")
+    media_id = add_media(factory, store, unit_id, kind="video")
+    login_as("pm")
+    resp = client.get(
+        f"/units/{unit_id}/media/{media_id}",
+        headers={"Range": f"bytes={FAKE_MP4_SIZE + 5}-{FAKE_MP4_SIZE + 9}"},
+    )
+    assert resp.status_code == 416
+    assert resp.headers["content-range"] == f"bytes */{FAKE_MP4_SIZE}"
+
+
+def test_photo_thumbnail_is_480px_jpeg_and_cached(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-THUMB")
+    media_id = add_media(factory, store, unit_id)  # 1600 x 1200
+    login_as("pm")
+    first = client.get(f"/units/{unit_id}/media/{media_id}/thumb")
+    assert first.status_code == 200
+    assert first.headers["content-type"] == "image/jpeg"
+    assert first.headers["content-disposition"] == f'inline; filename="{media_id}-thumb.jpg"'
+    with Image.open(io.BytesIO(first.content)) as img:
+        assert max(img.size) == 480
+    key = f"{unit_id}/thumbs/{media_id}-480.jpg"
+    assert store.get(key) == first.content  # cached in the store under its own key shape
+    # The second request serves the stored thumbnail: change the original and it stays the same.
+    store.put(f"{unit_id}/{media_id}.jpg", jpeg_bytes((100, 100), (0, 0, 255)))
+    assert client.get(f"/units/{unit_id}/media/{media_id}/thumb").content == first.content
+
+
+def test_small_photo_thumbnail_is_not_enlarged(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-SMALL")
+    media_id = add_media(factory, store, unit_id, data=jpeg_bytes((200, 100)))
+    login_as("pm")
+    resp = client.get(f"/units/{unit_id}/media/{media_id}/thumb")
+    with Image.open(io.BytesIO(resp.content)) as img:
+        assert img.size == (200, 100)
+
+
+def test_video_thumbnail_is_its_first_frame_or_404(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-VTHUMB")
+    with_frames = add_media(factory, store, unit_id, kind="video")
+    without = add_media(factory, store, unit_id, kind="video", phase="after")
+    late = add_frame(factory, store, with_frames, unit_id, "9.0")
+    early = add_frame(factory, store, with_frames, unit_id, "1.0")
+    login_as("pm")
+    thumb = client.get(f"/units/{unit_id}/media/{with_frames}/thumb")
+    assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"
+    frame_early = client.get(f"/units/{unit_id}/media/{with_frames}/frames/{early}")
+    assert thumb.content == frame_early.content
+    assert client.get(f"/units/{unit_id}/media/{with_frames}/frames/{late}").status_code == 200
+    assert client.get(f"/units/{unit_id}/media/{without}/thumb").status_code == 404
+
+
+def test_frame_must_belong_to_the_media_in_the_path(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-FRAME")
+    a = add_media(factory, store, unit_id, kind="video")
+    b = add_media(factory, store, unit_id, kind="video", phase="after")
+    frame_of_a = add_frame(factory, store, a, unit_id)
+    login_as("pm")
+    assert client.get(f"/units/{unit_id}/media/{a}/frames/{frame_of_a}").status_code == 200
+    assert client.get(f"/units/{unit_id}/media/{b}/frames/{frame_of_a}").status_code == 404
+
+
+def test_missing_file_in_the_store_is_404_not_500(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-GONE")
+    media_id = add_media(factory, store, unit_id, put=False)
+    login_as("pm")
+    assert client.get(f"/units/{unit_id}/media/{media_id}").status_code == 404
+    assert client.get(f"/units/{unit_id}/media/{media_id}/thumb").status_code == 404
+
+
+@pytest.mark.parametrize("mime", ["text/html", "image/svg+xml", "application/x-evil", ""])
+def test_a_stored_type_outside_the_allowed_set_is_never_served(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    mime: str,
+) -> None:
+    unit_id = add_unit(factory, "M-MIME")
+    media_id = add_media(factory, store, unit_id, mime=mime, data=b"<script>alert(1)</script>")
+    login_as("pm")
+    resp = client.get(f"/units/{unit_id}/media/{media_id}")
+    assert resp.status_code == 404
+    assert "<script>" not in resp.text
+
+
+def test_media_roles(
+    client: TestClient,
+    app: FastAPI,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+) -> None:
+    draft = add_unit(factory, "M-ROLE-DRAFT")
+    ready = add_unit(factory, "M-ROLE-READY", stage="ready_to_lease")
+    draft_media = add_media(factory, store, draft)
+    ready_media = add_media(factory, store, ready, phase="after")
+    login_as("leasing")
+    # Leasing sees photos of units that are ready to lease, and nothing else.
+    assert client.get(f"/units/{ready}/media/{ready_media}").status_code == 200
+    assert client.get(f"/units/{ready}/media/{ready_media}/thumb").status_code == 200
+    assert client.get(f"/units/{draft}/media/{draft_media}").status_code == 403
+    assert client.get(f"/units/{draft}/media/{draft_media}/thumb").status_code == 403
+    # ...and not the unit page.
+    assert client.get(f"/units/{ready}").status_code == 403
+
+
+def test_anonymous_gets_the_login_redirect(
+    client: TestClient, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    unit_id = add_unit(factory, "M-ANON")
+    media_id = add_media(factory, store, unit_id)
+    resp = client.get(f"/units/{unit_id}/media/{media_id}")
+    assert resp.status_code == 303
+    assert resp.headers["location"].startswith("/login?next=")

@@ -1,0 +1,17 @@
+<section class="card unit-section" id="sec-audit" aria-labelledby="h-audit">
+  <h2 id="h-audit">Audit log</h2>
+  {% if audit_entries %}
+  <ol class="audit">
+    {% for e in audit_entries %}
+    <li class="audit-{{ e.kind }}">
+      <span class="when">{{ e.at }}</span>
+      <span class="what">{{ e.what }}</span>
+      {% if e.actor %}<span class="muted small">by {{ e.actor }}</span>{% endif %}
+      {% if e.detail %}<span class="muted small">{{ e.detail }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">Nothing recorded yet.</p>
+  {% endif %}
+</section>

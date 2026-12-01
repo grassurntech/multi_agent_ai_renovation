@@ -1,0 +1,25 @@
+<section class="card unit-section" id="sec-jobs" aria-labelledby="h-jobs"{% if jobs_unfinished %} hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <h2 id="h-jobs">Jobs</h2>
+  {% if job_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Tries</th><th scope="col">Started</th><th scope="col">Finished</th></tr>
+      </thead>
+      <tbody>
+        {% for j in job_rows %}
+        <tr>
+          <td data-label="Job">{{ j.kind }}</td>
+          <td data-label="Status"><span class="tag{% if j.status == "failed" %} danger{% elif j.status in ("queued", "running") %} warn{% else %} teal{% endif %}">{{ j.status }}</span>{% if j.error %}<br><span class="small">{{ j.error }}</span>{% endif %}</td>
+          <td data-label="Tries">{{ j.attempts }}</td>
+          <td data-label="Started">{{ j.created }}</td>
+          <td data-label="Finished">{{ j.finished }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No jobs yet.</p>
+  {% endif %}
+</section>
