@@ -16,9 +16,6 @@ from reno_agents.calc.money import parse_money
 from reno_agents.calc.schedule import TRADE_ORDER
 from reno_agents.domain.enums import Grade
 
-# Cells starting with these are spreadsheet formulas (OWASP CSV injection list); they are refused
-# so a later CSV or spreadsheet export can never execute them.
-_FORMULA_PREFIXES = ("=", "+", "-", "@")
 TEXT_MAX_LENGTH = 300
 # Upper bounds keep every later calculation finite and fast; real inventory is far below them.
 MAX_UNIT_COST = Decimal("1000000")
@@ -33,11 +30,90 @@ _INT_TEXT = re.compile(r"^[0-9]+$")
 _DATE_TEXT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 
+# --- Text cells (TD-001) ---------------------------------------------------------------------
+# Format characters (Unicode category Cf: zero-width space, word joiner, BOM, bidi marks and
+# overrides, tag characters) are invisible. They could hide a formula behind an "empty" first
+# character or smuggle text to a model, so they are removed. A zero-width joiner or non-joiner
+# between two characters is kept: some scripts and emoji need it.
+_JOINERS = frozenset("\u200c\u200d")
+# U+2028/U+2029 (categories Zl/Zp) are line breaks that aren't control characters.
+_LINE_BREAK_CATEGORIES = frozenset({"Zl", "Zp"})
+# Characters a formula needs to do harm: a function call, DDE (cmd|...), an external reference
+# ([book]Sheet!A1). A cell starting with + - or @ is accepted only without any of them.
+_FORMULA_ACTIVE = frozenset("(|[!=")
+# A signed number followed by an operator reads as arithmetic: +1+1, -2 +3.
+_SIGNED_ARITHMETIC = re.compile(r"^[+-]\s*[0-9.,]*[0-9]\s*[-+*/^&<>]")
+_DIGITS = frozenset("0123456789")
+FORMULA_MESSAGE = (
+    "text looks like a spreadsheet formula: it must not start with =, and + - or @ at the start "
+    "may only come before a number or a word (like -20F rated or +5% sheen)"
+)
+
+
+def _is_edge_noise(ch: str) -> bool:
+    return ch.isspace() or unicodedata.category(ch) == "Cf"
+
+
+def _trim(value: str) -> str:
+    """Strip whitespace and format characters from both ends."""
+    start, end = 0, len(value)
+    while start < end and _is_edge_noise(value[start]):
+        start += 1
+    while end > start and _is_edge_noise(value[end - 1]):
+        end -= 1
+    return value[start:end]
+
+
+def drop_invisible(value: str) -> str:
+    """Remove format characters (except an inner joiner) and trim the ends."""
+    kept = "".join(ch for ch in value if ch in _JOINERS or unicodedata.category(ch) != "Cf")
+    return _trim(kept)
+
+
+def text_key(value: str) -> str:
+    """The key two cells are duplicates under: invisible characters dropped, NFKC, lowercase.
+
+    NFKC folds fullwidth and compatibility forms (``ＰＮＴ`` is ``PNT``); ``lower`` (not
+    ``casefold``) keeps ``STRAßE`` and ``STRASSE`` apart.
+    """
+    return unicodedata.normalize("NFKC", drop_invisible(value)).lower()
+
+
+def formula_problem(value: str) -> str | None:
+    """Why ``value`` (already trimmed) could run as a spreadsheet formula, or ``None``.
+
+    Refused: a leading ``=``; ``+``/``-``/``@`` before anything formula-active (a bracket, ``|``,
+    ``!``, ``[``, ``=``) or before arithmetic (``+1+1``); ``+``/``-`` before a letter or ``(``;
+    ``@`` before anything but a letter. Accepted: ``-20F rated``, ``+5% sheen``, ``- see note``,
+    ``-`` alone, ``@Home series``. Exports still escape every cell (``web.bundle.safe_csv_cell``).
+    """
+    first = value[:1]
+    if first == "=":
+        return FORMULA_MESSAGE
+    if first not in ("+", "-", "@"):
+        return None
+    if any(ch in _FORMULA_ACTIVE for ch in value) or _SIGNED_ARITHMETIC.match(value):
+        return FORMULA_MESSAGE
+    rest = value[1:]
+    if first == "@":
+        return None if rest[:1].isalpha() else FORMULA_MESSAGE
+    if rest == "" or rest[0] in _DIGITS or rest[0] == " ":
+        return None
+    return FORMULA_MESSAGE
+
+
 def check_text(value: str) -> str:
-    """Refuse formula-like and control-character text; return it stripped."""
-    value = value.strip()
-    if value.startswith(_FORMULA_PREFIXES):
-        raise ValueError("text must not start with = + - or @ (spreadsheet formula)")
+    """Refuse formula-like, multi-line and control-character text; return it cleaned.
+
+    Invisible format characters are removed first (``drop_invisible``), so they can't hide a
+    formula, and the result is what gets stored.
+    """
+    if any(unicodedata.category(ch) in _LINE_BREAK_CATEGORIES for ch in value):
+        raise ValueError("text must not contain line breaks")
+    value = drop_invisible(value)
+    problem = formula_problem(value)
+    if problem:
+        raise ValueError(problem)
     if any(unicodedata.category(ch) == "Cc" for ch in value):
         raise ValueError("text must not contain control characters or line breaks")
     if len(value) > TEXT_MAX_LENGTH:
