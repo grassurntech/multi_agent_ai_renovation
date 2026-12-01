@@ -67,7 +67,8 @@ def edit_token(issue: Issue) -> str:
         issue.description,
         issue.severity,
         issue.room,
-        "" if issue.confirmed_quantity is None else f"{issue.confirmed_quantity:f}",
+        # stored with 6 places, shown with 2: compare the same value either way
+        "" if issue.confirmed_quantity is None else f"{issue.confirmed_quantity:.2f}",
         issue.quantity_unit or "",
     ]
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]

@@ -366,3 +366,25 @@ def test_an_edit_from_a_stale_tab_is_409_and_keeps_the_newer_edit(
         issue = s.get(Issue, issue_id)
         assert issue is not None
         assert issue.description == "Corrected by A" and issue.severity == "moderate"
+
+
+def test_two_edits_in_a_row_from_the_returned_card_both_succeed(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    url = f"/units/{assessed}/issues/{issue_id}/edit"
+    seen = re.search(r'name="seen" value="([0-9a-f]+)"', client.get(URL.format(unit=assessed)).text)
+    assert seen
+    data = {"description": "One", "confirmed_quantity": "12.5", "quantity_unit": "sq_ft"}
+    first = client.post(
+        url, data={**data, "seen": seen.group(1), "csrf_token": csrf(client)},
+        headers={"HX-Request": "true"},
+    )  # fmt: skip
+    assert first.status_code == 200
+    again = re.search(r'name="seen" value="([0-9a-f]+)"', first.text)
+    assert again
+    second = client.post(
+        url, data={**data, "description": "Two", "seen": again.group(1), "csrf_token": csrf(client)}
+    )
+    assert second.status_code == 303  # not a false "changed by someone else"

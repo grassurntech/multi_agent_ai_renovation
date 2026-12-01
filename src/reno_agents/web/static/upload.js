@@ -118,9 +118,10 @@
       } else if (xhr.status >= 500 || xhr.status === 0) {
         lost();
       } else if (xhr.status === 401) {
-        finish("failed", "Your session ended. Sign in again in another tab, then tap Retry.");
+        finish("failed", "Your session ended. Sign in again, then reload this page and add the files again.");
       } else {
-        item.retryable = xhr.status === 422;  // for example "cut off" or "timed out"
+        // Only a transient refusal is worth sending again ("cut off", "timed out").
+        item.retryable = xhr.status === 422 && /cut off|timed out/.test(note);
         finish("rejected", note || "Refused (" + xhr.status + ")");
       }
     };
