@@ -1,27 +1,39 @@
-"""Inventory and labor-rate reference data managed in the database (read side).
+"""Inventory and labor-rate reference data managed in the database.
 
 An admin upload (``reference_uploads``) replaces the CSV named in settings for its kind. Both the
 web app and the worker read through ``active_reference``, so an upload takes effect on the next
-request or job, without a restart. Task 7 adds the upload functions.
+request or job, without a restart.
+
+Write side: ``upload_reference`` stores a file only if it loads without a single row error, and
+makes it the active one; ``activate_upload`` rolls back (or forward) to an earlier upload;
+``reference_history`` lists them. An upload's content is never edited; only ``active`` changes.
 """
 
+import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, Literal, TypeVar, get_args
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from reno_agents.config import Settings
-from reno_agents.db.models import ReferenceUpload
+from reno_agents.db.models import ReferenceUpload, User
 from reno_agents.inventory.catalog import Catalog
 from reno_agents.inventory.loader import load_inventory, load_labor_rates
-from reno_agents.inventory.schema import LaborRate, RowError
+from reno_agents.inventory.schema import LaborRate, LoadResult, RowError
 from reno_agents.reference import Reference, ReferenceError, load_reference
 
-KINDS = ("inventory", "labor")
+Kind = Literal["inventory", "labor"]
+KINDS: tuple[Kind, ...] = get_args(Kind)
 CACHE_SIZE = 8  # entries per cache; old uploads fall out
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # the admin form's limit too (Task 11)
+HISTORY_LIMIT = 50
+ADMIN = "admin"
+
+log = logging.getLogger(__name__)
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -152,3 +164,133 @@ def active_reference(s: Session, settings: Settings, *, base: Reference | None =
     with _lock:
         _combined.put(key, (combined, fallback))
     return combined
+
+
+# --- Write side -------------------------------------------------------------------------------
+def _check_kind(kind: str) -> Kind:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    return kind
+
+
+def _require_admin(s: Session, actor_id: str) -> None:
+    actor = s.get(User, actor_id)
+    if actor is None or not actor.active or ADMIN not in (actor.roles or []):
+        raise PermissionError("only an active admin can change reference data")
+
+
+def _load(kind: Kind, text: str, currency: str) -> LoadResult[Any]:
+    if kind == "inventory":
+        return load_inventory(text, currency=currency)
+    return load_labor_rates(text, currency=currency)
+
+
+def _refused(message: str) -> LoadResult[Any]:
+    return LoadResult([], [RowError(1, None, message)])
+
+
+def _validate(kind: Kind, text: str, currency: str) -> tuple[LoadResult[Any], bytes | None]:
+    """The load result and the UTF-8 bytes; the bytes are ``None`` when the file is refused."""
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _refused("the file is not valid UTF-8 text"), None
+    if len(data) > MAX_UPLOAD_BYTES:
+        return _refused(f"the file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"), None
+    if "\x00" in text:  # also outside the known columns, which are stored but not checked
+        return _refused("the file contains a NUL character; save it again as CSV"), None
+    result = _load(kind, text, currency)
+    if result.errors:
+        return result, None
+    if not result.items:
+        return _refused("the file has no rows; nothing would be left to plan with"), None
+    return result, data
+
+
+def _deactivate(s: Session, kind: Kind) -> None:
+    for row in s.scalars(
+        select(ReferenceUpload).where(
+            ReferenceUpload.kind == kind, ReferenceUpload.active.is_(True)
+        )
+    ):
+        row.active = False
+    s.flush()  # before the new row is marked active: one active row per kind (partial index)
+
+
+def upload_reference(
+    s: Session, kind: Kind, text: str, *, actor_id: str, settings: Settings
+) -> LoadResult[Any]:
+    """Validate ``text`` with the loaders; if it loads cleanly, store it as the active upload.
+
+    On success the previous active upload of ``kind`` is deactivated in the same transaction, and
+    the next ``active_reference`` call (web or worker) sees the new data. On any row error nothing
+    is stored and the result lists the errors (at most ``MAX_ERRORS``). Admin only
+    (``PermissionError``); an unknown ``kind`` is a ``ValueError``. Two admins uploading at once:
+    one commit fails on the one-active-per-kind index (``IntegrityError``, a 409 in the web app).
+    """
+    kind = _check_kind(kind)
+    _require_admin(s, actor_id)
+    result, data = _validate(kind, text, settings.currency)
+    if data is None:
+        return result
+    _deactivate(s, kind)
+    row = ReferenceUpload(
+        kind=kind,
+        content=text,
+        sha256=hashlib.sha256(data).hexdigest(),
+        row_count=len(result.items),
+        uploaded_by=actor_id,
+        active=True,
+    )
+    s.add(row)
+    s.flush()
+    log.info("reference upload %s (%s, %d rows) by user %s", row.id, kind, row.row_count, actor_id)
+    return result
+
+
+def reference_history(
+    s: Session, kind: Kind, *, limit: int = HISTORY_LIMIT
+) -> list[ReferenceUpload]:
+    """Uploads of ``kind``, newest first (at most ``limit``).
+
+    ``content`` is deferred: read it only while the session is open. No role check here (the
+    plan's signature has no actor); the admin route checks the role.
+    """
+    kind = _check_kind(kind)
+    return list(
+        s.scalars(
+            select(ReferenceUpload)
+            .options(defer(ReferenceUpload.content))
+            .where(ReferenceUpload.kind == kind)
+            .order_by(ReferenceUpload.created_at.desc(), ReferenceUpload.id.desc())
+            .limit(limit)
+        )
+    )
+
+
+def activate_upload(s: Session, upload_id: str, *, actor_id: str, settings: Settings) -> None:
+    """Make an earlier upload the active one of its kind (a rollback, or forward again).
+
+    Admin only (``PermissionError``); an unknown id is a ``LookupError``. The upload is loaded
+    again with the current settings first: if it no longer loads (say the currency changed), it
+    is not activated (``ValueError``), because an active upload that doesn't load breaks every
+    read. Activating the active upload does nothing.
+    """
+    _require_admin(s, actor_id)
+    row = s.get(ReferenceUpload, upload_id)
+    if row is None or row.kind not in KINDS:
+        raise LookupError("no such upload")
+    if row.active:
+        return
+    kind = _check_kind(row.kind)
+    result, data = _validate(kind, row.content, settings.currency)
+    if data is None:
+        raise ValueError(
+            f"this upload no longer loads with the current settings ({len(result.errors)} "
+            "row errors); upload a corrected file instead"
+        )
+    _deactivate(s, kind)
+    row.active = True
+    s.flush()
+    # No activated_by column (migration 0003 is fixed); the log is the record for now.
+    log.info("reference upload %s (%s) activated by user %s", row.id, kind, actor_id)

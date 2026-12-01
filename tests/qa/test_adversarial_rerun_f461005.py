@@ -121,8 +121,7 @@ class TestLifecycle:
             transition(Stage.IN_PROGRESS, Event.WORK_COMPLETED, ctx)
 
 
-# --- CSV text guard bypasses and regressions -----------------------------------------------
-@LOW
+# --- CSV text guard bypasses and regressions (TD-001, fixed in phase 3 task 7) ------------
 class TestCsvText:
     @pytest.mark.parametrize(
         "payload",

@@ -12,13 +12,20 @@ from typing import TypeVar
 from pydantic import ValidationError
 
 from reno_agents.calc.money import SYMBOL_CURRENCIES, parse_money_with_symbol
-from reno_agents.inventory.schema import InventoryItem, LaborRate, LoadResult, RowError, _Row
+from reno_agents.inventory.schema import (
+    InventoryItem,
+    LaborRate,
+    LoadResult,
+    RowError,
+    _Row,
+    text_key,
+)
 
 M = TypeVar("M", bound=_Row)
 
 MAX_COLUMNS = 200
 MAX_ROWS = 20_000
-MAX_ERRORS = 500
+MAX_ERRORS = 500  # LoadResult.errors never holds more
 
 
 def load_inventory(text: str, *, currency: str) -> LoadResult[InventoryItem]:
@@ -75,6 +82,7 @@ def _load(text: str, model: type[M], *, key_field: str, currency: str) -> LoadRe
     expected_currency = currency.strip().upper()
     seen_keys: set[str] = set()
     rows_read = 0
+    stopped = False
     while True:
         line = reader.line_num + 1  # the line this row starts on
         try:
@@ -91,7 +99,7 @@ def _load(text: str, model: type[M], *, key_field: str, currency: str) -> LoadRe
             errors.append(RowError(line, None, f"too many rows; at most {MAX_ROWS} are allowed"))
             break
         if len(errors) >= MAX_ERRORS:
-            errors.append(RowError(line, None, f"stopped after {MAX_ERRORS} errors"))
+            stopped = True
             break
         if len(cells) > len(header) and any(c.strip() for c in cells[len(header) :]):
             errors.append(
@@ -120,7 +128,7 @@ def _load(text: str, model: type[M], *, key_field: str, currency: str) -> LoadRe
                 RowError(line, "currency", f"expected {expected_currency}, got {row_currency}")
             )
 
-        key = raw[key_field].strip().casefold()
+        key = text_key(raw[key_field])
         if key and key in seen_keys:
             row_errors.append(
                 RowError(line, key_field, f"duplicate {key_field} {raw[key_field]!r}")
@@ -131,4 +139,14 @@ def _load(text: str, model: type[M], *, key_field: str, currency: str) -> LoadRe
         elif item is not None:
             seen_keys.add(key)  # only accepted rows claim their key
             items.append(item)
-    return LoadResult(items, errors)
+    return LoadResult(items, _capped(errors, stopped=stopped))
+
+
+def _capped(errors: list[RowError], *, stopped: bool) -> list[RowError]:
+    """At most ``MAX_ERRORS`` errors; when reading stopped early, the last one says so."""
+    if not stopped and len(errors) <= MAX_ERRORS:
+        return errors
+    kept = errors[: MAX_ERRORS - 1]
+    stop = errors[MAX_ERRORS - 1].row
+    message = f"too many errors: only the first {MAX_ERRORS - 1} are shown; fix these first"
+    return [*kept, RowError(stop, None, message)]
