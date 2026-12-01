@@ -258,3 +258,27 @@ def test_demo_restores_build_model_when_a_run_fails(
     assert result.code == 1 and "the planner failed" in result.err
     assert assessor_agent.build_model is _no_real_model
     assert planner_agent.build_model is _no_real_model
+
+
+def test_demo_replaces_a_folder_left_by_an_older_build(
+    reno: Reno, settings: Settings, offline: None
+) -> None:
+    demo_dir = settings.resolve(DEMO_DIR)
+    (demo_dir / "media").mkdir(parents=True)
+    (demo_dir / "demo.sqlite3").write_bytes(b"old")
+    (demo_dir / "demo.sqlite3-wal").write_bytes(b"old")
+    (demo_dir / "photos").mkdir()
+    assert reno("demo", "--fake").code == 0  # only files the demo itself makes: no marker needed
+
+
+def test_demo_photos_folder_holding_the_demo_folder_skips_the_demo_files(
+    reno: Reno, settings: Settings, offline: None, jpeg: Jpeg
+) -> None:
+    assert reno("demo", "--fake").code == 0  # leaves the previous run's files under base_dir
+    (settings.base_dir / "mine").mkdir()
+    (settings.base_dir / "mine" / "kitchen.jpg").write_bytes(jpeg((9, 99, 9)))
+    result = reno("demo", "--fake", "--photos", str(settings.base_dir), "--json")
+    assert result.code == 0, result.err
+    data = json.loads(result.out)
+    assert [Path(m["file"]).name for m in data["media"]["stored"]] == ["kitchen.jpg"]
+    assert data["media"]["rejected"] == []

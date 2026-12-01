@@ -247,8 +247,11 @@ def _validation_problems(exc: ValidationError, prefix: str = "") -> str:
     problems = []
     for err in exc.errors(include_input=False, include_url=False, include_context=False):
         field = ".".join(str(part) for part in err["loc"])
-        name = f"{prefix}{field.upper()}" if prefix and field else field or "value"
-        problems.append(f"{name}: {_one_line(err['msg'])}")
+        reason = _one_line(err["msg"]).removeprefix("Value error, ")
+        if not field:  # a cross-field check: its message names the variables itself
+            problems.append(reason)
+            continue
+        problems.append(f"{prefix}{field.upper() if prefix else field}: {reason}")
     return "; ".join(problems)
 
 
@@ -868,7 +871,11 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
             raise CliError(f"--photos {photos} is not a folder")
         if photos.resolve().is_relative_to(demo_dir.resolve()):
             raise CliError(f"--photos must be outside {demo_dir}, which each demo run replaces")
-        files = photos_in(photos)
+        # The previous demo's own files may sit under a --photos folder: never list them.
+        demo_root = demo_dir.resolve()
+        files = [
+            (p, room) for p, room in photos_in(photos) if not p.resolve().is_relative_to(demo_root)
+        ]
         if not files:
             raise CliError(f"no files in {photos}")
         if len(files) > settings.max_items_per_upload:
@@ -956,19 +963,24 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _is_demo_leftover(entry: Path) -> bool:
+    """Something only ``reno demo`` makes: lets a folder from a build without the marker go."""
+    return entry.name in {"media", "photos"} or entry.name.startswith("demo.sqlite3")
+
+
 def _reset_demo_dir(demo_dir: Path) -> None:
     """Start the demo folder empty. Only a folder this command made (it holds the marker) is
     replaced; any other non-empty folder is left alone."""
     if demo_dir.is_symlink():
         raise CliError(f"{demo_dir} is a link; remove it so `reno demo` can make its own folder")
     if demo_dir.exists():
-        if (demo_dir / DEMO_MARKER).is_file():
-            shutil.rmtree(demo_dir)
-        elif any(demo_dir.iterdir()):
+        ours = (demo_dir / DEMO_MARKER).is_file() or all(map(_is_demo_leftover, demo_dir.iterdir()))
+        if not ours:
             raise CliError(
                 f"{demo_dir} exists and was not created by `reno demo`; "
                 "move it or delete it yourself"
             )
+        shutil.rmtree(demo_dir)
     demo_dir.mkdir(parents=True, exist_ok=True)
     (demo_dir / DEMO_MARKER).write_text(
         "Made by `reno demo`. Each run replaces this whole folder.\n", encoding="utf-8"

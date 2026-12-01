@@ -302,7 +302,6 @@ def test_settings_error_names_the_variable_but_never_echoes_secrets(
     monkeypatch.setenv("RENO_APP_ENV", "prod")
     monkeypatch.setenv("RENO_SECRET_KEY", "weak")
     monkeypatch.setenv("RENO_SMTP_PASSWORD", "hunter2-not-real")
-    monkeypatch.setenv("RENO_CURRENCY", "dollars")
     from reno_agents.cli.main import main
     from reno_agents.config import get_settings
 
@@ -314,9 +313,27 @@ def test_settings_error_names_the_variable_but_never_echoes_secrets(
     err = capsys.readouterr().err
     assert code == 1
     assert err.count("\n") == 1
-    assert "RENO_CURRENCY" in err
-    for secret in ("hunter2-not-real", "weak", "dollars"):
+    assert "value:" not in err and "Value error," not in err
+    assert "RENO_SECRET_KEY must" in err  # a cross-field error names its variable itself
+    for secret in ("hunter2-not-real", "weak"):
         assert secret not in err
+
+
+def test_settings_field_error_names_the_variable_not_its_value(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RENO_CURRENCY", "dollars")
+    from reno_agents.cli.main import main
+    from reno_agents.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        code = main(["show", "U-1"])
+    finally:
+        get_settings.cache_clear()
+    err = capsys.readouterr().err
+    assert code == 1 and err.count("\n") == 1
+    assert err.startswith("reno: error: settings: RENO_CURRENCY:") and "dollars" not in err
 
 
 def test_model_failure_is_one_line_without_debug(
