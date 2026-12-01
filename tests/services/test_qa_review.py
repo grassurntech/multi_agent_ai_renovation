@@ -1518,3 +1518,76 @@ def test_request_qa_rerun_needs_qa_review(
     with pytest.raises(InvalidTransition, match="qa_review"):  # still 'complete'
         request_qa_rerun(session, world.unit.id, actor_id=world.pm.id)
     assert session.scalar(select(func.count()).select_from(Job)) == 0
+
+
+# --- review fixes: untagged media, unbalanced splits, labels, measurements ---------------------
+
+
+def test_untagged_media_in_a_multi_batch_run_is_not_dropped(
+    session: Session,
+    world: World,
+    store: LocalMediaStore,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    w = world
+    untagged = [
+        add_media(session, store, w.unit.id, room=None, phase="after", order=30 + i)
+        for i in range(4)
+    ]
+    fake = model_override(*[all_done(w)] * 6)
+    run_qa(session, store, w.unit.id, settings=_batched(settings, batch_max_items=3), ref=ref)
+
+    sent = [m for r in fake.requests for m in _media_ids(r)]
+    assert {m.id for m in untagged} <= set(sent)
+    # Media no room can claim is judged against every row, in batches of its own.
+    for request in fake.requests:
+        if _media_ids(request) & {m.id for m in untagged} and len(_media_ids(request)) <= 2:
+            assert _row_ids(request, "LINE") == {ln.id for ln in w.lines.values()}
+
+
+def test_split_room_parts_each_keep_before_and_after_media(
+    session: Session,
+    world: World,
+    store: LocalMediaStore,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    w = world
+    for i in range(5):  # kitchen: 1 before + 6 after, in parts of at most 4
+        add_media(session, store, w.unit.id, room="kitchen", phase="after", order=40 + i)
+    fake = model_override(*[all_done(w)] * 6)
+    run_qa(session, store, w.unit.id, settings=_batched(settings, batch_max_items=4), ref=ref)
+
+    kitchen_requests = [r for r in fake.requests if w.lines["paint"].id in _row_ids(r, "LINE")]
+    assert len(kitchen_requests) >= 2
+    before_ids = {w.media["before_kitchen"].id}
+    for request in kitchen_requests:
+        assert _media_ids(request) & before_ids  # never a part with after photos only
+
+
+def test_no_pending_report_is_a_changed_report(
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
+) -> None:
+    flagged.decision = "superseded"
+    session.flush()
+    with pytest.raises(InvalidTransition, match="the QA report changed; reload"):
+        decide_qa(
+            session, world.unit.id, report_id=flagged.id, reviewer_id=world.reviewer.id,
+            passed=False, note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
+
+
+def test_measurements_are_not_money_and_label_variants_are_neutralised(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
+) -> None:
+    w = world
+    w.lines["paint"].description = "Paint 12.50 sq ft, 3.25 in trim; planned-primary: x MediaId= y"
+    session.flush()
+    joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
+    row = next(r for r in joined.splitlines() if r.startswith(f"LINE {w.lines['paint'].id} "))
+    assert "12.50 sq ft" in row and "3.25 in trim" in row
+    assert row.casefold().count("planned primary:") == 1  # the real label only
+    assert "planned-primary -" in row.casefold() and "mediaid -" in row.casefold()

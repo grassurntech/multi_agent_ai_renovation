@@ -12,7 +12,8 @@ and money-like amounts become ``[amount]`` (ADV2-M1, TD-016).
 split unless it alone is over a limit; then each part keeps a share of its ``before`` and its
 ``after`` media. Each batch carries only the LINE/ISSUE rows of its rooms; rows with no room, or
 whose room has no media, go in the first batch, with any media that has no room or whose room
-has no rows. The model is called once per batch, sequentially. A unit that fits one batch gets
+has no rows. If that media cannot share a batch it gets a batch of its own with every row, so it
+is never dropped. The model is called once per batch, sequentially. A unit that fits one batch gets
 exactly the unbatched message (``qa_message``).
 
 Every answer is **reconciled** against the records before anything is stored, which is the
@@ -118,10 +119,12 @@ _VERDICT_RANK = {
     LineVerdict.MISSING: 5,
 }
 # Field labels of a LINE row, and the media label, typed inside free text (ADV2-M1 residual).
-_FIELD_LABEL = re.compile(r"(installed|planned primary|media id)\s*[:=]", re.IGNORECASE)
+_FIELD_LABEL = re.compile(r"(installed|planned[\s_-]*primary|media[\s_-]*id)\s*[:=]", re.IGNORECASE)
 _CURRENCY_SIGN = r"[$€£¥₹₩₽¢]"
 _CURRENCY_CODE = r"(?:usd|us\$|eur|gbp|cad|aud|nzd|chf|jpy|inr)"
 _CURRENCY_WORD = r"(?:dollars?|bucks|euros?|cents?|usd|eur|gbp|cad|aud)"
+# A number with two decimals followed by one of these is a measurement (12.50 sq ft), not money.
+_MEASURE = r"(?:sq|sf|ft|feet|foot|in|inch|inches|mm|cm|m|lf|lb|lbs|oz|gal|gallons?|kg|amps?|v|w)\b"
 _NUMBER = r"\d[\d,]*(?:\.\d+)?(?:\s?[km]\b)?"
 # Money-like amounts in free text (TD-016): a currency sign or code next to a number, a number
 # followed by a currency word, or a number with exactly two decimals (300.00).
@@ -129,7 +132,7 @@ _MONEY = re.compile(
     rf"{_CURRENCY_SIGN}\s*{_NUMBER}"
     rf"|\b{_CURRENCY_CODE}\s*{_NUMBER}"
     rf"|{_NUMBER}\s*{_CURRENCY_WORD}\b"
-    rf"|\b\d[\d,]*\.\d\d\b"
+    rf"|\b\d[\d,]*\.\d\d\b(?!\s*{_MEASURE})"
     rf"|{_CURRENCY_SIGN}",
     re.IGNORECASE,
 )
@@ -384,9 +387,11 @@ def _plan_batches(
     if batches:
         batches[0].line_ids += stray.line_ids
         batches[0].issue_ids += stray.issue_ids
-    kept = [b for b in batches if b.line_ids or b.issue_ids]
-    if len(kept) < len(batches):
-        log.warning("QA sent no media from %d batch(es) with no rows", len(batches) - len(kept))
+    for b in batches:
+        if not (b.line_ids or b.issue_ids):  # media no room can claim: judge it against every row
+            b.line_ids = [line.id for line in rec.lines]
+            b.issue_ids = [issue.id for issue in rec.issues]
+    kept = batches
     for b in kept:  # rows and media in record order within each batch
         b.line_ids.sort(key=[line.id for line in rec.lines].index)
         b.issue_ids.sort(key=[issue.id for issue in rec.issues].index)
@@ -406,7 +411,6 @@ def _chunks(media: Sequence[Media], fits: _Fits) -> list[list[Media]]:
     after = [m for m in media if m.phase != "before"]
     for n in range(2, max(len(before), len(after)) + 1):
         parts = [_share(before, n, i) + _share(after, n, i) for i in range(n)]
-        parts = [p for p in parts if p]
         if all(fits(p) or len(p) == 1 for p in parts):
             return parts
     out: list[list[Media]] = []  # the limits are tiny: fill parts in order instead
@@ -419,6 +423,10 @@ def _chunks(media: Sequence[Media], fits: _Fits) -> list[list[Media]]:
 
 
 def _share(items: Sequence[Media], n: int, i: int) -> list[Media]:
+    """Part ``i`` of ``n`` of ``items``. With fewer items than parts, every part still gets one
+    (so a part never lacks all its before, or all its after, media)."""
+    if len(items) < n:
+        return [items[i * len(items) // n]] if items else []
     return list(items[len(items) * i // n : len(items) * (i + 1) // n])
 
 
@@ -675,7 +683,7 @@ def decide_qa(
     transition(Stage(unit.stage), event)  # InvalidTransition before anything is written
     pending = _reports(s, unit_id, decision=PENDING)
     if not pending:
-        raise ValueError("the unit has no pending QA report")
+        raise QaChanged(Stage(unit.stage), event, "the QA report changed; reload")
     report = pending[-1]
     if not isinstance(report_id, str) or report_id != report.id:
         raise QaChanged(Stage(unit.stage), event, "the QA report changed; reload")
@@ -715,9 +723,7 @@ def request_qa_rerun(s: Session, unit_id: str, *, actor_id: str) -> Job:
     running is returned instead of a second one. Each request is logged as activity. The run
     supersedes the pending report; the reviewer then decides on the new one.
     """
-    unit = s.get(Unit, unit_id) if isinstance(unit_id, str) else None
-    if unit is None:
-        raise LookupError(f"unit {unit_id!r} not found")
+    unit = _locked_unit(s, unit_id)  # a request racing a decision sees the stage after it
     user = s.get(User, actor_id) if isinstance(actor_id, str) and actor_id else None
     roles = user.roles if user is not None and isinstance(user.roles, list) else []
     if (
@@ -796,8 +802,8 @@ def _plan_rework(
     settings: Settings,
     ref: Reference,
 ) -> list[tuple[Task, ScopeLine]]:
-    """One rework task per line the report judged partial, missing or installed mismatch, not
-    yet added. Nothing is written.
+    """One rework task per line the report judged partial, missing or installed mismatch.
+    Nothing is written.
 
     Trade and hours repeat the line's original tasks; the PM adjusts remaining hours as usual.
     ``materials_ready`` is ``today`` plus the lead time of the line's item (the installed item,

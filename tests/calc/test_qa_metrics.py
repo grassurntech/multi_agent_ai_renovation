@@ -317,3 +317,21 @@ def test_scope_cost_with_absurd_exponent_is_value_error() -> None:
             budget=Z,
             timeline=Z,
         )
+
+
+def test_shown_figures_ignore_caller_precision() -> None:
+    from decimal import Context, localcontext
+
+    a, b = Decimal("10.0001"), Decimal("89.9999")  # 10.0001% deviates: over the threshold
+    with localcontext(Context(prec=3)):
+        out = qa_outcome(
+            approved_costs={"a": a, "b": b},
+            verdicts={"a": V.MISSING, "b": V.DONE_AS_SPECIFIED},
+            recorded_issues=["i"],
+            photo_results={"i": True},
+            budget=Z,
+            timeline=Z,
+        )
+        assert photo_deviation([False, False, True]) == Decimal("66.67")
+    assert out.result is QaResult.FLAGGED
+    assert out.scope == Decimal("10.01")

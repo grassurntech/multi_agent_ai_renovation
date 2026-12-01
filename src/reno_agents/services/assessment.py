@@ -9,8 +9,10 @@ quantity without a known unit never reaches the database as the model gave it. I
 mapped onto intake's fixed room list (``normalize_room``; anything else is ``Other``, TD-017).
 
 A re-run replaces the assessor issues nobody touched. A new finding the consolidator groups with
-a kept issue of the same room and category is dropped, so a re-run never brings back a problem a
-person edited or removed (TD-011).
+a kept issue is dropped only if code agrees: same category, and either the same photos or videos
+as evidence (so an edited room doesn't hide it) or, for a kept issue with no evidence, the same
+room. A re-run so never brings back a problem a person edited or removed (TD-011), and a
+look-alike grouping can't suppress an unrelated finding.
 
 All model calls and media IO happen before the first write of this run. The one exception is
 the video frame cache, which ``media_parts`` writes in a SAVEPOINT; on SQLite (pysqlite emits no
@@ -325,6 +327,16 @@ class _Kept:
     room: str
     category: str
     description: str
+    media_ids: frozenset[str] = frozenset()
+
+
+def _matches(f: "_Found", k: _Kept) -> bool:
+    """Code's own check that a new finding is the kept issue again."""
+    if f.category != k.category:
+        return False
+    if k.media_ids:
+        return any(mid in k.media_ids for mid, _ in f.evidence)
+    return f.room.casefold() == k.room.casefold()
 
 
 def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
@@ -336,12 +348,17 @@ def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
         )
     )
     ordered = sorted(rows, key=lambda i: (i.created_at, i.id))
+    media: dict[str, set[str]] = {i.id: set() for i in ordered}
+    if ordered:
+        for ev in s.scalars(select(IssueEvidence).where(IssueEvidence.issue_id.in_(list(media)))):
+            media[ev.issue_id].add(ev.media_id)
     return [
         _Kept(
             ref=f"k{n}",
             room=normalize_room(i.room) or OTHER_ROOM,
             category=i.category,
             description=_clean(i.description, MAX_DESCRIPTION_CHARS),
+            media_ids=frozenset(media[i.id]),
         )
         for n, i in enumerate(ordered, start=1)
     ]
@@ -365,9 +382,9 @@ def _merge(
 ) -> list[_Found]:
     """Apply the consolidator's groups (unknown refs ignored, each ref used once).
 
-    A group with a kept issue drops the new findings in it that share that issue's room and
-    category (the kept issue stays as the person left it). Any other group of two or more new
-    findings with the same room and category is merged into one.
+    A group with a kept issue drops the new findings in it that match that issue (``_matches``;
+    the kept issue stays as the person left it, and each drop is logged). Any other group of two
+    or more new findings with the same room and category is merged into one.
     """
     by_ref = {f.ref: f for f in found}
     kept_by_ref = {k.ref: k for k in kept}
@@ -379,8 +396,9 @@ def _merge(
         anchors = [kept_by_ref[r] for r in refs if r in kept_by_ref]
         refs = [r for r in refs if r in by_ref and r not in used]
         if anchors:
-            keys = {(k.room.casefold(), k.category) for k in anchors}
-            matched = [r for r in refs if _merge_key(by_ref[r]) in keys]
+            matched = [r for r in refs if any(_matches(by_ref[r], k) for k in anchors)]
+            for r in matched:
+                log.info("re-assess dropped %s: it matches an issue a person kept", r)
             used.update(matched)
             dropped.update(matched)
             continue

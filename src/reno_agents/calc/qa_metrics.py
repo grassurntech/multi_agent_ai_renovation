@@ -91,7 +91,8 @@ def _exact(value: Decimal) -> Fraction:
 def _shown(value: Fraction) -> Decimal:
     """An exact percentage rounded up to the next hundredth, as a Decimal."""
     hundredths = math.ceil(value * 100)
-    return Decimal(hundredths).scaleb(-2) if hundredths else _ZERO
+    # In the fixed context: the caller's precision must not round the figure shown.
+    return Decimal(hundredths).scaleb(-2, context=_CTX) if hundredths else _ZERO
 
 
 def _id_key(line_id: str) -> str:

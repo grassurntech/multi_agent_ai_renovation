@@ -1250,3 +1250,31 @@ def test_issue_room_normalised(
     assert added.room == "Bath 1"
     edit_issue(session, added.id, actor_id=pm.id, room="Living Room")
     assert added.room == "Living"
+
+
+def test_reassess_drop_needs_the_same_evidence_not_just_a_grouping(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    first_photo = add_media(session, store, unit.id, room="Kitchen", order=0)
+    other_photo = add_media(session, store, unit.id, room="Kitchen", order=1)
+    model_override(
+        out(issue(first_photo.id, description="Scuffed wall paint", category="paint")),
+        out(
+            issue(first_photo.id, description="Wall paint scuffed", category="paint", ref="a"),
+            issue(other_photo.id, description="Peeling ceiling paint", category="paint", ref="b"),
+        ),
+        groups(["k1", "b1-1", "b1-2"]),  # the consolidator groups both with the kept issue
+    )
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    edit_issue(session, found.id, actor_id=pm.id, room="Bath 1", severity=Severity.MAJOR)
+
+    second = run_assessment(session, store, unit.id, settings=settings)
+
+    # The edit moved the issue to Bath 1, yet its own photo still matches the first finding. The
+    # second finding has other photos and is a different problem: it must survive the grouping.
+    assert [i.description for i in second] == ["Peeling ceiling paint"]
