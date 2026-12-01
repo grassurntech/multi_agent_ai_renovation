@@ -57,3 +57,12 @@ def test_adk_apps_are_packages_adk_web_can_load() -> None:
         assert "from . import agent" in init
     readme = (ADK_APPS / "README.md").read_text(encoding="utf-8")
     assert "not reconciled" in readme and "adk web adk_apps" in readme
+
+
+def test_adk_web_loader_finds_both_apps() -> None:
+    from google.adk.cli.utils.agent_loader import AgentLoader
+
+    loader = AgentLoader(str(ADK_APPS))
+    assert loader.list_agents() == sorted(APPS)
+    for app, agent_name in APPS.items():
+        assert loader.load_agent(app).name == agent_name

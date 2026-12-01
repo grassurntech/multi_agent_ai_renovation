@@ -29,8 +29,8 @@ uv run reno demo --photos path/to/your/photos  # ...or on your own
 ```
 
 If the key is missing, `reno` says which variable to set and exits with code 2. Settings are all
-`RENO_*` environment variables; [`.env.example`](../../.env.example) lists every one with its
-default.
+`RENO_*` environment variables; [`.env.example`](../../.env.example) lists the common ones, and
+[`config.py`](../../src/reno_agents/config.py) holds every setting with its default.
 
 In `--photos`, a file's room comes from its folder or file name (`Kitchen/IMG_1.jpg`,
 `bath-2.jpg`, `living room.jpg`); anything else is untagged.
@@ -52,7 +52,8 @@ Out of the box that is the fictional sample in [`data/sample/`](../../data/sampl
 > ```
 
 Check a file with `uv run reno init`: it loads both CSVs and lists every row error, and nothing is
-loaded until all of them are fixed.
+loaded until all of them are fixed. (Once an admin upload is active in the web app, `reno init`
+checks that upload, which replaces the CSV named in settings.)
 
 ### `inventory.csv`
 
@@ -161,8 +162,10 @@ uv run reno plan UNIT-101                           # scope lines by tier, price
 uv run reno show UNIT-101 --json                    # stable JSON for scripts
 ```
 
-Every command takes `--json`. Errors are one line with exit code 1; add `--debug` for the
-traceback.
+Every command takes `--json` and `--debug` after its name. Errors are one line of plain text on
+stderr with exit code 1, also with `--json`; `--debug` adds the traceback. A missing model key or
+bad usage exits with code 2. `media add` stores a room outside the fixed list as `Other` and says
+so.
 
 **The web app** adds people and the rest of the loop: approvals, purchase orders, tracking, QA
 and leasing. Create the first admin, then start the app and the worker:

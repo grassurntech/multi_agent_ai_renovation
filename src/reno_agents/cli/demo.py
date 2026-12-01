@@ -29,6 +29,7 @@ from reno_agents.agents import assessor, planner
 from reno_agents.media.intake import normalize_room
 
 DEMO_DIR = Path("data/local/demo")
+DEMO_MARKER = ".reno-demo"  # proves reno made the folder, so it may replace it
 DEMO_UNIT_CODE = "DEMO-101"
 FAKE_LABEL = "FAKE MODEL"
 

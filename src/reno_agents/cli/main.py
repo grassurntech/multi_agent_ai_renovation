@@ -16,6 +16,7 @@ model key exits with code 2, as does bad usage.
 
 import argparse
 import json
+import logging
 import re
 import shlex
 import shutil
@@ -33,6 +34,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from google.adk.models.base_llm import BaseLlm
+from pydantic import ValidationError
 from sqlalchemy import Engine, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -42,6 +44,7 @@ import reno_agents.db
 from reno_agents.calc.money import to_money
 from reno_agents.cli.demo import (
     DEMO_DIR,
+    DEMO_MARKER,
     DEMO_UNIT_CODE,
     FAKE_LABEL,
     fake_models,
@@ -55,7 +58,7 @@ from reno_agents.db.models import Issue, IssueEvidence, Media, ScopeLine, Unit
 from reno_agents.domain.enums import Tier
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.factory import make_store
-from reno_agents.media.intake import PHASES, ingest_file
+from reno_agents.media.intake import PHASES, ROOMS, detect_mime, ingest_file, normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.services.assessment import run_assessment
 from reno_agents.services.planning import run_planning
@@ -152,7 +155,12 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("code")
     add.add_argument("files", nargs="+", type=Path, metavar="FILE")
     add.add_argument("--phase", required=True, choices=sorted(PHASES))
-    add.add_argument("--room", help="room for every file, such as Kitchen or 'Bath 1'")
+    add.add_argument(
+        "--room",
+        help="room for every file; one of "
+        + ", ".join(ROOMS)
+        + " (anything else is stored as Other)",
+    )
     add.set_defaults(handler=_cmd_media_add)
 
     assess = sub.add_parser(
@@ -193,9 +201,14 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         args = _parser().parse_args(argv)
     except SystemExit as exc:  # --help (0) or bad usage (2): argparse has printed why
         return exc.code if isinstance(exc.code, int) else 2
+    handler: Callable[[argparse.Namespace, Settings], int] = args.handler
     try:
-        handler: Callable[[argparse.Namespace, Settings], int] = args.handler
-        return handler(args, settings or get_settings())
+        try:
+            active = settings or get_settings()
+        except ValidationError as exc:  # never echo the values: they can be secrets
+            raise CliError(f"settings: {_validation_problems(exc, 'RENO_')}") from None
+        with _quiet_libraries(args.debug):
+            return handler(args, active)
     except MissingKey as exc:
         print(f"reno: {exc}", file=sys.stderr)
         return 2
@@ -209,8 +222,40 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         return 1
 
 
+# Loggers of the model stack. ADK logs a failed model call with its own traceback before the
+# error reaches ``main``; that would break "one line, no traceback unless --debug".
+NOISY_LOGGERS = ("google_adk", "google_genai", "google", "litellm", "LiteLLM", "httpx", "httpcore")
+
+
+@contextmanager
+def _quiet_libraries(debug: bool) -> Iterator[None]:
+    if debug:
+        yield
+        return
+    saved = [(name, logging.getLogger(name).level) for name in NOISY_LOGGERS]
+    for name, _ in saved:
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        for name, level in saved:
+            logging.getLogger(name).setLevel(level)
+
+
+def _validation_problems(exc: ValidationError, prefix: str = "") -> str:
+    """``FIELD: reason`` for each problem, never the offending value (it may be a secret)."""
+    problems = []
+    for err in exc.errors(include_input=False, include_url=False, include_context=False):
+        field = ".".join(str(part) for part in err["loc"])
+        name = f"{prefix}{field.upper()}" if prefix and field else field or "value"
+        problems.append(f"{name}: {_one_line(err['msg'])}")
+    return "; ".join(problems)
+
+
 def _error_text(exc: Exception) -> str:
-    if isinstance(exc, SQLAlchemyError) and not isinstance(exc, IntegrityError):
+    if isinstance(exc, ValidationError):
+        return _validation_problems(exc)
+    if isinstance(exc, SQLAlchemyError):
         # The statement is left out: only the driver's own reason.
         reason = getattr(exc, "orig", None)
         detail = f": {_one_line(str(reason))}" if reason is not None else ""
@@ -429,12 +474,18 @@ def _table(headers: Sequence[str], rows: Sequence[Sequence[str]], indent: str = 
     return "\n".join(line.rstrip() for line in out)
 
 
+def _plain(text: str) -> str:
+    """``text`` with control characters written as escapes, so a file name can't drive the
+    terminal (a name may hold ANSI sequences)."""
+    return "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode() for ch in text)
+
+
 def _shown(path: str | Path) -> str:
-    """A path relative to the current folder when it is inside it, else as given."""
+    """A path for the terminal: relative to the current folder when it is inside it."""
     try:
-        return str(Path(path).absolute().relative_to(Path.cwd()))
+        return _plain(str(Path(path).absolute().relative_to(Path.cwd())))
     except ValueError:
-        return str(path)
+        return _plain(str(path))
 
 
 def _short(media_id: str) -> str:
@@ -557,10 +608,14 @@ def _read(path: Path, settings: Settings) -> bytes:
         raise MediaRejected("file not found") from None
     except OSError as exc:
         raise MediaRejected(f"could not read the file ({exc.strerror or 'error'})") from None
-    limit_mb = max(settings.max_photo_mb, settings.max_video_mb)
-    if size > limit_mb * MB:  # never read a file no limit allows; intake checks the exact one
-        raise MediaRejected(f"file too large (limit {limit_mb} MB)")
     try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+        if detect_mime(head) is None:
+            return head  # not a photo or video: intake refuses it by type, so read no further
+        limit_mb = max(settings.max_photo_mb, settings.max_video_mb)
+        if size > limit_mb * MB:  # never read a file no limit allows; intake checks the exact one
+            raise MediaRejected(f"file too large (limit {limit_mb} MB)")
         return path.read_bytes()
     except OSError as exc:
         raise MediaRejected(f"could not read the file ({exc.strerror or 'error'})") from None
@@ -690,11 +745,11 @@ def _create_unit(
 
 def _cmd_unit_create(args: argparse.Namespace, settings: Settings) -> int:
     with _database(settings) as factory, factory() as s:
-        unit = _create_unit(
-            s, args.code, args.label,
-            bedrooms=args.bedrooms, bathrooms=args.bathrooms, sq_ft=args.sq_ft,
-        )  # fmt: skip
         try:
+            unit = _create_unit(
+                s, args.code, args.label,
+                bedrooms=args.bedrooms, bathrooms=args.bathrooms, sq_ft=args.sq_ft,
+            )  # fmt: skip
             s.commit()
         except IntegrityError:  # another process created the same code first
             raise CliError(f"a unit with code {args.code!r} already exists") from None
@@ -719,6 +774,11 @@ def _cmd_media_add(args: argparse.Namespace, settings: Settings) -> int:
     else:
         print(f"{args.code}, {args.phase} media:")
         print(report.text())
+        room = normalize_room(args.room) if args.room else None
+        if room is not None and room.casefold() != " ".join(args.room.split()).casefold():
+            print(f"  Note: room {_plain(args.room)!r} is stored as {room!r}.")
+            if room == "Other":
+                print(f"  Rooms: {', '.join(ROOMS)}.")
     if not report.stored and not report.duplicates:
         print("reno: error: no file was stored", file=sys.stderr)
         return 1
@@ -788,15 +848,35 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
     if not args.fake:
         _require_keys(models, hint=", or run `reno demo --fake` to try it offline with no key")
     demo_dir = settings.resolve(DEMO_DIR).absolute()
+    real_data = [
+        p
+        for p in (
+            _sqlite_file(settings.effective_database_url),
+            settings.resolve(settings.media_root),
+        )
+        if p is not None and p.resolve().is_relative_to(demo_dir.resolve())
+    ]
+    if real_data:
+        raise CliError(
+            f"RENO_DATABASE_URL or RENO_MEDIA_ROOT points inside {demo_dir}, "
+            "which each demo run replaces"
+        )
     photos: Path | None = args.photos
+    files: list[tuple[Path, str | None]] | None = None
     if photos is not None:
         if not photos.is_dir():
             raise CliError(f"--photos {photos} is not a folder")
         if photos.resolve().is_relative_to(demo_dir.resolve()):
             raise CliError(f"--photos must be outside {demo_dir}, which each demo run replaces")
-    if demo_dir.exists():
-        shutil.rmtree(demo_dir)  # throwaway: each run starts from nothing
-    demo_dir.mkdir(parents=True)
+        files = photos_in(photos)
+        if not files:
+            raise CliError(f"no files in {photos}")
+        if len(files) > settings.max_items_per_upload:
+            raise CliError(
+                f"too many files: at most {settings.max_items_per_upload} per upload, "
+                f"got {len(files)}"
+            )
+    _reset_demo_dir(demo_dir)
     db_path = demo_dir / "demo.sqlite3"
     demo_settings = settings.model_copy(
         update={
@@ -805,9 +885,8 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
             "media_backend": "local",
         }
     )
-    files = photos_in(photos) if photos is not None else write_sample_photos(demo_dir / "photos")
-    if not files:
-        raise CliError(f"no files in {photos}")
+    if files is None:
+        files = write_sample_photos(demo_dir / "photos")
 
     url = demo_settings.effective_database_url
     _migrate(url)
@@ -877,8 +956,27 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _reset_demo_dir(demo_dir: Path) -> None:
+    """Start the demo folder empty. Only a folder this command made (it holds the marker) is
+    replaced; any other non-empty folder is left alone."""
+    if demo_dir.is_symlink():
+        raise CliError(f"{demo_dir} is a link; remove it so `reno demo` can make its own folder")
+    if demo_dir.exists():
+        if (demo_dir / DEMO_MARKER).is_file():
+            shutil.rmtree(demo_dir)
+        elif any(demo_dir.iterdir()):
+            raise CliError(
+                f"{demo_dir} exists and was not created by `reno demo`; "
+                "move it or delete it yourself"
+            )
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    (demo_dir / DEMO_MARKER).write_text(
+        "Made by `reno demo`. Each run replaces this whole folder.\n", encoding="utf-8"
+    )
+
+
 def _reasons(report: MediaReport) -> str:
-    return "; ".join(f"{Path(r['file']).name}: {r['reason']}" for r in report.rejected[:3])
+    return "; ".join(f"{_plain(Path(r['file']).name)}: {r['reason']}" for r in report.rejected[:3])
 
 
 if __name__ == "__main__":

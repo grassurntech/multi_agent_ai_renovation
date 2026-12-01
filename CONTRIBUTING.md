@@ -35,8 +35,8 @@ All four run in CI and must pass.
 
 ## Commit emails and forks
 
-Upstream CI checks that every commit author email on this repository is a GitHub noreply address
-(`<id>+<name>@users.noreply.github.com`) or a project address. The check runs only when CI runs in
+Upstream CI checks that every commit's author and committer email on this repository is a
+GitHub noreply address (`<id>+<name>@users.noreply.github.com`) or a project address. The check runs only when CI runs in
 `grassurntech/multi_agent_ai_renovation` (`RENO_UPSTREAM_REPO_CHECKS=1`), so **a fork's own CI
 never runs it**: in your fork, commit with any address you like.
 
@@ -46,7 +46,9 @@ address (GitHub → Settings → Emails → "Keep my email addresses private" sh
 
 ```bash
 git config user.email "<id>+<name>@users.noreply.github.com"
-git commit --amend --reset-author --no-edit   # fixes the last commit; rebase for older ones
+git commit --amend --reset-author --no-edit   # fixes the last commit
+# several commits: rewrite every commit since you branched from main
+git rebase origin/main --exec 'git commit --amend --reset-author --no-edit'
 ```
 
 Your personal email then never lands in this public history.

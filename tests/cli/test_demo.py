@@ -189,3 +189,72 @@ def test_missing_key_vars(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert missing_key_vars(models) == missing
+
+
+# --- review findings (Task 7A re-check) ---------------------------------------------------------
+
+
+def test_demo_refuses_a_folder_it_did_not_create(
+    reno: Reno, settings: Settings, offline: None
+) -> None:
+    demo_dir = settings.resolve(DEMO_DIR)
+    demo_dir.mkdir(parents=True)
+    precious = demo_dir / "my-notes.txt"
+    precious.write_text("keep me")
+    result = reno("demo", "--fake")
+    assert result.code == 1
+    assert result.err.count("\n") == 1 and "not created by `reno demo`" in result.err
+    assert precious.read_text() == "keep me"
+
+    # An empty folder is fine, and a folder reno made (it has the marker) is replaced.
+    precious.unlink()
+    assert reno("demo", "--fake").code == 0
+    assert reno("demo", "--fake").code == 0
+
+
+def test_demo_refuses_when_real_data_lives_inside_the_demo_folder(
+    reno: Reno, settings: Settings, offline: None
+) -> None:
+    settings.media_root = settings.resolve(DEMO_DIR) / "media"
+    result = reno("demo", "--fake")
+    assert result.code == 1 and "inside" in result.err
+    assert not (settings.resolve(DEMO_DIR) / "demo.sqlite3").exists()
+
+
+def test_demo_photos_inside_the_demo_folder_is_refused(
+    reno: Reno, settings: Settings, offline: None
+) -> None:
+    inside = settings.resolve(DEMO_DIR) / "photos"
+    result = reno("demo", "--fake", "--photos", str(inside))
+    assert result.code == 1  # not a folder yet, so refused before anything is wiped
+    inside.mkdir(parents=True)
+    result = reno("demo", "--fake", "--photos", str(inside))
+    assert result.code == 1 and "outside" in result.err
+
+
+def test_demo_with_too_many_photos_is_refused_before_anything_is_wiped(
+    reno: Reno, settings: Settings, offline: None, tmp_path: Path
+) -> None:
+    settings.max_items_per_upload = 2
+    assert reno("demo", "--fake").code == 1  # five sample photos > 2
+    photos = tmp_path / "many"
+    photos.mkdir()
+    for n in range(3):
+        (photos / f"{n}.jpg").write_bytes(b"x")
+    result = reno("demo", "--fake", "--photos", str(photos))
+    assert result.code == 1 and "too many files" in result.err
+
+
+def test_demo_restores_build_model_when_a_run_fails(
+    reno: Reno, settings: Settings, offline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("the planner failed")
+
+    from reno_agents.cli import main as cli_main
+
+    monkeypatch.setattr(cli_main, "run_planning", boom)
+    result = reno("demo", "--fake")
+    assert result.code == 1 and "the planner failed" in result.err
+    assert assessor_agent.build_model is _no_real_model
+    assert planner_agent.build_model is _no_real_model

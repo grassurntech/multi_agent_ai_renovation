@@ -4,6 +4,7 @@ Every model is a ``FakeLlm`` patched in for ``build_model``; nothing reaches a p
 """
 
 import json
+import logging
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -282,3 +283,146 @@ def test_bad_usage_exits_2(reno: Reno) -> None:
     assert reno("media", "add", "U-1", "x.jpg", "--phase", "during").code == 2
     assert reno("unit", "create", "U-1", "--label", "L", "--bathrooms", "-1").code == 2
     assert reno().code == 2
+
+
+# --- review findings (Task 7A re-check) ---------------------------------------------------------
+
+
+class _ExplodingLlm(FakeLlm):
+    async def generate_content_async(  # type: ignore[override]
+        self, llm_request: Any, stream: bool = False
+    ) -> Any:
+        raise RuntimeError("provider exploded")
+        yield  # pragma: no cover  (makes this an async generator)
+
+
+def test_settings_error_names_the_variable_but_never_echoes_secrets(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", "weak")
+    monkeypatch.setenv("RENO_SMTP_PASSWORD", "hunter2-not-real")
+    monkeypatch.setenv("RENO_CURRENCY", "dollars")
+    from reno_agents.cli.main import main
+    from reno_agents.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        code = main(["show", "U-1"])
+    finally:
+        get_settings.cache_clear()
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.count("\n") == 1
+    assert "RENO_CURRENCY" in err
+    for secret in ("hunter2-not-real", "weak", "dollars"):
+        assert secret not in err
+
+
+def test_model_failure_is_one_line_without_debug(
+    reno: Reno,
+    models: dict[str, FakeLlm],
+    tmp_path: Path,
+    jpeg: Jpeg,
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert reno("init").code == 0
+    assert reno("unit", "create", "U-9", "--label", "Nine").code == 0
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(jpeg((5, 5, 5)))
+    assert (
+        reno("media", "add", "U-9", str(photo), "--phase", "before", "--room", "Kitchen").code == 0
+    )
+    monkeypatch.setattr(assessor_agent, "build_model", lambda _n: _ExplodingLlm([]))
+    result = reno("assess", "U-9")
+    assert result.code == 1
+    assert result.err.count("\n") == 1, result.err[:500]
+    assert result.err.startswith("reno: error:")
+    assert "Traceback" not in result.err
+    # ADK logs the failure with a traceback of its own; without --debug nothing of that is emitted
+    # (a plain stderr capture can't see log records, so look at the records themselves).
+    noisy = [r for r in caplog.records if r.levelno >= logging.WARNING and r.name != "reno_agents"]
+    assert noisy == [], [(r.name, r.getMessage()[:80]) for r in noisy]
+    assert logging.getLogger("google_adk").level != logging.CRITICAL  # level put back afterwards
+
+
+def test_unit_create_race_gives_the_friendly_duplicate_message(
+    reno: Reno, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from reno_agents.cli import main as cli_main
+
+    assert reno("init").code == 0
+
+    def lost_race(*_a: object, **_k: object) -> None:
+        raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed: units.code"))
+
+    monkeypatch.setattr(cli_main, "create_unit", lost_race)
+    result = reno("unit", "create", "U-5", "--label", "Five")
+    assert result.code == 1
+    assert result.err == "reno: error: a unit with code 'U-5' already exists\n"
+
+
+def test_media_add_notes_an_unknown_room_and_cleans_file_names(
+    reno: Reno, tmp_path: Path, jpeg: Jpeg
+) -> None:
+    assert reno("init").code == 0
+    assert reno("unit", "create", "U-6", "--label", "Six").code == 0
+    good = tmp_path / "garage.jpg"
+    good.write_bytes(jpeg((50, 60, 70)))
+    result = reno("media", "add", "U-6", str(good), "--phase", "before", "--room", "Garage")
+    assert result.code == 0, result.err
+    assert "Garage" in result.out and "stored as 'Other'" in result.out
+
+    nasty = tmp_path / "evil\x1b[31mred.jpg"
+    nasty.write_text("not a photo")
+    shown = reno("media", "add", "U-6", str(nasty), str(good), "--phase", "before")
+    assert shown.code == 0
+    assert "\x1b" not in shown.out
+    assert "\\x1b" in shown.out
+
+
+def test_media_add_reads_only_a_header_of_a_non_media_file(
+    reno: Reno, tmp_path: Path, jpeg: Jpeg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reno_agents.cli import main as cli_main
+
+    assert reno("init").code == 0
+    assert reno("unit", "create", "U-8", "--label", "Eight").code == 0
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 100_000)
+    seen: list[int] = []
+    real = cli_main.ingest_file
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(len(kwargs["data"]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli_main, "ingest_file", spy)
+    result = reno("media", "add", "U-8", str(big), "--phase", "before")
+    assert result.code == 1 and "unsupported file type" in result.out
+    assert seen and max(seen) < 100
+
+
+def test_too_many_files_is_one_line_exit_1(reno: Reno, settings: Settings, tmp_path: Path) -> None:
+    settings.max_items_per_upload = 2
+    assert reno("init").code == 0
+    assert reno("unit", "create", "U-3", "--label", "Three").code == 0
+    result = reno("media", "add", "U-3", "a.jpg", "b.jpg", "c.jpg", "--phase", "before")
+    assert result.code == 1
+    assert result.err == "reno: error: too many files: at most 2 per upload, got 3\n"
+
+
+def test_database_behind_in_revision_says_run_init(reno: Reno, settings: Settings) -> None:
+    from alembic import command
+
+    from reno_agents.cli import main as cli_main
+
+    assert reno("init").code == 0
+    command.downgrade(cli_main._alembic_config(settings.effective_database_url), "0002")
+    result = reno("show", "U-1")
+    assert result.code == 1
+    assert "revision 0002" in result.err and "reno init" in result.err
+    assert reno("init").code == 0  # init brings it forward again
