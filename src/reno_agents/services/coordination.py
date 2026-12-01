@@ -537,7 +537,9 @@ def link_procurement_line(
       PO, and its unfinished tasks wait for the item's lead time from ``today``. The planned dates
       are not re-scheduled; the daily run's projection shows the effect. A price rise that would
       need the asset manager under the change-request rule (the live lines' new total against
-      baseline v1) is refused, so a low estimate can't bypass the approval.
+      baseline v1) is refused, so a low estimate can't bypass the approval. Any other price
+      change writes a new baseline version (same dates, the live lines' total), so a later
+      change request counts it.
     - Any other stage: ``ValueError`` (an awaiting scope must not change under the approver).
 
     The item must be measured in the line's unit, and the new total must fit the database.
@@ -545,6 +547,7 @@ def link_procurement_line(
     two concurrent links can't both draft a PO.
     """
     line = _scope_line(s, scope_line_id)
+    s.flush()  # the locked re-read below would overwrite unflushed changes to this line
     s.scalars(
         select(ScopeLine)
         .where(ScopeLine.id == line.id)
@@ -580,6 +583,7 @@ def link_procurement_line(
         _require_within_change_limit(s, unit.id, line, cost.total, settings)
     estimate = line.pm_estimate
     difference = to_money(cost.materials - estimate) if estimate is not None else None
+    old_total = line.total
 
     # Everything is valid: write.
     line.primary_sku = item.sku
@@ -593,6 +597,8 @@ def link_procurement_line(
     line.flags = with_flag(flags, FLAG_ESTIMATE_CHANGED, bool(difference))
     s.flush()
     if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
+        if cost.total != old_total:
+            _rebaseline_to_live_total(s, unit.id)
         _draft_pos(s, unit.id, [line], {item.sku: item})
         ready = today + timedelta(days=item.lead_time_days)
         for task in s.scalars(select(Task).where(Task.scope_line_id == line.id)):
@@ -1077,23 +1083,44 @@ def _require_within_change_limit(
     baselines = _baselines(s, unit_id)
     if not baselines:
         raise ValueError(f"unit {unit_id!r} has no baseline to change")
-    live = s.scalars(
-        select(ScopeLine).where(
-            ScopeLine.unit_id == unit_id,
-            ScopeLine.included.is_(True),
-            ScopeLine.status.in_(_LIVE_LINE),
-        )
-    ).all()
-    current = sum((ln.total for ln in live if ln.id != line.id), Decimal("0"))
+    current = sum((ln.total for ln in _live_lines(s, unit_id) if ln.id != line.id), Decimal("0"))
     new_total = to_money(current + new_line_total)
     original = baselines[0].approved_budget
     if change_request_needs_asset_manager(
         original, new_total, settings.approval_threshold, settings.change_request_pct
     ):
         raise ValueError(
-            f"linking this item raises the scope to {new_total}, which needs the asset manager; "
-            "submit the work as a change request instead"
+            f"linking this item raises the scope to {new_total}, which needs the asset "
+            "manager's approval; linking cannot ask for it yet"
         )
+
+
+def _rebaseline_to_live_total(s: Session, unit_id: str) -> Baseline:
+    """A new baseline version: the latest one's dates, the live lines' total as its budget."""
+    baselines = _baselines(s, unit_id)
+    latest = baselines[-1]
+    baseline = Baseline(
+        unit_id=unit_id,
+        version=latest.version + 1,
+        start_on=baselines[0].start_on,
+        planned_finish=latest.planned_finish,
+        approved_budget=to_money(sum((ln.total for ln in _live_lines(s, unit_id)), Decimal("0"))),
+    )
+    s.add(baseline)
+    s.flush()
+    return baseline
+
+
+def _live_lines(s: Session, unit_id: str) -> list[ScopeLine]:
+    return list(
+        s.scalars(
+            select(ScopeLine).where(
+                ScopeLine.unit_id == unit_id,
+                ScopeLine.included.is_(True),
+                ScopeLine.status.in_(_LIVE_LINE),
+            )
+        )
+    )
 
 
 def _require_costable(unit: Unit) -> None:

@@ -1643,7 +1643,7 @@ def test_impossible_change_request_schedule_refused_before_approval_written(
 # --- Task 3 review follow-ups --------------------------------------------------------------------
 
 
-def test_link_over_the_change_limit_needs_a_change_request(
+def test_link_over_the_change_limit_is_refused(
     session: Session,
     unit: Unit,
     planned: dict[str, ScopeLine],
@@ -1664,11 +1664,12 @@ def test_link_over_the_change_limit_needs_a_change_request(
     )
     odd = planned["odd"]
     pos_before = len(_pos(session, unit))
-    with pytest.raises(ValueError, match="change request"):
+    with pytest.raises(ValueError, match="asset manager"):
         link_procurement_line(
             session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
         )
     assert odd.procurement_needed and odd.total == Decimal("1.00")
+    assert len(_baselines(session, unit)) == 1
     assert len(_pos(session, unit)) == pos_before
     assert _activity(session, unit) == []
 
@@ -1808,3 +1809,38 @@ def test_task_status_refuses_an_inactive_pm(
     with pytest.raises(PermissionError):
         set_task_status(session, task.id, "done", actor_id=pm.id, today=TODAY)
     assert task.status == "not_started"
+
+
+def test_allowed_link_rebaselines_so_a_later_change_request_counts_it(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    submit_scope(
+        session,
+        unit.id,
+        _selection(planned, odd_estimate="300"),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    for po in _pos(session, unit):
+        sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    later = TODAY + timedelta(days=1)
+    # +229.00 on 2972.00 (7.7 %) is within the limit: allowed, and it becomes baseline v2.
+    link_procurement_line(
+        session, planned["odd"].id, "APL-002", actor_id=pm.id, today=later, ref=ref,
+        settings=settings,
+    )  # fmt: skip
+    v1, v2 = _baselines(session, unit)
+    assert (v1.approved_budget, v2.approved_budget) == (Decimal("2972.00"), Decimal("3201.00"))
+    assert (v2.start_on, v2.planned_finish) == (v1.start_on, v1.planned_finish)
+    # +204.00 more is 14.6 % over v1 in all: the change request waits for the asset manager.
+    approval = submit_change_request(
+        session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=later
+    )
+    assert approval.decision == "pending" and approval.total == Decimal("3405.00")
