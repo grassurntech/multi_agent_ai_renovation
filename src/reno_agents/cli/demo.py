@@ -97,7 +97,9 @@ class DemoLlm(BaseLlm):
         ]
         if any(_MEDIA_LABEL.match(t) for t in texts):
             answer: dict[str, Any] = _assess(texts)
-        elif any(t.startswith("Issues found across batches") for t in texts):
+        elif any(t.startswith("Issues found") for t in texts):
+            # The assessor's consolidation call (``services.assessment._listing``): "Issues found
+            # in this inspection ..." plus, on a re-run, the issues a person kept.
             answer = {"groups": []}  # the demo's rooms never describe the same problem
         elif any(t.startswith("ISSUES (") for t in texts):
             answer = _plan(texts)
