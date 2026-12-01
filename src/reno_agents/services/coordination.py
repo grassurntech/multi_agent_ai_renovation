@@ -1,9 +1,9 @@
 """Coordination: the roadmap on approval, POs, tracking, change requests and the QA hand-off.
 
 Every number is computed here in code: tasks and their hours from the labor rates, the schedule
-from ``build_schedule``, PO amounts from the inventory, change-request prices from ``line_cost``
-and the re-approval rule from ``change_request_needs_asset_manager``. Stage changes go only
-through ``apply_event``.
+from ``build_schedule``, PO amounts from the approved line's price, change-request prices from
+``line_cost`` and the re-approval rule from ``change_request_needs_asset_manager``. Stage changes
+go only through ``apply_event``; other human actions on a unit are ``activity`` rows.
 
 These functions flush but never commit: the caller (or the job worker) owns the transaction.
 
@@ -51,7 +51,9 @@ from reno_agents.domain.lifecycle import TransitionContext
 from reno_agents.domain.tiers import apply_floor
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.jobs.queue import enqueue
+from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
+from reno_agents.services.activity import log_activity
 from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
@@ -61,8 +63,10 @@ from reno_agents.services.planning import (
     MAX_SCOPE_TOTAL,
     PM_ROLE,
     clean_text,
+    issue_room,
     norm_unit,
     unit_mismatch,
+    with_flag,
 )
 from reno_agents.services.units import apply_event
 
@@ -79,8 +83,14 @@ INVOICE_REF_MAX = 64
 QA_JOB_KIND = "qa_unit"
 # Set on an approved line whose SKU is no longer in the inventory file: no PO, no lead time.
 FLAG_ITEM_MISSING = "item_not_in_inventory"
+# Set when a procurement-needed line is linked to an item whose price differs from the PM's
+# estimate; the activity row holds the difference.
+FLAG_ESTIMATE_CHANGED = "estimate_changed"
+# Costs are recorded while the work runs and while QA waits; not before, nor after QA (TD-014).
+_COSTABLE_STAGES = (Stage.IN_PROGRESS, Stage.COMPLETE)
 
 _HOURS_STEP = Decimal("0.000001")  # DecimalType stores at most 6 decimal places
+_PRICE_STEP = _HOURS_STEP
 _APPROVED_DECISIONS = ("auto", "approved")
 _LIVE_LINE = ("approved", "done")
 
@@ -91,6 +101,9 @@ class ChangeLine:
 
     ``estimate`` is the materials estimate, required when no approved item fits (the group is
     ``None`` or not in the catalog) and refused otherwise, as at scope submission.
+    ``room`` is required when ``issue_id`` is ``None`` and is mapped onto intake's room list, so
+    ``mark_work_complete`` asks for after media there too. A line for an issue takes the issue's
+    room and ignores this one (TD-014).
     """
 
     issue_id: str | None
@@ -101,6 +114,7 @@ class ChangeLine:
     qty_unit: str
     tier: Tier
     estimate: Decimal | None
+    room: str | None = None
 
 
 # --- the roadmap on approval -------------------------------------------------------------------
@@ -171,18 +185,12 @@ def _add_line_tasks(
     tasks = []
     for line in lines:
         line.status = "approved"
-        labor = ref.labor.get(line.task_code) if line.task_code else None
-        hours = MIN_TASK_HOURS
-        if labor is not None:
-            raw = labor.typical_hours_per_unit * line.measured_qty
-            hours = max(MIN_TASK_HOURS, raw.quantize(_HOURS_STEP, rounding=ROUND_CEILING))
-        item = _line_item(line, items)
-        ready = approved_on + timedelta(days=item.lead_time_days) if item is not None else None
+        trade, hours, ready = _task_plan(line, _line_item(line, items), approved_on, ref)
         task = Task(
             id=new_id(),
             unit_id=unit_id,
             scope_line_id=line.id,
-            trade=labor.trade if labor is not None else DEFAULT_TRADE,
+            trade=trade,
             hours=hours,
             remaining_hours=hours,
             status="not_started",
@@ -193,6 +201,51 @@ def _add_line_tasks(
         s.add(task)
         tasks.append(task)
     return tasks
+
+
+def _task_plan(
+    line: ScopeLine, item: InventoryItem | None, approved_on: date, ref: Reference
+) -> tuple[str, Decimal, date | None]:
+    """A line's task: its trade, its hours from the labor rate and its materials-ready date."""
+    labor = ref.labor.get(line.task_code) if line.task_code else None
+    hours = MIN_TASK_HOURS
+    if labor is not None:
+        raw = labor.typical_hours_per_unit * line.measured_qty
+        hours = max(MIN_TASK_HOURS, raw.quantize(_HOURS_STEP, rounding=ROUND_CEILING))
+    ready = approved_on + timedelta(days=item.lead_time_days) if item is not None else None
+    return (labor.trade if labor is not None else DEFAULT_TRADE), hours, ready
+
+
+def check_schedule(
+    lines: Sequence[ScopeLine],
+    *,
+    start: date,
+    settings: Settings,
+    ref: Reference,
+    skus: Mapping[str, str] | None = None,
+    keep: Sequence[Task] = (),
+) -> None:
+    """Raise ``ValueError`` now if ``lines`` could not be scheduled from ``start``. Writes nothing.
+
+    Plans the tasks ``on_scope_approved`` or ``apply_change_request`` would add for ``lines``,
+    together with the unfinished tasks in ``keep``, exactly as they would (TD-014: an impossible
+    schedule used to raise only after the approval was written). ``skus`` overrides a line's item
+    by line id, for swaps not yet applied.
+    """
+    items = _known_items(ref)
+    planned = [ScheduleTask(t.id, t.trade, t.remaining_hours, t.materials_ready) for t in keep]
+    for n, line in enumerate(lines):
+        sku = (skus or {}).get(line.id) if line.id is not None else None
+        item = items.get(sku) if sku else _line_item(line, items)
+        trade, hours, ready = _task_plan(line, item, start, ref)
+        planned.append(ScheduleTask(f"new-line-{n}", trade, hours, ready))
+    if planned:
+        build_schedule(
+            planned,
+            start,
+            WorkCalendar(settings.workdays, settings.holidays),
+            settings.hours_per_day,
+        )
 
 
 def _schedule(tasks: Sequence[Task], start: date, settings: Settings) -> date:
@@ -213,7 +266,11 @@ def _schedule(tasks: Sequence[Task], start: date, settings: Settings) -> date:
 def _draft_pos(
     s: Session, unit_id: str, lines: Sequence[ScopeLine], items: Mapping[str, InventoryItem]
 ) -> list[PurchaseOrder]:
-    """One draft PO per supplier for the lines priced from inventory."""
+    """One draft PO per supplier for the lines priced from inventory.
+
+    The supplier comes from the item; the price is the approved line's own ``materials`` over its
+    ``purchase_qty``, not the item's current ``unit_cost``, which may have changed since (TD-014).
+    """
     by_supplier: dict[str, list[tuple[ScopeLine, InventoryItem]]] = {}
     for line in lines:
         if line.procurement_needed or line.primary_sku is None or line.purchase_qty is None:
@@ -226,7 +283,7 @@ def _draft_pos(
     pos = []
     for supplier in sorted(by_supplier):
         rows = [
-            (line, item, line.purchase_qty, to_money(item.unit_cost * line.purchase_qty))
+            (line, item, line.purchase_qty, line.materials)
             for line, item in by_supplier[supplier]
             if line.purchase_qty is not None
         ]
@@ -244,7 +301,7 @@ def _draft_pos(
                 scope_line_id=line.id,
                 sku=item.sku,
                 qty=qty,
-                unit_cost=item.unit_cost,
+                unit_cost=(amount / qty).quantize(_PRICE_STEP, rounding=ROUND_HALF_UP),
                 amount=amount,
             )
             for line, item, qty, amount in rows
@@ -335,10 +392,13 @@ def record_cost(
 ) -> CostEntry:
     """The unit's PM records an actual cost (materials or labor) against an approved line.
 
-    ``amount`` must be greater than 0 and is stored to the cent.
+    ``amount`` must be greater than 0 and is stored to the cent. ``ValueError`` unless the unit
+    is in progress or complete: a late invoice after QA or hand-off is refused (TD-014).
     """
     line = _scope_line(s, scope_line_id)
-    _require_unit_pm(s, _unit(s, line.unit_id), actor_id)
+    unit = _unit(s, line.unit_id)
+    _require_unit_pm(s, unit, actor_id)
+    _require_costable(unit)
     _require_live_line(line)
     entry = CostEntry(
         scope_line_id=line.id,
@@ -365,7 +425,8 @@ def record_invoice(
 
     ``ValueError`` unless the split is in whole cents and sums exactly to ``total``, every line
     belongs to the same unit, and this invoice has not already been recorded for this kind of
-    cost on that unit. Nothing is written unless everything is valid.
+    cost on that unit, and the unit is in progress or complete (TD-014). Nothing is written unless
+    everything is valid.
     """
     ref_text = _invoice_ref(invoice_ref)
     if ref_text is None:
@@ -383,6 +444,7 @@ def record_invoice(
         raise ValueError("every line of an invoice split must belong to the same unit")
     unit = _unit(s, lines[0].unit_id)
     _require_unit_pm(s, unit, actor_id)
+    _require_costable(unit)
     for line in lines:
         _require_live_line(line)
     already = s.scalars(
@@ -414,16 +476,20 @@ def record_invoice(
 
 
 def set_installed_item(
-    s: Session, scope_line_id: str, sku: str, *, today: date, ref: Reference
+    s: Session, scope_line_id: str, sku: str, *, actor_id: str, today: date, ref: Reference
 ) -> ScopeLine:
-    """Record the item actually installed on an approved line. Returns the line.
+    """The unit's PM records the item actually installed on an approved line. Returns the line.
 
     The SKU must be an approved item, active on ``today``, in the line's substitution group;
-    anything else ``ValueError("... needs a change request")``.
+    anything else ``ValueError("... needs a change request")``. ``PermissionError`` unless
+    ``actor_id`` is the unit's PM. Each change is an ``installed_item_set`` activity row: QA
+    trusts this record as the PM's swap, so it names who made it (ADV2-L4).
     """
     line = _scope_line(s, scope_line_id)
+    unit = _unit(s, line.unit_id)
+    _require_unit_pm(s, unit, actor_id)
     _require_live_line(line)
-    stage = Stage(_unit(s, line.unit_id).stage)
+    stage = Stage(unit.stage)
     if stage not in (Stage.APPROVED, Stage.IN_PROGRESS):
         raise ValueError(f"the installed item cannot change while the unit is {stage.value}")
     allowed = (
@@ -435,8 +501,98 @@ def set_installed_item(
         raise ValueError(
             f"{sku!r} is not an approved item in this line's group; it needs a change request"
         )
+    previous = line.installed_sku
     line.installed_sku = sku
     s.flush()
+    log_activity(
+        s,
+        unit.id,
+        actor_id=actor_id,
+        action="installed_item_set",
+        detail={"scope_line_id": line.id, "sku": sku, "previous_sku": previous},
+    )
+    return line
+
+
+def link_procurement_line(
+    s: Session,
+    scope_line_id: str,
+    sku: str,
+    *,
+    actor_id: str,
+    today: date,
+    ref: Reference,
+    settings: Settings,
+) -> ScopeLine:
+    """The unit's PM links a procurement-needed line to an inventory item. Returns the line.
+
+    For when an admin adds the item the line was waiting for (TD-013). ``sku`` must be active on
+    ``today``. The line becomes priced from inventory: ``primary_sku``, its group, purchase
+    quantity, materials and total come from ``line_cost``. The PM's estimate is kept, and the
+    ``estimate_changed`` flag is set when the new materials differ from it (the activity row
+    holds the difference).
+
+    - On a ``planned`` unit the line must be proposed; it is only repriced.
+    - On an ``approved`` or ``in_progress`` unit the line must be approved. It also gets a draft
+      PO, and its unfinished tasks wait for the item's lead time from ``today``.
+    - Any other stage: ``ValueError`` (an awaiting scope must not change under the approver).
+
+    ``PermissionError`` unless ``actor_id`` is the unit's PM. ``settings`` is accepted for a
+    uniform call from the web app; linking needs none of it.
+    """
+    del settings
+    line = _scope_line(s, scope_line_id)
+    unit = _unit(s, line.unit_id)
+    _require_unit_pm(s, unit, actor_id)
+    stage = Stage(unit.stage)
+    if stage is Stage.PLANNED:
+        if line.status != "proposed" or line.is_change_request:
+            raise ValueError(f"scope line {line.id!r} is not a proposed line")
+    elif stage in (Stage.APPROVED, Stage.IN_PROGRESS):
+        if line.status != "approved" or not line.included:
+            raise ValueError(f"scope line {line.id!r} is not an approved line")
+    else:
+        raise ValueError(f"a line cannot be linked while the unit is {stage.value}")
+    if not line.procurement_needed:
+        raise ValueError(f"scope line {line.id!r} is not a procurement-needed line")
+    item = {i.sku: i for i in ref.catalog.active(today)}.get(sku) if isinstance(sku, str) else None
+    if item is None:
+        raise ValueError(f"{sku!r} is not an active approved item")
+    labor = ref.labor.get(line.task_code) if line.task_code else None
+    cost = line_cost(line.measured_qty, item, labor)
+    estimate = line.pm_estimate
+    difference = cost.materials - estimate if estimate is not None else None
+
+    # Everything is valid: write.
+    line.primary_sku = item.sku
+    line.substitution_group = item.substitution_group
+    line.fallback_skus = []
+    line.fallback_shortfall = 0
+    line.procurement_needed = False
+    line.purchase_qty = cost.purchase_qty
+    line.materials, line.labor, line.total = cost.materials, cost.labor, cost.total
+    flags = with_flag(line.flags, FLAG_UNIT_MISMATCH, unit_mismatch(line.qty_unit, item, labor))
+    line.flags = with_flag(flags, FLAG_ESTIMATE_CHANGED, bool(difference))
+    s.flush()
+    if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
+        _draft_pos(s, unit.id, [line], {item.sku: item})
+        ready = today + timedelta(days=item.lead_time_days)
+        for task in s.scalars(select(Task).where(Task.scope_line_id == line.id)):
+            if task.status != "done":
+                task.materials_ready = ready
+    log_activity(
+        s,
+        unit.id,
+        actor_id=actor_id,
+        action="procurement_line_linked",
+        detail={
+            "scope_line_id": line.id,
+            "sku": item.sku,
+            "pm_estimate": estimate,
+            "materials": cost.materials,
+            "difference": difference,
+        },
+    )
     return line
 
 
@@ -448,21 +604,27 @@ def set_task_status(
     task_id: str,
     status: str,
     *,
+    actor_id: str,
     today: date,
     remaining_hours: Decimal | None = None,
 ) -> Task:
-    """Update a task while its unit is in progress. Returns the task.
+    """The unit's PM updates a task while the unit is in progress. Returns the task.
 
     ``blocked`` starts a blocking episode (``blocked_since``) unless one is open; any other
     status ends it. ``done`` sets ``done_on`` and zero remaining hours, and marks the line
     ``done`` once all its tasks are done; reopening a task reopens its line.
+    ``PermissionError`` unless ``actor_id`` is the unit's PM; each update is a
+    ``task_status_set`` activity row (ADV2-L4). Remaining hours over ``MAX_REMAINING_HOURS`` are
+    refused, not clamped (TD-014).
     """
     task = s.get(Task, task_id) if isinstance(task_id, str) else None
     if task is None:
         raise LookupError(f"task {task_id!r} not found")
+    unit = _unit(s, task.unit_id)
+    _require_unit_pm(s, unit, actor_id)
     if status not in TASK_STATUSES:
         raise ValueError(f"unknown task status {status!r}")
-    if Stage(_unit(s, task.unit_id).stage) is not Stage.IN_PROGRESS:
+    if Stage(unit.stage) is not Stage.IN_PROGRESS:
         raise ValueError("tasks can only be updated while the unit is in progress")
     remaining = None
     if remaining_hours is not None:
@@ -470,10 +632,12 @@ def set_task_status(
             not isinstance(remaining_hours, Decimal)
             or not remaining_hours.is_finite()
             or remaining_hours < 0
-            or remaining_hours > MAX_REMAINING_HOURS
         ):
             raise ValueError("remaining hours must be a finite, non-negative Decimal")
+        if remaining_hours > MAX_REMAINING_HOURS:
+            raise ValueError(f"remaining hours cannot be more than {MAX_REMAINING_HOURS}")
         remaining = remaining_hours.quantize(_HOURS_STEP, rounding=ROUND_HALF_UP)
+    previous = task.status
 
     if status == "blocked":
         if task.blocked_since is None:
@@ -499,6 +663,18 @@ def set_task_status(
     elif line.status == "done":
         line.status = "approved"
     s.flush()
+    log_activity(
+        s,
+        unit.id,
+        actor_id=actor_id,
+        action="task_status_set",
+        detail={
+            "task_id": task.id,
+            "status": status,
+            "previous_status": previous,
+            "remaining_hours": task.remaining_hours,
+        },
+    )
     return task
 
 
@@ -556,6 +732,9 @@ def submit_change_request(
     needs_am = change_request_needs_asset_manager(
         original, new_total, settings.approval_threshold, settings.change_request_pct
     )
+    check_schedule(
+        priced, start=today, settings=settings, ref=ref, keep=_unfinished_tasks(s, unit_id)
+    )
 
     approval = Approval(
         id=new_id(),
@@ -604,7 +783,15 @@ def decide_change_request(
     if approval.requested_by == approver_id:
         raise PermissionError("an asset manager cannot decide their own change request")
     if approve:
-        _require_applicable(s, approval)  # validate before the decision is written
+        # Validate, the schedule included, before the decision is written.
+        lines, _ = _require_applicable(s, approval)
+        check_schedule(
+            lines,
+            start=today,
+            settings=settings,
+            ref=ref,
+            keep=_unfinished_tasks(s, approval.unit_id),
+        )
     approval.decision = "approved" if approve else "rejected"
     approval.decided_by = approver_id
     approval.decided_at = utcnow()
@@ -634,11 +821,7 @@ def apply_change_request(
     items = _known_items(ref)
     _add_line_tasks(s, approval.unit_id, lines, items, approved_on=approved_on, ref=ref)
     s.flush()
-    remaining = sorted(
-        s.scalars(select(Task).where(Task.unit_id == approval.unit_id, Task.status != "done")),
-        key=lambda t: t.id,
-    )
-    finish = _schedule(remaining, approved_on, settings)
+    finish = _schedule(_unfinished_tasks(s, approval.unit_id), approved_on, settings)
     latest = baselines[-1]
     baseline = Baseline(
         unit_id=approval.unit_id,
@@ -683,6 +866,11 @@ def _change_line(
         issue = issues.get(cl.issue_id) if isinstance(cl.issue_id, str) else None
         if issue is None:
             raise ValueError(f"issue {cl.issue_id!r} is not an open issue of this unit")
+    room: str | None = issue_room(issue) if issue is not None else None
+    if issue is None:
+        room = normalize_room(cl.room) if isinstance(cl.room, str) else None
+        if room is None:
+            raise ValueError("a change line with no issue needs a room")
     description = clean_text(cl.description or "")[:DESCRIPTION_MAX]
     if not description:
         raise ValueError("a change line needs a description")
@@ -722,6 +910,7 @@ def _change_line(
     return ScopeLine(
         unit_id=unit_id,
         issue_id=issue.id if issue is not None else None,
+        room=room,
         tier=tier.value,
         description=description,
         task_code=task_code,
@@ -752,8 +941,9 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     """The unit's PM marks the work complete; QA is queued. Returns the new stage.
 
     Every room with approved scope needs at least one ``after`` photo or video first; otherwise
-    ``GuardFailed`` names the rooms still missing one. ``ValueError`` while a change request
-    waits for the asset manager: decide it first.
+    ``GuardFailed`` names the rooms still missing one. A line's room is its issue's room, or the
+    room given on a change line with no issue (TD-014); rooms are compared on intake's room list.
+    ``ValueError`` while a change request waits for the asset manager: decide it first.
     """
     unit = _unit(s, unit_id)
     _require_unit_pm(s, unit, pm_id)
@@ -766,20 +956,17 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     ).first()
     if waiting is not None:
         raise ValueError("a change request is waiting for the asset manager; decide it first")
-    issue_ids = {
-        line.issue_id
-        for line in s.scalars(
-            select(ScopeLine).where(
-                ScopeLine.unit_id == unit_id,
-                ScopeLine.included.is_(True),
-                ScopeLine.status.in_(_LIVE_LINE),
-            )
+    live = s.scalars(
+        select(ScopeLine).where(
+            ScopeLine.unit_id == unit_id,
+            ScopeLine.included.is_(True),
+            ScopeLine.status.in_(_LIVE_LINE),
         )
-        if line.issue_id is not None
-    }
-    rooms = (
-        set(s.scalars(select(Issue.room).where(Issue.id.in_(issue_ids)))) if issue_ids else set()
-    )
+    ).all()
+    issue_ids = {line.issue_id for line in live if line.issue_id is not None}
+    rooms = {line.room for line in live if line.issue_id is None and line.room is not None}
+    if issue_ids:
+        rooms |= set(s.scalars(select(Issue.room).where(Issue.id.in_(issue_ids))))
     covered = {
         _room_key(room)
         for room in s.scalars(
@@ -787,7 +974,9 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
         )
         if room is not None
     }
-    missing = frozenset(room for room in rooms if _room_key(room) not in covered)
+    missing = frozenset(
+        normalize_room(room) or "Other" for room in rooms if _room_key(room) not in covered
+    )
     stage = apply_event(
         s,
         unit_id,
@@ -862,6 +1051,17 @@ def _require_unit_pm(s: Session, unit: Unit, user_id: str) -> None:
         raise PermissionError("only the unit's PM can do this")
 
 
+def _require_costable(unit: Unit) -> None:
+    stage = Stage(unit.stage)
+    if stage not in _COSTABLE_STAGES:
+        raise ValueError(f"costs cannot be recorded while the unit is {stage.value}")
+
+
+def _unfinished_tasks(s: Session, unit_id: str) -> list[Task]:
+    tasks = s.scalars(select(Task).where(Task.unit_id == unit_id, Task.status != "done"))
+    return sorted(tasks, key=lambda t: t.id)
+
+
 def _require_live_line(line: ScopeLine) -> None:
     if line.status not in _LIVE_LINE or not line.included:
         raise ValueError(f"scope line {line.id!r} is not an approved line")
@@ -914,4 +1114,5 @@ def _invoice_ref(text: str | None) -> str | None:
 
 
 def _room_key(room: str) -> str:
-    return " ".join(room.split()).casefold()
+    """Rooms match on intake's room list: a stored ``living room`` is the media's ``Living``."""
+    return (normalize_room(room) or "Other").casefold()

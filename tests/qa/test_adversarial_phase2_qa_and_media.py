@@ -237,7 +237,6 @@ def in_progress(session: Session, store: LocalMediaStore) -> tuple[Unit, str]:
     return unit, pm.id
 
 
-@_xfail("ADV2-M2", "normalize_room maps 'Living room' to 'Other', so the guard never passes")
 def test_after_media_through_intake_can_complete_a_free_text_room(
     session: Session,
     store: LocalMediaStore,
@@ -297,7 +296,6 @@ def test_same_file_as_before_and_after_is_recorded_as_after(
 # --- ADV2-L4: set_installed_item has no actor -------------------------------------------------
 
 
-@_xfail("ADV2-L4", "set_installed_item (QA's 'recorded swap') takes no actor: no PM check/audit")
 def test_recording_a_swap_needs_the_units_pm() -> None:
     for fn in (coordination.set_installed_item, coordination.set_task_status):
         params = inspect.signature(fn).parameters

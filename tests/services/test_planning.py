@@ -1099,6 +1099,87 @@ def test_submit_in_wrong_stage_writes_nothing(
     assert len(_approvals(session, assessed)) == 1
 
 
+# --- scope rules (TD-017: a scope QA can never check is refused) --------------------------------
+
+
+def _nothing_written(s: Session, unit: Unit) -> None:
+    s.refresh(unit)
+    assert unit.stage == Stage.PLANNED
+    assert _approvals(s, unit) == []
+    events = s.scalars(select(StageEvent).where(StageEvent.unit_id == unit.id)).all()
+    assert Event.SCOPE_SUBMITTED.value not in {e.event for e in events}
+
+
+def test_empty_scope_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    with pytest.raises(ValueError, match="scope is empty"):
+        submit_scope(
+            session,
+            assessed.id,
+            _select(),
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    _nothing_written(session, assessed)
+    assert all(line.included for line in planned.values())
+
+
+def test_zero_total_scope_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    odd = planned["odd"]  # procurement-needed, no labor: an estimate of 0 makes a $0 scope
+    with pytest.raises(ValueError, match="scope total must be greater than 0"):
+        submit_scope(
+            session,
+            assessed.id,
+            _select(odd, estimates={odd.id: Decimal("0")}),
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    _nothing_written(session, assessed)
+    assert odd.pm_estimate is None and odd.total == Decimal("0")
+    # A $0 line is fine as part of a scope that costs something.
+    stage = submit_scope(
+        session,
+        assessed.id,
+        _select(planned["paint"], odd, estimates={odd.id: Decimal("0")}),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert stage is Stage.APPROVED
+
+
+def test_planned_lines_carry_their_issues_normalised_room(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+) -> None:
+    living = _issue(session, assessed, room="living room")
+    left_out = _issue(session, assessed, room="Bath 1", category="other")
+    lines = _plan(session, assessed, settings, ref, model_override, _line(living.id))
+    rooms = {line.issue_id: line.room for line in lines}
+    assert rooms == {living.id: "Living", left_out.id: "Bath 1"}
+
+
 # --- decide_am_approval ------------------------------------------------------------------------
 
 

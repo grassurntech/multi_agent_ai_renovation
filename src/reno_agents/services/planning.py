@@ -9,7 +9,7 @@ These functions flush but never commit: the caller (or the job worker) owns the 
 """
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -34,6 +34,7 @@ from reno_agents.domain.lifecycle import InvalidTransition, TransitionContext, a
 from reno_agents.domain.tiers import apply_floor
 from reno_agents.inventory.schema import InventoryItem, LaborRate
 from reno_agents.jobs.worker import WorkerContext, register
+from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
 from reno_agents.services.units import apply_event
 
@@ -226,6 +227,7 @@ def _priced_line(
     return ScopeLine(
         unit_id=unit_id,
         issue_id=issue.id,
+        room=issue_room(issue),
         tier=_tier(out.tier, issue, ref).value,
         description=(clean_text(out.description) or issue.description)[:DESCRIPTION_MAX],
         task_code=task_code,
@@ -257,6 +259,7 @@ def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
     return ScopeLine(
         unit_id=unit_id,
         issue_id=issue.id,
+        room=issue_room(issue),
         tier=_tier(start, issue, ref).value,
         description=issue.description[:DESCRIPTION_MAX],
         task_code=None,
@@ -281,6 +284,11 @@ def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
 
 def _tier(proposed: Tier, issue: Issue, ref: Reference) -> Tier:
     return apply_floor(proposed, issue.severity, ref.tier_rules)
+
+
+def issue_room(issue: Issue) -> str:
+    """The issue's room on intake's fixed list, so a line's room matches the media rooms."""
+    return normalize_room(issue.room) or "Other"
 
 
 def _issue_qty(issue: Issue) -> Decimal | None:
@@ -329,6 +337,9 @@ def submit_scope(
     included procurement-needed line needs an estimate (``MissingEstimate``), and estimates are
     only for procurement-needed lines.
     ``actor_id`` must be an active PM, and the unit's own PM when it has one (``PermissionError``).
+    A scope QA could never check is refused: ``ValueError("scope is empty")`` when no line is
+    included, ``ValueError("scope total must be greater than 0")`` for a $0 total (TD-017). So is
+    a scope whose roadmap cannot be scheduled from ``today`` (TD-014).
     A total strictly over ``settings.approval_threshold`` waits for the asset manager.
     """
     unit = _unit(s, unit_id)
@@ -350,6 +361,8 @@ def submit_scope(
     for line_id in (*included, *selection.swaps, *selection.estimates):
         if not isinstance(line_id, str) or line_id not in lines:
             raise ValueError(f"{line_id!r} is not a proposed line of this unit")
+    if not included:
+        raise ValueError("scope is empty")
 
     approved_items = {item.sku: item for item in ref.catalog.active(today)}
     costs: dict[str, LineCost] = {}
@@ -374,8 +387,17 @@ def submit_scope(
     total = to_money(
         sum((costs[i].total if i in costs else lines[i].total for i in included), Decimal("0"))
     )
+    if total <= 0:
+        raise ValueError("scope total must be greater than 0")
     if total > MAX_SCOPE_TOTAL:
         raise ValueError(f"scope total {total} is too large to store")
+    _check_roadmap(
+        [lines[i] for i in sorted(included)],
+        start=today,
+        settings=settings,
+        ref=ref,
+        skus=selection.swaps,
+    )
 
     # Everything is valid: write.
     for line_id, cost in costs.items():
@@ -391,7 +413,7 @@ def submit_scope(
         line.primary_sku = sku
         line.fallback_skus = [other for other in options if other != sku]  # new list: JSON column
         mismatch = unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
-        line.flags = _with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
+        line.flags = with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
     for line in lines.values():
         line.included = line.id in included
         if not line.included:
@@ -439,7 +461,8 @@ def decide_am_approval(
 
     Raises ``PermissionError`` unless the approver is an active user with the ``asset_manager``
     role who did not request this approval, and ``LookupError`` if the unit has no pending scope
-    approval. An approval builds the roadmap (tasks, schedule, baseline, draft POs) from ``today``.
+    approval. An approval builds the roadmap (tasks, schedule, baseline, draft POs) from ``today``;
+    a roadmap that cannot be scheduled raises ``ValueError`` before the decision is written.
     """
     if _active_user_with_role(s, approver_id, AM_ROLE) is None:
         raise PermissionError("only an active asset manager can decide a scope approval")
@@ -453,6 +476,17 @@ def decide_am_approval(
     approval = max(pending, key=lambda a: (a.created_at, a.id))
     if approval.requested_by == approver_id:
         raise PermissionError("an asset manager cannot decide their own scope submission")
+
+    if approve:
+        approved_lines = s.scalars(
+            select(ScopeLine).where(
+                ScopeLine.unit_id == unit_id,
+                ScopeLine.approval_id == approval.id,
+                ScopeLine.included.is_(True),
+                ScopeLine.is_change_request.is_(False),
+            )
+        ).all()
+        _check_roadmap(approved_lines, start=today, settings=settings, ref=ref)
 
     event = Event.AM_APPROVED if approve else Event.AM_REJECTED
     stage = apply_event(s, unit_id, event, actor_id=approver_id, note=note)
@@ -474,6 +508,20 @@ def _build_roadmap(
     from reno_agents.services.coordination import on_scope_approved
 
     on_scope_approved(s, unit_id, approved_on=approved_on, settings=settings, ref=ref)
+
+
+def _check_roadmap(
+    lines: Sequence[ScopeLine],
+    *,
+    start: date,
+    settings: Settings,
+    ref: Reference,
+    skus: Mapping[str, str] | None = None,
+) -> None:
+    """``ValueError`` now, before anything is written, if these lines can't be scheduled."""
+    from reno_agents.services.coordination import check_schedule  # see _build_roadmap
+
+    check_schedule(lines, start=start, settings=settings, ref=ref, skus=skus)
 
 
 # --- helpers -----------------------------------------------------------------------------------
@@ -505,6 +553,7 @@ def _labor(line: ScopeLine, ref: Reference) -> LaborRate | None:
     return ref.labor.get(line.task_code) if line.task_code else None
 
 
-def _with_flag(flags: Iterable[str], flag: str, present: bool) -> list[str]:
+def with_flag(flags: Iterable[str], flag: str, present: bool) -> list[str]:
+    """``flags`` with ``flag`` present or absent (a new list: the column is JSON)."""
     rest = [f for f in flags if f != flag]
     return [*rest, flag] if present else rest
