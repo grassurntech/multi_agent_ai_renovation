@@ -148,4 +148,5 @@ def _capped(errors: list[RowError], *, stopped: bool) -> list[RowError]:
         return errors
     kept = errors[: MAX_ERRORS - 1]
     stop = errors[MAX_ERRORS - 1].row
-    return [*kept, RowError(stop, None, f"stopped after {MAX_ERRORS - 1} errors; fix these first")]
+    message = f"too many errors: only the first {MAX_ERRORS - 1} are shown; fix these first"
+    return [*kept, RowError(stop, None, message)]

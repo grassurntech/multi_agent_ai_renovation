@@ -10,6 +10,7 @@ makes it the active one; ``activate_upload`` rolls back (or forward) to an earli
 """
 
 import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ CACHE_SIZE = 8  # entries per cache; old uploads fall out
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # the admin form's limit too (Task 11)
 HISTORY_LIMIT = 50
 ADMIN = "admin"
+
+log = logging.getLogger(__name__)
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -194,6 +197,8 @@ def _validate(kind: Kind, text: str, currency: str) -> tuple[LoadResult[Any], by
         return _refused("the file is not valid UTF-8 text"), None
     if len(data) > MAX_UPLOAD_BYTES:
         return _refused(f"the file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"), None
+    if "\x00" in text:  # also outside the known columns, which are stored but not checked
+        return _refused("the file contains a NUL character; save it again as CSV"), None
     result = _load(kind, text, currency)
     if result.errors:
         return result, None
@@ -229,24 +234,28 @@ def upload_reference(
     if data is None:
         return result
     _deactivate(s, kind)
-    s.add(
-        ReferenceUpload(
-            kind=kind,
-            content=text,
-            sha256=hashlib.sha256(data).hexdigest(),
-            row_count=len(result.items),
-            uploaded_by=actor_id,
-            active=True,
-        )
+    row = ReferenceUpload(
+        kind=kind,
+        content=text,
+        sha256=hashlib.sha256(data).hexdigest(),
+        row_count=len(result.items),
+        uploaded_by=actor_id,
+        active=True,
     )
+    s.add(row)
     s.flush()
+    log.info("reference upload %s (%s, %d rows) by user %s", row.id, kind, row.row_count, actor_id)
     return result
 
 
 def reference_history(
     s: Session, kind: Kind, *, limit: int = HISTORY_LIMIT
 ) -> list[ReferenceUpload]:
-    """Uploads of ``kind``, newest first (at most ``limit``). ``content`` isn't loaded."""
+    """Uploads of ``kind``, newest first (at most ``limit``).
+
+    ``content`` is deferred: read it only while the session is open. No role check here (the
+    plan's signature has no actor); the admin route checks the role.
+    """
     kind = _check_kind(kind)
     return list(
         s.scalars(
@@ -283,3 +292,5 @@ def activate_upload(s: Session, upload_id: str, *, actor_id: str, settings: Sett
     _deactivate(s, kind)
     row.active = True
     s.flush()
+    # No activated_by column (migration 0003 is fixed); the log is the record for now.
+    log.info("reference upload %s (%s) activated by user %s", row.id, kind, actor_id)

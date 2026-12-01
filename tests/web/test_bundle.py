@@ -20,6 +20,12 @@ from reno_agents.web.bundle import safe_csv_cell
         "​=1",
         "﻿@SUM(A1)",
         "＝1+1",  # fullwidth equals sign
+        "\ufe661+1",  # small equals sign
+        "\ufe62cmd",  # small plus sign
+        "\ufe63cmd",  # small hyphen-minus
+        "\x1c=1",
+        "\u00a0=1",
+        "-5\n",
     ],
 )
 def test_safe_csv_cell_neutralises_formula(value: str) -> None:

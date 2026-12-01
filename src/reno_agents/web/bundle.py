@@ -8,18 +8,24 @@ formula when the file is opened. Task 13 adds ``qa_bundle_zip`` here.
 import re
 import unicodedata
 
-# OWASP CSV-injection triggers, plus line feed and the fullwidth forms some spreadsheets accept.
-_TRIGGERS = frozenset("=+-@\t\r\n＝＋－＠")
+# OWASP CSV-injection triggers plus line feed. A lookalike (fullwidth or small form, such as
+# U+FF1D or U+FE66) is checked by its NFKC form, so it counts too.
+_TRIGGERS = frozenset("=+-@\t\r\n")
 # A plain number (an exported cost or quantity) can't run as a formula, so it stays a number.
-_PLAIN_NUMBER = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?$")
+_PLAIN_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+
+
+def _is_trigger(ch: str) -> bool:
+    return ch in _TRIGGERS or unicodedata.normalize("NFKC", ch)[:1] in _TRIGGERS
 
 
 def _first_visible(value: str) -> str:
+    """The first character a spreadsheet may act on: blanks and invisible ones are skipped."""
     for ch in value:
-        if ch in _TRIGGERS:
+        if _is_trigger(ch):
             return ch
-        if ch.isspace() or unicodedata.category(ch) == "Cf":
-            continue  # some spreadsheets skip leading blanks and invisible characters
+        if ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc", "Mn"):
+            continue
         return ch
     return ""
 
@@ -27,11 +33,12 @@ def _first_visible(value: str) -> str:
 def safe_csv_cell(value: str) -> str:
     """``value`` with a leading ``'`` if a spreadsheet could read it as a formula.
 
-    Triggers are ``= + - @``, tab, CR and LF at the start, also behind leading spaces or
-    invisible characters. A plain number like ``-5.00`` is left alone.
+    Triggers are ``= + - @``, tab, CR and LF (and their lookalikes) at the start, also behind
+    leading spaces or invisible characters. A plain number like ``-5.00`` is left alone.
     """
-    if _PLAIN_NUMBER.match(value):
+    if _PLAIN_NUMBER.fullmatch(value):
         return value
-    if _first_visible(value) in _TRIGGERS:
+    first = _first_visible(value)
+    if first and _is_trigger(first):
         return "'" + value
     return value

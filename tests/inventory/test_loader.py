@@ -141,7 +141,22 @@ def test_zero_width_prefixed_formula_refused(payload: str) -> None:
     assert r.items == [] and r.errors[0].field == "spec"
 
 
-@pytest.mark.parametrize("spec", ["-20F rated", "-20F rated outdoor", "+5% sheen", "- see note"])
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "-20F rated",
+        "-20F rated outdoor",
+        "+5% sheen",
+        "- see note",
+        "-20F rated (outdoor)",
+        "+5% sheen (eggshell)",
+        "- see note [2]",
+        "-20/+40C range",
+        "-",
+        "@Home series",
+        '-20F rated, 2" thick',
+    ],
+)
 def test_minus_twenty_f_rated_accepted(spec: str) -> None:
     r = load_inventory(_with_spec(spec), currency="USD")
     assert r.ok and r.items[0].spec == spec
@@ -164,6 +179,10 @@ def test_minus_twenty_f_rated_accepted(spec: str) -> None:
         "-[book.xlsx]Sheet1!A1",
         "+5 =1",
         "-.5",
+        "-20 SUM(A1)",
+        "-1 HYPERLINK(1)",
+        "@Home (series)",
+        "@Home[1]",
     ],
 )
 def test_formula_like_leading_symbol_refused(spec: str) -> None:
@@ -230,7 +249,7 @@ def test_errors_capped_at_max_errors() -> None:
     rows = "\n".join(bad.replace("PNT-001", f"PNT-{i}") for i in range(MAX_ERRORS + 10))
     r = load_inventory(f"{HEADER}\n{rows}\n", currency="USD")
     assert len(r.errors) == MAX_ERRORS
-    assert "stopped" in r.errors[-1].message
+    assert "too many errors" in r.errors[-1].message
 
 
 def test_exactly_max_errors_are_all_kept() -> None:
@@ -240,3 +259,40 @@ def test_exactly_max_errors_are_all_kept() -> None:
     rows = "\n".join(bad.replace("PNT-001", f"PNT-{i}") for i in range(MAX_ERRORS))
     r = load_inventory(f"{HEADER}\n{rows}\n", currency="USD")
     assert len(r.errors) == MAX_ERRORS and all(e.field == "unit_cost" for e in r.errors)
+
+
+@pytest.mark.parametrize(
+    "spec,stored",
+    [
+        ("Paint \U0001f642" + "\ufe01\ufe02\ufe03" * 30, "Paint \U0001f642"),  # variation selectors
+        ("Paint" + "\U000e0101" * 20, "Paint"),
+        ("Egg\u034fshell", "Eggshell"),  # combining grapheme joiner
+    ],
+)
+def test_hidden_payload_characters_removed(spec: str, stored: str) -> None:
+    r = load_inventory(_with_spec(spec), currency="USD")
+    assert r.ok and r.items[0].spec == stored
+
+
+@pytest.mark.parametrize("filler", ["\u3164", "\u115f", "\uffa0", "\u2800"])
+def test_filler_prefixed_formula_refused(filler: str) -> None:
+    r = load_inventory(_with_spec(filler + "=HYPERLINK(1)"), currency="USD")
+    assert r.items == [] and r.errors[0].field == "spec"
+
+
+def test_sku_dedupe_ignores_inner_joiners() -> None:
+    joined = PAINT.replace("PNT-001", "PNT\u200d-001")
+    r = load_inventory(f"{HEADER}\n{PAINT}\n{joined}\n", currency="USD")
+    assert len(r.items) == 1 and r.errors[0].field == "sku"
+
+
+def test_cap_keeps_the_errors_it_shows_honest() -> None:
+    from reno_agents.inventory.loader import MAX_ERRORS
+
+    one = PAINT.replace("38.00", "x")
+    three = PAINT.replace("38.00", "x").replace(",350,", ",y,").replace(",Y,", ",maybe,")
+    rows = [one.replace("PNT-001", f"PNT-{i}") for i in range(MAX_ERRORS - 2)]
+    rows.append(three.replace("PNT-001", "PNT-LAST"))
+    r = load_inventory(f"{HEADER}\n" + "\n".join(rows) + "\n", currency="USD")
+    assert len(r.errors) == MAX_ERRORS
+    assert r.errors[-1].field is None and "only the first" in r.errors[-1].message

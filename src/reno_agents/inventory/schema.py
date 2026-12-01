@@ -36,13 +36,23 @@ _DATE_TEXT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 # character or smuggle text to a model, so they are removed. A zero-width joiner or non-joiner
 # between two characters is kept: some scripts and emoji need it.
 _JOINERS = frozenset("\u200c\u200d")
+# Other invisible characters that aren't Cf: variation selectors (they can carry hidden bytes
+# after an emoji), the combining grapheme joiner and the blank "filler" letters.
+_INVISIBLE_OTHER = frozenset(
+    {chr(c) for c in range(0xFE00, 0xFE10)}
+    | {chr(c) for c in range(0xE0100, 0xE01F0)}
+    | set("\u034f\u115f\u1160\u2800\u3164\uffa0")
+)
 # U+2028/U+2029 (categories Zl/Zp) are line breaks that aren't control characters.
 _LINE_BREAK_CATEGORIES = frozenset({"Zl", "Zp"})
-# Characters a formula needs to do harm: a function call, DDE (cmd|...), an external reference
-# ([book]Sheet!A1). A cell starting with + - or @ is accepted only without any of them.
-_FORMULA_ACTIVE = frozenset("(|[!=")
-# A signed number followed by an operator reads as arithmetic: +1+1, -2 +3.
-_SIGNED_ARITHMETIC = re.compile(r"^[+-]\s*[0-9.,]*[0-9]\s*[-+*/^&<>]")
+# Characters a formula needs for DDE (cmd|...), an external reference ([book]Sheet!A1) or a
+# comparison. A cell starting with + - or @ is refused if it holds any of them.
+_FORMULA_ACTIVE = frozenset("|!=")
+# A function call: a name directly followed by "(". "rated (outdoor)" has a space, so it isn't.
+_FUNCTION_CALL = re.compile(r"[A-Za-z0-9_.]\(")
+# A signed number followed by an operator reads as arithmetic: +1+1, -2 +3. Not "/": a range
+# like -20/+40C is common, and division alone can't do harm.
+_SIGNED_ARITHMETIC = re.compile(r"^[+-]\s*[0-9.,]*[0-9]\s*[-+*^&<>]")
 _DIGITS = frozenset("0123456789")
 FORMULA_MESSAGE = (
     "text looks like a spreadsheet formula: it must not start with =, and + - or @ at the start "
@@ -50,8 +60,12 @@ FORMULA_MESSAGE = (
 )
 
 
+def _is_invisible(ch: str) -> bool:
+    return ch in _INVISIBLE_OTHER or unicodedata.category(ch) == "Cf"
+
+
 def _is_edge_noise(ch: str) -> bool:
-    return ch.isspace() or unicodedata.category(ch) == "Cf"
+    return ch.isspace() or _is_invisible(ch)
 
 
 def _trim(value: str) -> str:
@@ -65,38 +79,46 @@ def _trim(value: str) -> str:
 
 
 def drop_invisible(value: str) -> str:
-    """Remove format characters (except an inner joiner) and trim the ends."""
-    kept = "".join(ch for ch in value if ch in _JOINERS or unicodedata.category(ch) != "Cf")
+    """Remove invisible characters (except an inner joiner) and trim the ends."""
+    kept = "".join(ch for ch in value if ch in _JOINERS or not _is_invisible(ch))
     return _trim(kept)
 
 
 def text_key(value: str) -> str:
-    """The key two cells are duplicates under: invisible characters dropped, NFKC, lowercase.
+    """The key two cells are duplicates under: invisible characters (joiners too) dropped, NFKC,
+    lowercase.
 
     NFKC folds fullwidth and compatibility forms (``ＰＮＴ`` is ``PNT``); ``lower`` (not
     ``casefold``) keeps ``STRAßE`` and ``STRASSE`` apart.
     """
-    return unicodedata.normalize("NFKC", drop_invisible(value)).lower()
+    visible = "".join(ch for ch in drop_invisible(value) if ch not in _JOINERS)
+    return unicodedata.normalize("NFKC", visible).lower()
 
 
 def formula_problem(value: str) -> str | None:
     """Why ``value`` (already trimmed) could run as a spreadsheet formula, or ``None``.
 
-    Refused: a leading ``=``; ``+``/``-``/``@`` before anything formula-active (a bracket, ``|``,
-    ``!``, ``[``, ``=``) or before arithmetic (``+1+1``); ``+``/``-`` before a letter or ``(``;
-    ``@`` before anything but a letter. Accepted: ``-20F rated``, ``+5% sheen``, ``- see note``,
-    ``-`` alone, ``@Home series``. Exports still escape every cell (``web.bundle.safe_csv_cell``).
+    Refused: a leading ``=``; ``+``/``-``/``@`` with ``|``, ``!`` or ``=`` anywhere, a function
+    call (``NAME(``) or arithmetic after a leading number (``+1+1``); ``+``/``-`` before a letter
+    or ``(``; ``@`` before anything but a letter, or with any bracket. Accepted: ``-20F rated``,
+    ``-20F rated (outdoor)``, ``+5% sheen``, ``- see note [2]``, ``-`` alone, ``@Home series``.
+    Exports still escape every cell (``web.bundle.safe_csv_cell``).
     """
     first = value[:1]
     if first == "=":
         return FORMULA_MESSAGE
     if first not in ("+", "-", "@"):
         return None
-    if any(ch in _FORMULA_ACTIVE for ch in value) or _SIGNED_ARITHMETIC.match(value):
+    if (
+        any(ch in _FORMULA_ACTIVE for ch in value)
+        or _FUNCTION_CALL.search(value)
+        or _SIGNED_ARITHMETIC.match(value)
+    ):
         return FORMULA_MESSAGE
     rest = value[1:]
     if first == "@":
-        return None if rest[:1].isalpha() else FORMULA_MESSAGE
+        ok = rest[:1].isalpha() and not any(ch in "()[]" for ch in value)
+        return None if ok else FORMULA_MESSAGE
     if rest == "" or rest[0] in _DIGITS or rest[0] == " ":
         return None
     return FORMULA_MESSAGE

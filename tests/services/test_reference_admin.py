@@ -236,6 +236,38 @@ def test_upload_replaces_active_and_worker_sees_it(
     assert len(_all_rows(session)) == 2
 
 
+def test_worker_context_sees_an_upload_without_restart(
+    session: Session, settings: Settings, admin: User, tmp_path: Path
+) -> None:
+    from reno_agents.jobs.worker import WorkerContext
+    from reno_agents.media.store import LocalMediaStore
+    from reno_agents.notify.base import LogNotifier
+
+    base = load_reference(settings)
+    ctx = WorkerContext(
+        settings=settings, store=LocalMediaStore(tmp_path), ref=base, notifier=LogNotifier(),
+        today=lambda: TODAY,
+    )  # fmt: skip
+    assert ctx.reference(session) is base
+    upload_reference(
+        session, "inventory", _inventory_with_one_item_less(), actor_id=admin.id, settings=settings
+    )
+    assert _count(ctx.reference(session)) == _count(base) - 1
+
+
+def test_nul_in_an_unchecked_column_refused(
+    session: Session, settings: Settings, admin: User
+) -> None:
+    lines = _inventory().splitlines(keepends=True)
+    lines[0] = lines[0].rstrip("\n") + ",notes\n"
+    lines[1] = lines[1].rstrip("\n") + ",a\x00b\n"
+    result = upload_reference(
+        session, "inventory", "".join(lines), actor_id=admin.id, settings=settings
+    )
+    assert not result.ok and "NUL" in result.errors[0].message
+    assert _all_rows(session) == []
+
+
 def test_labor_upload_replaces_labor_only(
     session: Session, settings: Settings, admin: User
 ) -> None:
