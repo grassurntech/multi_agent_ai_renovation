@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import CursorResult, Table, select, update
+from sqlalchemy import CursorResult, Table, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -101,6 +101,7 @@ def claim_next(s: Session, worker_id: str, now: datetime) -> Job | None:
             status="running",
             locked_by=worker_id,
             locked_at=now,
+            heartbeat_at=None,
             attempts=_jobs.c.attempts + 1,
         )
         .returning(_jobs.c.id)
@@ -167,13 +168,19 @@ def fail(s: Session, job: Job, error: str, now: datetime, *, retry: bool = True)
 
 
 def requeue_stale(s: Session, now: datetime, stale_after_s: int) -> int:
-    """Requeue running jobs locked longer than ``stale_after_s``; at the attempt limit, fail them.
+    """Requeue running jobs idle longer than ``stale_after_s``; at the attempt limit, fail them.
 
+    A job is idle when both its claim (``locked_at``) and its last heartbeat (``heartbeat_at``,
+    written while a live handler runs: ``jobs.heartbeat``) are older than the limit (TD-006).
     Two single-statement updates (no read first), so each stale job changes state once: after it,
     the job is no longer ``running`` and the next call leaves it alone. Returns the count.
     """
     cutoff = now - timedelta(seconds=stale_after_s)
-    stale = (_jobs.c.status == "running", _jobs.c.locked_at < cutoff)
+    stale = (
+        _jobs.c.status == "running",
+        _jobs.c.locked_at < cutoff,
+        or_(_jobs.c.heartbeat_at.is_(None), _jobs.c.heartbeat_at < cutoff),
+    )
     failed = s.execute(
         update(_jobs)
         .where(*stale, _jobs.c.attempts >= _jobs.c.max_attempts)

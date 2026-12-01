@@ -417,9 +417,9 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     )
     assert [(e.from_stage, e.event, e.to_stage) for e in events] == EXPECTED_EVENTS
 
-    # One daily summary was sent (to the PM and the asset manager); every model answer was used.
+    # One daily summary was sent, as one message each to the PM and the asset manager (the
+    # worker's outbox step sends it after the run commits); every model answer was used.
     summaries = [m for m in notifier.sent if m.subject == SUMMARY_SUBJECT.format(date=DAILY_ON)]
-    assert len(summaries) == 1
-    assert set(summaries[0].to) == {"pm@example.com", "am@example.com"}
+    assert sorted(m.to for m in summaries) == [("am@example.com",), ("pm@example.com",)]
     assert all(not f.responses for f in models.fakes.values())
     s.close()
