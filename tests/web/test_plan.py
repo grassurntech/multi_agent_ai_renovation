@@ -487,3 +487,13 @@ def test_total_checks_swaps_on_excluded_lines_and_an_empty_selection(
     empty = post_form(client, f"/units/{planned.unit_id}/plan/_total", {})
     assert "at least one line" in empty.text.lower()
     assert "approved when you submit" not in empty.text
+
+
+def test_total_of_only_an_unpriced_line_asks_for_the_estimate(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    resp = post_form(
+        client, f"/units/{planned.unit_id}/plan/_total", {"include": [planned.lines["odd"]]}
+    )
+    assert "estimate" in resp.text.lower()
+    assert "greater than 0" not in resp.text
