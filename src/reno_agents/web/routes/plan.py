@@ -213,7 +213,7 @@ def price_selection(
             "Include at least one line."
             if included == 0
             else "The scope total must be greater than 0."
-            if total <= 0
+            if total <= 0 and not missing
             else None
         ),
     )
