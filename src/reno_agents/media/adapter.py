@@ -6,6 +6,7 @@ evidence; services then check that every id/timestamp it names really exists.
 
 import io
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -18,10 +19,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
+from reno_agents.db.base import new_id
 from reno_agents.db.models import Media, MediaFrame
 from reno_agents.media import MB, MediaRejected
+from reno_agents.media.intake import DECODE_LOCK
 from reno_agents.media.store import MediaStore
-from reno_agents.media.video import extract_frames, frame_timestamps, probe, scene_change_times
+from reno_agents.media.video import (
+    extract_frames,
+    frame_budget_s,
+    frame_timestamps,
+    probe,
+    scene_change_times,
+)
 
 MODEL_JPEG_QUALITY = 85
 
@@ -55,7 +64,8 @@ def _label(m: Media, ts: float | None = None) -> types.Part:
 
 
 def _model_jpeg(data: bytes, max_px: int) -> bytes:
-    with Image.open(io.BytesIO(data)) as img:
+    # One decode at a time per process; ``thumbnail`` lets JPEG decode at a reduced scale.
+    with DECODE_LOCK, Image.open(io.BytesIO(data)) as img:
         img.thumbnail((max_px, max_px))
         rgb = img.convert("RGB")
     buf = io.BytesIO()
@@ -70,24 +80,38 @@ def _cached_frames(s: Session, media_id: str) -> list[MediaFrame]:
 
 
 def _frames(s: Session, store: MediaStore, m: Media, settings: Settings) -> list[MediaFrame]:
-    """The video's cached frames, extracting and caching them on first use."""
+    """The video's cached frames, extracting and caching them on first use.
+
+    Extraction has one whole-video budget, ``frame_budget_s`` (at most 600 s and a third of the
+    stale window), so one video can't use up a job's claim (ADV2-L6). The scene pass may use half
+    of it; the grabs then stop at the end of it with the frames they have. The budget is per
+    video: the job heartbeat (Task 5), not this, keeps a job with many videos alive.
+    """
     cached = _cached_frames(s, m.id)
     if cached:
         return cached
     path = store.local_path(m.storage_key)
     duration = m.duration_s if m.duration_s is not None else probe(path).duration_s
+    budget = frame_budget_s(settings.job_stale_after_s)
+    start = time.monotonic()
     try:
-        scenes = scene_change_times(path, settings.scene_threshold)
+        scenes = scene_change_times(path, settings.scene_threshold, deadline=start + budget / 2)
     except MediaRejected:
         scenes = []  # e.g. a long 4K clip timed out: interval frames are still worth having
     times = frame_timestamps(
         float(duration), scenes, settings.frame_interval_s, settings.max_frames_per_video
     )
     rows: list[MediaFrame] = []
+    # A fresh folder per extraction: files left by a rolled-back run are never reused, so the
+    # orphan sweep can't delete a key a later run has just written.
+    nonce = new_id()[:8]
     with tempfile.TemporaryDirectory(prefix="reno-frames-") as tmp:
-        for ts, frame_path in extract_frames(path, times, Path(tmp), settings.model_image_max_px):
+        grabbed = extract_frames(
+            path, times, Path(tmp), settings.model_image_max_px, deadline=start + budget
+        )
+        for ts, frame_path in grabbed:
             ts_s = Decimal(f"{ts:.1f}")
-            key = f"{m.unit_id}/frames/{m.id}/{int(ts_s * 10):06d}.jpg"
+            key = f"{m.unit_id}/frames/{m.id}/{nonce}/{int(ts_s * 10):06d}.jpg"
             store.put(key, frame_path.read_bytes())
             rows.append(MediaFrame(media_id=m.id, ts_s=ts_s, storage_key=key))
     if not rows:

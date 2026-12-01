@@ -1,12 +1,13 @@
 """The model media adapter: video mode, labelled parts, frame caching and batching."""
 
 import io
+import re
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from PIL import Image
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
@@ -133,13 +134,18 @@ def test_frames_are_cached_and_reused(
     """Without ffmpeg: frames mode extracts once, stores rows, and reuses them next time."""
     calls = {"scene": 0, "extract": 0}
 
-    def fake_scene(path: Path, threshold: float) -> list[float]:
+    def fake_scene(path: Path, threshold: float, *, deadline: float | None = None) -> list[float]:
         calls["scene"] += 1
         assert threshold == settings.scene_threshold
         return [4.2]
 
     def fake_extract(
-        path: Path, timestamps: list[float], out_dir: Path, max_px: int
+        path: Path,
+        timestamps: list[float],
+        out_dir: Path,
+        max_px: int,
+        *,
+        deadline: float | None = None,
     ) -> list[tuple[float, Path]]:
         calls["extract"] += 1
         assert max_px == settings.model_image_max_px
@@ -240,14 +246,19 @@ def _patch_frames(
 ) -> dict[str, int]:
     calls = {"scene": 0, "extract": 0}
 
-    def fake_scene(path: Path, threshold: float) -> list[float]:
+    def fake_scene(path: Path, threshold: float, *, deadline: float | None = None) -> list[float]:
         calls["scene"] += 1
         if isinstance(scene, Exception):
             raise scene
         return []
 
     def fake_extract(
-        path: Path, timestamps: list[float], out_dir: Path, max_px: int
+        path: Path,
+        timestamps: list[float],
+        out_dir: Path,
+        max_px: int,
+        *,
+        deadline: float | None = None,
     ) -> list[tuple[float, Path]]:
         calls["extract"] += 1
         if not produce:
@@ -350,3 +361,91 @@ def test_concurrent_extraction_reuses_the_winners_frames(
     blob = parts[1].inline_data
     assert blob is not None and blob.data == b"\xff\xd8\xffW"
     assert session.scalar(select(func.count()).select_from(MediaFrame)) == 2
+
+
+def test_frame_extraction_shares_one_budget(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scene pass and grabs share a whole-video deadline inside the stale window (ADV2-L6)."""
+    import time
+
+    seen: dict[str, float | None] = {}
+
+    def fake_scene(path: Path, threshold: float, *, deadline: float | None = None) -> list[float]:
+        seen["scene"] = deadline
+        return []
+
+    def fake_extract(
+        path: Path,
+        timestamps: list[float],
+        out_dir: Path,
+        max_px: int,
+        *,
+        deadline: float | None = None,
+    ) -> list[tuple[float, Path]]:
+        seen["frames"] = deadline
+        p = out_dir / "0.jpg"
+        Image.new("RGB", (4, 4)).save(p, format="JPEG")
+        return [(0.0, p)]
+
+    monkeypatch.setattr(adapter_mod, "scene_change_times", fake_scene)
+    monkeypatch.setattr(adapter_mod, "extract_frames", fake_extract)
+    frames = settings.model_copy(update={"video_mode": "frames", "job_stale_after_s": 90})
+    v = _fake_video(session, store, unit, duration="10")
+    start = time.monotonic()
+    media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
+    end = time.monotonic()
+    budget = 30.0  # min(600, 90 / 3)
+    assert seen["scene"] is not None and seen["frames"] is not None
+    # The scene pass gets at most half, so it can't starve the grabs.
+    assert start + budget / 2 <= seen["scene"] <= end + budget / 2
+    assert start + budget <= seen["frames"] <= end + budget
+
+
+def test_model_jpeg_decode_holds_the_process_wide_lock(
+    session: Session,
+    store: LocalMediaStore,
+    sample_photo: Media,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reno_agents.media import intake
+
+    real = adapter_mod.Image.open
+    held: list[bool] = []
+
+    def spy(*args: object, **kwargs: object) -> Image.Image:
+        held.append(intake.DECODE_LOCK.locked())
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(adapter_mod.Image, "open", spy)
+    media_parts(session, store, [sample_photo], model="gemini-pro-latest", settings=settings)
+    assert held == [True]
+
+
+def test_each_frame_extraction_writes_to_its_own_folder(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rolled-back run's leftover frames are never overwritten by a later run's (sweep safety)."""
+    _patch_frames(monkeypatch)
+    frames = settings.model_copy(update={"video_mode": "frames"})
+    v = _fake_video(session, store, unit, duration="4")
+    media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
+    first = {r.storage_key for r in session.scalars(select(MediaFrame))}
+    # The job failed after writing the files: their rows are gone, the files stay.
+    session.execute(delete(MediaFrame))
+    session.expire_all()
+    media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
+    second = {r.storage_key for r in session.scalars(select(MediaFrame))}
+    assert first and second and not first & second
+    assert all(
+        re.fullmatch(rf"{unit.id}/frames/{v.id}/[0-9a-f]{{8}}/\d{{6}}\.jpg", k) for k in second
+    )
