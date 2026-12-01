@@ -105,7 +105,6 @@ class TestDecimalOverflow:
         with pytest.raises(ValueError):
             costing.line_cost(Decimal(100), item, None)
 
-    @LOW
     def test_timeline_with_min_date_is_valueerror(self) -> None:
         with pytest.raises(ValueError):  # OverflowError today
             qa_metrics.timeline_deviation(
@@ -114,7 +113,6 @@ class TestDecimalOverflow:
 
 
 # --- Lifecycle guard type confusion ---------------------------------------------------------
-@LOW
 class TestLifecycle:
     @pytest.mark.parametrize("value", ["", 0, False, []])
     def test_work_completed_refuses_non_set_media_facts(self, value: object) -> None:

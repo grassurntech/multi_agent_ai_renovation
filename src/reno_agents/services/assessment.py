@@ -1,10 +1,16 @@
 """Run the Assessor on a unit's ``before`` media and store its issues; human issue edits.
 
-``run_assessment`` gathers the media, asks the model once per batch (plus one text-only
-consolidation call when there are several batches), then **reconciles** every answer against
-the database before writing anything. Reconciliation is the security boundary: a media id
-outside the batch, a video timestamp outside the clip, a room that contradicts the media's tag,
-or a quantity without a known unit never reaches the database as the model gave it.
+``run_assessment`` gathers the media, asks the model once per batch, then makes one text-only
+consolidation call when there are several batches or when issues a person kept (manual, edited
+or removed) exist and the run found something. It **reconciles** every answer against the
+database before writing anything. Reconciliation is the security boundary: a media id outside
+the batch, a video timestamp outside the clip, a room that contradicts the media's tag, or a
+quantity without a known unit never reaches the database as the model gave it. Issue rooms are
+mapped onto intake's fixed room list (``normalize_room``; anything else is ``Other``, TD-017).
+
+A re-run replaces the assessor issues nobody touched. A new finding the consolidator groups with
+a kept issue of the same room and category is dropped, so a re-run never brings back a problem a
+person edited or removed (TD-011).
 
 All model calls and media IO happen before the first write of this run. The one exception is
 the video frame cache, which ``media_parts`` writes in a SAVEPOINT; on SQLite (pysqlite emits no
@@ -43,6 +49,7 @@ from reno_agents.domain.lifecycle import transition
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.adapter import batches, media_parts
+from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.services.units import apply_event
 
@@ -70,7 +77,7 @@ _UNIT_ALIASES = {
 }
 CATEGORIES = frozenset(get_args(IssueCategory))
 EDITABLE_STAGES = frozenset({Stage.ASSESSED, Stage.PLANNED})
-UNKNOWN_ROOM = "unknown"
+OTHER_ROOM = "Other"
 
 _QTY_PLACES = Decimal("0.01")
 _TS_PLACES = Decimal("0.1")
@@ -112,8 +119,8 @@ def run_assessment(
 ) -> list[Issue]:
     """Assess ``unit_id`` from its ``before`` media and return the newly stored issues.
 
-    Previous assessor issues nobody edited are replaced; manual and edited issues are kept
-    (a re-run may still report one of them again as a new issue). Media that can't be read
+    Previous assessor issues nobody edited are replaced; manual, edited and removed issues are
+    kept, and a new finding that matches one of them is dropped (TD-011). Media that can't be read
     (missing file, corrupt video) is skipped and logged. The unit moves by ``ASSESSOR_RUN``
     (draft or assessed → assessed). Raises ``LookupError`` for an unknown unit,
     ``InvalidTransition`` (before any model call) if the stage doesn't allow a run, and
@@ -159,15 +166,16 @@ def run_assessment(
     for n, (batch, answer) in enumerate(zip(groups, answers, strict=True), start=1):
         found.extend(_reconcile(answer, batch, n))
 
-    if len({f.batch for f in found}) > 1:
+    kept = _kept_issues(s, unit_id)
+    if found and (kept or len({f.batch for f in found}) > 1):
         listing = asyncio.run(
             run_with_retry(
                 lambda: build_consolidator_agent(model),
-                [types.Part.from_text(text=_listing(found))],
+                [types.Part.from_text(text=_listing(found, kept))],
                 ConsolidationOutput,
             )
         )
-        found = _merge(found, listing.groups)
+        found = _merge(found, listing.groups, kept)
 
     # --- writes start here. The stage moves first: apply_event locks the unit row and re-checks
     # the stored stage before any issue is replaced. ---
@@ -228,7 +236,7 @@ def _reconcile(answer: AssessorOutput, batch: Sequence[Media], batch_no: int) ->
         if not evidence:
             continue  # no evidence from this batch: the issue can't be traced to a photo
         tags = [by_id[mid].room for mid, _ in evidence if by_id[mid].room]
-        room = tags[0] if tags else (_clean(raw.room, MAX_ROOM_CHARS) or UNKNOWN_ROOM)
+        room = normalize_room(tags[0] if tags else _clean(raw.room, MAX_ROOM_CHARS)) or OTHER_ROOM
         quantity, unit = _model_quantity(raw.est_quantity, raw.quantity_unit)
         kept.append(
             _Found(
@@ -309,21 +317,73 @@ def _clean(text: str, limit: int) -> str:
 # --- consolidation ------------------------------------------------------------------------------
 
 
-def _listing(found: Sequence[_Found]) -> str:
-    lines = [f"{f.ref} | {f.room} | {f.category} | {f.description}" for f in found]
-    return "Issues found across batches, one per line (ref | room | category | description):\n" + (
-        "\n".join(lines)
+@dataclass(frozen=True)
+class _Kept:
+    """An issue a person kept (manual, edited or removed), listed for the consolidator."""
+
+    ref: str
+    room: str
+    category: str
+    description: str
+
+
+def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
+    """The unit's manual, edited and removed issues, in creation order, as ``k1``, ``k2``, …"""
+    rows = s.scalars(
+        select(Issue).where(
+            Issue.unit_id == unit_id,
+            (Issue.source != "assessor") | Issue.edited_by.is_not(None) | Issue.removed.is_(True),
+        )
     )
+    ordered = sorted(rows, key=lambda i: (i.created_at, i.id))
+    return [
+        _Kept(
+            ref=f"k{n}",
+            room=normalize_room(i.room) or OTHER_ROOM,
+            category=i.category,
+            description=_clean(i.description, MAX_DESCRIPTION_CHARS),
+        )
+        for n, i in enumerate(ordered, start=1)
+    ]
 
 
-def _merge(found: list[_Found], groups: Sequence[Sequence[str]]) -> list[_Found]:
-    """Merge each group of known refs (two or more, each ref used once; unknown refs ignored)."""
+def _listing(found: Sequence[_Found], kept: Sequence[_Kept] = ()) -> str:
+    lines = [f"{f.ref} | {f.room} | {f.category} | {f.description}" for f in found]
+    text = "Issues found in this inspection, one per line (ref | room | category | description):\n"
+    text += "\n".join(lines)
+    if kept:
+        text += (
+            "\nIssues already on record, which a person added, edited or removed (same form). "
+            "Group a new issue with one of these when they describe the same physical problem:\n"
+        )
+        text += "\n".join(f"{k.ref} | {k.room} | {k.category} | {k.description}" for k in kept)
+    return text
+
+
+def _merge(
+    found: list[_Found], groups: Sequence[Sequence[str]], kept: Sequence[_Kept] = ()
+) -> list[_Found]:
+    """Apply the consolidator's groups (unknown refs ignored, each ref used once).
+
+    A group with a kept issue drops the new findings in it that share that issue's room and
+    category (the kept issue stays as the person left it). Any other group of two or more new
+    findings with the same room and category is merged into one.
+    """
     by_ref = {f.ref: f for f in found}
+    kept_by_ref = {k.ref: k for k in kept}
     used: set[str] = set()
+    dropped: set[str] = set()
     merged_at: dict[str, _Found] = {}
     for group in groups:
         refs = list(dict.fromkeys(r.strip() for r in group))
+        anchors = [kept_by_ref[r] for r in refs if r in kept_by_ref]
         refs = [r for r in refs if r in by_ref and r not in used]
+        if anchors:
+            keys = {(k.room.casefold(), k.category) for k in anchors}
+            matched = [r for r in refs if _merge_key(by_ref[r]) in keys]
+            used.update(matched)
+            dropped.update(matched)
+            continue
         if refs:  # only the same room and category can be one physical problem
             anchor = _merge_key(by_ref[refs[0]])
             refs = [r for r in refs if _merge_key(by_ref[r]) == anchor]
@@ -333,6 +393,8 @@ def _merge(found: list[_Found], groups: Sequence[Sequence[str]]) -> list[_Found]
         merged_at[refs[0]] = _combine([by_ref[r] for r in refs])
     out: list[_Found] = []
     for f in found:
+        if f.ref in dropped:
+            continue
         if f.ref in merged_at:
             out.append(merged_at[f.ref])
         elif f.ref not in used:
@@ -441,7 +503,7 @@ def edit_issue(
     _editable_unit(s, issue.unit_id)
     actor = _actor(s, actor_id)
     new_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)
-    new_room = _human_text(room, "room", MAX_ROOM_CHARS)
+    new_room = _human_room(room)
     new_severity = Severity(severity) if severity is not None else None
     new_quantity = _human_quantity(confirmed_quantity)
     new_unit = _human_unit(quantity_unit)
@@ -482,7 +544,7 @@ def add_issue(
     """
     _editable_unit(s, unit_id)
     actor = _actor(s, actor_id)
-    clean_room = _human_text(room, "room", MAX_ROOM_CHARS)
+    clean_room = _human_room(room)
     clean_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)
     assert clean_room is not None and clean_description is not None
     if category not in CATEGORIES:
@@ -572,6 +634,12 @@ def _human_text(value: str | None, name: str, limit: int) -> str | None:
     if len(text) > limit:
         raise ValueError(f"{name} is longer than {limit} characters")
     return text
+
+
+def _human_room(value: str | None) -> str | None:
+    """A typed room, mapped onto intake's fixed room list (``Other`` if it isn't on it)."""
+    text = _human_text(value, "room", MAX_ROOM_CHARS)
+    return None if text is None else normalize_room(text) or OTHER_ROOM
 
 
 def _human_quantity(value: Decimal | None) -> Decimal | None:

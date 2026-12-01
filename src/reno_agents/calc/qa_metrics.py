@@ -13,14 +13,17 @@ The QA agent supplies only judgements. ``qa_outcome`` takes line costs from the 
 records and requires exactly one verdict per approved line, and exactly one photo result per
 recorded issue, so a model cannot add, drop, repeat or re-price lines or issues.
 Percentages are compared unrounded and shown rounded *up* to the next hundredth, so a value just
-over the threshold is never shown as exactly on it.
+over the threshold is never shown as exactly on it. The scope and photo figures are computed as
+exact fractions, so the comparison never depends on the caller's or a fixed decimal precision.
 """
 
+import math
 import unicodedata
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, Context, Decimal, localcontext
+from fractions import Fraction
 
 from reno_agents.calc.schedule import WorkCalendar
 from reno_agents.domain.enums import LineVerdict, QaResult
@@ -34,6 +37,9 @@ _ONE_DAY = timedelta(days=1)
 # global state and wide costs keep every digit that matters for a strict ">" comparison.
 _CTX = Context(prec=60)
 _PREVIEW = 10
+# Approved costs are money: a cost whose decimal exponent is further from zero than this is
+# refused, so an exact fraction of it stays small (``Decimal("1E+999999")`` would not).
+_MAX_EXPONENT = 400
 
 
 def _preview(ids: Iterable[object]) -> str:
@@ -41,6 +47,12 @@ def _preview(ids: Iterable[object]) -> str:
     shown = sorted(repr(i)[:40] for i in ids)
     more = f" and {len(shown) - _PREVIEW} more" if len(shown) > _PREVIEW else ""
     return ", ".join(shown[:_PREVIEW]) + more
+
+
+def _two_places(value: Decimal) -> bool:
+    """At most 2 decimals, checked in the fixed context (not the caller's precision)."""
+    with localcontext(_CTX):
+        return value == value.quantize(_PCT)
 
 
 def _raw_pct(part: Decimal, whole: Decimal) -> Decimal:
@@ -68,12 +80,18 @@ def _finite(name: str, value: Decimal) -> Decimal:
     return value
 
 
-def _sum(values: Sequence[Decimal]) -> Decimal:
-    try:
-        with localcontext(_CTX):
-            return sum(values, _ZERO)
-    except ArithmeticError as exc:
-        raise ValueError(f"costs are too large to add up: {exc!r}") from None
+def _exact(value: Decimal) -> Fraction:
+    """A finite cost as an exact fraction; absurd exponents are refused."""
+    exponent = value.as_tuple().exponent
+    if not isinstance(exponent, int) or max(abs(exponent), abs(value.adjusted())) > _MAX_EXPONENT:
+        raise ValueError("costs are too large to add up")
+    return Fraction(value)
+
+
+def _shown(value: Fraction) -> Decimal:
+    """An exact percentage rounded up to the next hundredth, as a Decimal."""
+    hundredths = math.ceil(value * 100)
+    return Decimal(hundredths).scaleb(-2) if hundredths else _ZERO
 
 
 def _id_key(line_id: str) -> str:
@@ -144,16 +162,35 @@ def judge_lines(
     if not approved_costs:
         raise ValueError("there are no approved lines to judge")
     _reconcile(approved_costs, verdicts, "verdict")
-    if isinstance(recorded_swaps, str) or not set(recorded_swaps) <= set(approved_costs):
+    swaps = _swap_ids(recorded_swaps)
+    if not swaps <= set(approved_costs):
         raise ValueError("recorded_swaps must be a collection of approved line ids")
     lines = []
     for line_id, cost in approved_costs.items():
         verdict = LineVerdict(verdicts[line_id])
-        if verdict is LineVerdict.DONE_DIFFERENT_ITEM and line_id not in recorded_swaps:
+        if verdict is LineVerdict.DONE_DIFFERENT_ITEM and line_id not in swaps:
             verdict = LineVerdict.INSTALLED_MISMATCH
         lines.append(QaLine(line_id, cost, verdict))
     _check_unique(lines)
     return lines
+
+
+def _swap_ids(recorded_swaps: object) -> frozenset[object]:
+    """The recorded swaps as a set. ``None``, a single string and one-shot iterators (a
+    generator would be emptied by the first check, hiding a real swap) are refused."""
+    if (
+        recorded_swaps is None
+        or isinstance(recorded_swaps, (str, bytes, Iterator))
+        or not isinstance(recorded_swaps, Collection)
+    ):
+        raise TypeError(
+            "recorded_swaps must be a collection (set, list or tuple) of approved line ids, "
+            f"not {type(recorded_swaps).__name__}"
+        )
+    try:
+        return frozenset(recorded_swaps)
+    except TypeError:
+        raise TypeError("recorded_swaps must hold line ids (text)") from None
 
 
 def _check_unique(lines: Sequence[QaLine]) -> None:
@@ -192,38 +229,53 @@ def judge_photos(
     return results
 
 
-def _scope_raw(lines: Sequence[QaLine]) -> Decimal:
+def _count_pct(part: int, whole: int) -> Fraction:
+    return Fraction(part * 100, whole) if whole else Fraction(0)
+
+
+def _scope_raw(lines: Sequence[QaLine]) -> Fraction:
+    """The exact scope deviation percent.
+
+    Priced lines are weighed by cost. Zero-cost lines carry no weight, so they are counted among
+    themselves instead (a missing smoke detector priced at 0 is still missing work), and the
+    larger of the two figures is the scope deviation. With no zero-cost line this is the cost
+    figure; with only zero-cost lines it is the line count.
+    """
     _check_unique(lines)
     verifiable = [ln for ln in lines if ln.verdict is not LineVerdict.NOT_VERIFIABLE]
+    costs = {ln.line_id: _exact(ln.approved_cost) for ln in verifiable}
+    whole = sum(costs.values(), Fraction(0))
     deviating = [ln for ln in verifiable if ln.verdict in _DEVIATING]
-    whole = _sum([ln.approved_cost for ln in verifiable])
-    if whole == 0:
-        # Zero-cost lines: fall back to counting lines so missing work is still seen.
-        return _raw_pct(Decimal(len(deviating)), Decimal(len(verifiable))) if verifiable else _ZERO
-    return _raw_pct(_sum([ln.approved_cost for ln in deviating]), whole)
+    by_cost = (
+        sum((costs[ln.line_id] for ln in deviating), Fraction(0)) * 100 / whole
+        if whole
+        else Fraction(0)
+    )
+    free = [ln for ln in verifiable if costs[ln.line_id] == 0]
+    by_count = _count_pct(sum(1 for ln in free if ln.verdict in _DEVIATING), len(free))
+    return max(by_cost, by_count)
 
 
 def scope_deviation(lines: Sequence[QaLine]) -> Decimal:
     """Cost of deviating lines / cost of all verifiable lines, as a percent (rounded up).
 
-    Each approved line must appear once; repeating a line would dilute the figure.
+    Zero-cost lines are counted among themselves; see ``_scope_raw``. Each approved line must
+    appear once; repeating a line would dilute the figure.
     """
-    return _round_pct(_scope_raw(lines))
+    return _shown(_scope_raw(lines))
 
 
-def _photo_raw(resolved_as_planned: Sequence[bool | None]) -> Decimal:
+def _photo_raw(resolved_as_planned: Sequence[bool | None]) -> Fraction:
     for r in resolved_as_planned:
         if r is not None and not isinstance(r, bool):
             raise TypeError(f"photo results must be True, False or None, got {r!r}")
     verifiable = [r for r in resolved_as_planned if r is not None]
-    if not verifiable:
-        return _ZERO
-    return _raw_pct(Decimal(sum(1 for r in verifiable if not r)), Decimal(len(verifiable)))
+    return _count_pct(sum(1 for r in verifiable if not r), len(verifiable))
 
 
 def photo_deviation(resolved_as_planned: Sequence[bool | None]) -> Decimal:
     """Percent of verifiable issues not resolved as planned; ``None`` = not verifiable."""
-    return _round_pct(_photo_raw(resolved_as_planned))
+    return _shown(_photo_raw(resolved_as_planned))
 
 
 def budget_deviation(actual: Decimal, approved: Decimal) -> Decimal:
@@ -246,9 +298,12 @@ def timeline_deviation(
     """Working days late / planned duration in working days (start and finish inclusive)."""
     if planned_finish < planned_start:
         raise ValueError("planned finish is before planned start")
-    late = calendar.working_days_between(planned_finish, actual_finish)
-    # Workdays in [planned_start, planned_finish]; a weekend start date does not count.
-    duration = max(1, calendar.working_days_between(planned_start - _ONE_DAY, planned_finish))
+    try:
+        late = calendar.working_days_between(planned_finish, actual_finish)
+        # Workdays in [planned_start, planned_finish]; a weekend start date does not count.
+        duration = max(1, calendar.working_days_between(planned_start - _ONE_DAY, planned_finish))
+    except OverflowError:
+        raise ValueError("the timeline runs past the first or last representable date") from None
     return _round_pct(_raw_pct(Decimal(late), Decimal(duration)))
 
 
@@ -278,7 +333,7 @@ def qa_outcome(
         not isinstance(threshold, Decimal)
         or not threshold.is_finite()
         or not 0 <= threshold < _HUNDRED
-        or threshold != threshold.quantize(_PCT)
+        or not _two_places(threshold)
     ):
         raise ValueError("threshold must be at least 0, under 100, with at most 2 decimals")
     lines = judge_lines(approved_costs, verdicts, recorded_swaps)
@@ -287,13 +342,15 @@ def qa_outcome(
     photo_raw = _photo_raw(photos)
     for name, value in (("budget", budget), ("timeline", timeline)):
         _finite(name, value)
+    # Every comparison is exact: fractions for scope and photo, Decimal-to-Decimal for the rest.
+    limit = Fraction(threshold)
     metrics = (
-        ("scope", scope_raw),
-        ("photo", photo_raw),
-        ("budget", budget),
-        ("timeline", timeline),
+        ("scope", scope_raw > limit),
+        ("photo", photo_raw > limit),
+        ("budget", budget > threshold),
+        ("timeline", timeline > threshold),
     )
-    flags = tuple(name for name, value in metrics if value > threshold)
+    flags = tuple(name for name, over in metrics if over)
     not_verifiable_ids = tuple(
         ln.line_id for ln in lines if ln.verdict is LineVerdict.NOT_VERIFIABLE
     )
@@ -308,8 +365,8 @@ def qa_outcome(
         result,
         flags,
         len(not_verifiable_ids),
-        _round_pct(scope_raw),
-        _round_pct(photo_raw),
+        _shown(scope_raw),
+        _shown(photo_raw),
         photos_not_verifiable,
         not_verifiable_ids,
         _round_pct(budget),

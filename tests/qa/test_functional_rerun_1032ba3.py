@@ -16,10 +16,6 @@ from reno_agents.config import Settings
 from reno_agents.domain.enums import LineVerdict, QaResult, Severity, Tier
 from reno_agents.domain.tiers import apply_floor, load_tier_rules
 
-LOW = pytest.mark.xfail(
-    strict=True, reason="Deferred Low from QA re-check of 1032ba3; see tech-debt tracker"
-)
-
 ROOT = Path(__file__).resolve().parents[2]
 D = Decimal
 DAY = date(2026, 11, 27)
@@ -115,24 +111,22 @@ class TestClosed:
 
 
 class TestFindings:
-    @LOW
     def test_threshold_check_ignores_caller_decimal_context(self) -> None:
         # Low: the "fixed 60-digit context" does not cover threshold.quantize (qa_metrics.py:273),
         # so a caller with a low-precision context gets a raw decimal.InvalidOperation.
         with localcontext(Context(prec=3)):
             assert qa_outcome(**BASE, recorded_swaps={"L1"}).result is QaResult.PASS_
 
-    @LOW
     def test_recorded_swaps_iterator_is_not_silently_emptied(self) -> None:
-        # Low: set(recorded_swaps) consumes a one-shot iterator (qa_metrics.py:139), then the
-        # membership test at :144 sees nothing, so a recorded swap is counted as a mismatch.
-        lines = judge_lines(COSTS, VERDICTS, (x for x in ["L1"]))  # type: ignore[arg-type]
-        assert lines[0].verdict is LineVerdict.DONE_DIFFERENT_ITEM
+        # set(recorded_swaps) used to consume a one-shot iterator, then the membership test saw
+        # nothing. A one-shot iterator is now refused loudly (TD-003, phase 3 Task 6).
+        with pytest.raises(TypeError, match="recorded_swaps"):
+            judge_lines(COSTS, VERDICTS, (x for x in ["L1"]))  # type: ignore[arg-type]
 
-    @LOW
     def test_recorded_swaps_none_raises_value_error(self) -> None:
-        # Low: docstring promises ValueError; None gives a bare TypeError from set(None).
-        with pytest.raises(ValueError):
+        # None used to give a bare TypeError from set(None); it is now a clear TypeError that
+        # names the argument (TD-003 decision, phase 3 Task 6).
+        with pytest.raises(TypeError, match="recorded_swaps"):
             judge_lines(COSTS, VERDICTS, None)  # type: ignore[arg-type]
 
     def test_overspend_alert_ignores_caller_decimal_context(self) -> None:
