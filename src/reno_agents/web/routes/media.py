@@ -12,6 +12,7 @@ app's headers middleware.
 
 import io
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -47,18 +48,31 @@ def not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Not found")
 
 
-def media_unit(
+@dataclass(frozen=True)
+class MediaAccess:
+    unit: Unit
+    leasing_only: bool  # a leasing user: only finished-work photos of a ready unit
+
+
+def media_access(
     user: User = Depends(require_roles(*UNIT_ROLES, "leasing")),
     unit: Unit = Depends(unit_for),
-) -> Unit:
+) -> MediaAccess:
     """The unit in the path, if this user may see its media.
 
-    The roles that work on units may see any unit's media. A leasing user may see it only once
-    the unit is ready to lease (the leasing view shows its photos): another stage is a 403.
+    The roles that work on units may see any media of any unit. A leasing user (who holds none of
+    those roles) may see only the finished-work photos (``after``) of a unit that is ready to
+    lease, which is what the leasing view shows. Everything else is the same 404 as a missing id.
     """
-    if not any(has_role(user, role) for role in UNIT_ROLES) and unit.stage != Stage.READY_TO_LEASE:
-        raise HTTPException(status_code=403, detail="Your role can't do this")
-    return unit
+    leasing_only = not any(has_role(user, role) for role in UNIT_ROLES)
+    if leasing_only and unit.stage != Stage.READY_TO_LEASE:
+        raise not_found()
+    return MediaAccess(unit, leasing_only)
+
+
+def _may_see(access: MediaAccess, media: Media) -> None:
+    if access.leasing_only and not (media.phase == "after" and media.kind == "photo"):
+        raise not_found()
 
 
 def _store(request: Request) -> MediaStore:
@@ -101,10 +115,11 @@ def _served(media: Media) -> str:
 def media_file(
     request: Request,
     media_id: str,
-    unit: Unit = Depends(media_unit),
+    access: MediaAccess = Depends(media_access),
     s: Session = DB,
 ) -> Response:
-    media = owned(s, Media, media_id, unit.id)
+    media = owned(s, Media, media_id, access.unit.id)
+    _may_see(access, media)
     ext = _served(media)
     path = _path(_store(request), media.storage_key)
     return _send(path, media.mime, f"{media.id}.{ext}")
@@ -114,11 +129,13 @@ def media_file(
 def media_thumb(
     request: Request,
     media_id: str,
-    unit: Unit = Depends(media_unit),
+    access: MediaAccess = Depends(media_access),
     s: Session = DB,
 ) -> Response:
     """A photo's 480 px JPEG (made once, then kept in the store), or a video's first frame."""
-    media = owned(s, Media, media_id, unit.id)
+    unit_id = access.unit.id
+    media = owned(s, Media, media_id, unit_id)
+    _may_see(access, media)
     _served(media)
     store = _store(request)
     name = f"{media.id}-thumb.jpg"
@@ -128,13 +145,17 @@ def media_thumb(
             raise not_found()
         first = min(frames, key=lambda f: (f.ts_s, f.id))
         return _send(_path(store, first.storage_key), "image/jpeg", name)
+    storage_key, media_pk = media.storage_key, media.id
     # Not under ``<unit>/<uuid>.jpg``: the orphan sweep deletes unreferenced files of that shape.
-    key = f"{unit.id}/thumbs/{media.id}-{THUMB_PX}.jpg"
+    key = f"{unit_id}/thumbs/{media_pk}-{THUMB_PX}.jpg"
     try:
         path = _path(store, key)
     except HTTPException:
-        source = _path(store, media.storage_key)
-        store.put(key, _thumbnail(source))
+        # Reading is done: give the pooled connection back before the slow part (waiting for the
+        # decode lock, downloading the original, decoding), so a page of new thumbnails can't
+        # starve the pool.
+        s.commit()
+        store.put(key, _thumbnail(_path(store, storage_key)))
         path = _path(store, key)
     return _send(path, "image/jpeg", name)
 
@@ -144,11 +165,14 @@ def media_frame(
     request: Request,
     media_id: str,
     frame_id: str,
-    unit: Unit = Depends(media_unit),
+    access: MediaAccess = Depends(media_access),
     s: Session = DB,
 ) -> Response:
-    media = owned(s, Media, media_id, unit.id)
-    frame = owned(s, MediaFrame, frame_id, unit.id)
+    unit_id = access.unit.id
+    if access.leasing_only:
+        raise not_found()  # frames come from videos, which leasing never sees
+    media = owned(s, Media, media_id, unit_id)
+    frame = owned(s, MediaFrame, frame_id, unit_id)
     if frame.media_id != media.id:
         raise not_found()
     return _send(_path(_store(request), frame.storage_key), "image/jpeg", f"{frame.id}.jpg")
@@ -159,6 +183,10 @@ def _thumbnail(source: Path) -> bytes:
     try:
         # One full-size decode at a time per process, shared with uploads (memory).
         with DECODE_LOCK, Image.open(source, formats=("JPEG", "PNG")) as img:
+            # Pillow only warns between the limit and twice the limit; refuse both here.
+            limit = Image.MAX_IMAGE_PIXELS
+            if limit is not None and img.width * img.height > limit:
+                raise Image.DecompressionBombError("image too large to thumbnail")
             img.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEG: decode at a smaller scale
             img.thumbnail((THUMB_PX, THUMB_PX))
             if img.mode in ("RGBA", "LA", "P"):

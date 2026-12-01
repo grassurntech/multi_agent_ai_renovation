@@ -127,12 +127,11 @@ def test_dashboard_100_units_renders_under_300ms(
     web_settings: Settings,
 ) -> None:
     today = local_today(web_settings)
-    stages = [s.value for s in Stage]
     with factory() as s:
         from reno_agents.db.models import Baseline, ScopeLine, Unit
 
         for i in range(100):
-            stage = stages[i % len(stages)]
+            stage = "in_progress"  # the costly kind: each is evaluated like the daily run
             unit = Unit(code=f"P-{i:03d}", label=f"Perf unit {i}", stage=stage)
             s.add(unit)
             s.flush()
@@ -237,3 +236,20 @@ def test_portfolio_facts_matches_the_summary_figures(
     }
     assert facts["at_risk_units"][0]["code"] == "F-1"
     assert set(facts["decisions_pending"]) == {"approvals", "draft_pos", "qa_reviews"}
+
+
+def test_at_risk_filter_lists_only_in_progress_units(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    risky = add_unit(factory, "DUP", stage="in_progress")
+    add_baseline(
+        factory, risky, budget="1000.00", finish=local_today(web_settings) + timedelta(days=30)
+    )
+    add_line(factory, risky, total="2000.00", status="approved")
+    # Same code once control characters are stripped: it must not ride along.
+    add_unit(factory, "DUP\x07", stage="draft")
+    login_as("pm")
+    assert listed_codes(client.get("/?at_risk=1").text) == ["DUP"]

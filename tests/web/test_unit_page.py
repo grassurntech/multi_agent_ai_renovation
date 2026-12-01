@@ -77,7 +77,9 @@ def test_unit_page_sections_render_for_each_stage(
     for name in SECTIONS:  # every partial renders on its own too
         partial = client.get(f"/units/{unit_id}/_{name}")
         assert partial.status_code == 200, name
-        assert section_ids(partial.text) == [name]
+        # The jobs partial is the block inside its card, so it can replace itself while polling.
+        assert section_ids(partial.text) == ([] if name == "jobs" else [name])
+        assert ('id="job-status"' in partial.text) == (name == "jobs")
         assert "<html" not in partial.text
 
 

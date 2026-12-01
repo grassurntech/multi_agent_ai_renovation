@@ -50,4 +50,4 @@ def unit_section(
     settings = request.app.state.settings
     context = build_sections(s, unit, settings, [spec.name], show_errors=has_role(user, "admin"))
     context["unit"] = unit_header(s, unit)
-    return render(request, f"units/_{spec.name}.html", context)
+    return render(request, spec.partial or f"units/_{spec.name}.html", context)

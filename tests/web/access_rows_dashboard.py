@@ -14,9 +14,9 @@ from reno_agents.db.models import User
 
 UNIT_ROLES = frozenset({"field_inspector", "pm", "asset_manager", "qa_reviewer", "admin"})
 LEASING_ROLES = frozenset({"leasing", "pm", "asset_manager", "admin"})
-# Leasing may fetch media too, but only of units that are ready to lease; the matrix's unit is a
-# draft, so for leasing it is 403 like every other role outside UNIT_ROLES.
-MEDIA_ROLES = UNIT_ROLES
+# Leasing may fetch finished-work photos of units that are ready to lease. The matrix's unit is a
+# draft and its media id doesn't exist, so every allowed role gets a 404 here.
+MEDIA_ROLES = UNIT_ROLES | {"leasing"}
 
 
 def _unit(world: World, user: User | None) -> Mapping[str, str]:

@@ -1,6 +1,7 @@
 """Media serving (Phase 3 Task 8): bytes, thumbnails, frames, Range, scoping."""
 
 import io
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import LoginAs
@@ -18,6 +19,7 @@ from seed_units import (
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.media.store import MediaStore
+from reno_agents.services.media_sweep import sweep_orphans
 
 
 @pytest.fixture
@@ -200,25 +202,77 @@ def test_a_stored_type_outside_the_allowed_set_is_never_served(
     assert "<script>" not in resp.text
 
 
-def test_media_roles(
+def test_leasing_sees_only_finished_photos_of_ready_units(
     client: TestClient,
-    app: FastAPI,
     login_as: LoginAs,
     factory: sessionmaker[Session],
     store: MediaStore,
 ) -> None:
     draft = add_unit(factory, "M-ROLE-DRAFT")
     ready = add_unit(factory, "M-ROLE-READY", stage="ready_to_lease")
-    draft_media = add_media(factory, store, draft)
-    ready_media = add_media(factory, store, ready, phase="after")
+    other_ready = add_unit(factory, "M-ROLE-OTHER", stage="ready_to_lease")
+    draft_media = add_media(factory, store, draft, phase="after")
+    after = add_media(factory, store, ready, phase="after")
+    before = add_media(factory, store, ready, phase="before")
+    progress = add_media(factory, store, ready, phase="progress", room="Bath 1")
+    video = add_media(factory, store, ready, phase="after", kind="video")
+    frame = add_frame(factory, store, video, ready)
+    foreign = add_media(factory, store, other_ready, phase="after")
     login_as("leasing")
-    # Leasing sees photos of units that are ready to lease, and nothing else.
-    assert client.get(f"/units/{ready}/media/{ready_media}").status_code == 200
-    assert client.get(f"/units/{ready}/media/{ready_media}/thumb").status_code == 200
-    assert client.get(f"/units/{draft}/media/{draft_media}").status_code == 403
-    assert client.get(f"/units/{draft}/media/{draft_media}/thumb").status_code == 403
+    assert client.get(f"/units/{ready}/media/{after}").status_code == 200
+    assert client.get(f"/units/{ready}/media/{after}/thumb").status_code == 200
+    # Nothing else: not the inspection photos, not videos or their frames, not another unit's,
+    # and not a unit that isn't ready. Each is the same 404 as an id that doesn't exist.
+    for path in (
+        f"/units/{ready}/media/{before}",
+        f"/units/{ready}/media/{before}/thumb",
+        f"/units/{ready}/media/{progress}",
+        f"/units/{ready}/media/{video}",
+        f"/units/{ready}/media/{video}/thumb",
+        f"/units/{ready}/media/{video}/frames/{frame}",
+        f"/units/{ready}/media/{foreign}",
+        f"/units/{draft}/media/{draft_media}",
+        f"/units/{draft}/media/{draft_media}/thumb",
+        f"/units/{ready}/media/nope",
+        "/units/nope/media/nope",
+    ):
+        assert client.get(path).status_code == 404, path
     # ...and not the unit page.
     assert client.get(f"/units/{ready}").status_code == 403
+
+
+def test_thumbnails_are_not_swept_as_orphans(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+) -> None:
+    unit_id = add_unit(factory, "M-SWEEP")
+    media_id = add_media(factory, store, unit_id)
+    login_as("pm")
+    assert client.get(f"/units/{unit_id}/media/{media_id}/thumb").status_code == 200
+    key = f"{unit_id}/thumbs/{media_id}-480.jpg"
+    with factory() as s:
+        deleted = sweep_orphans(s, store, now=datetime.now(UTC) + timedelta(days=30))
+    assert key not in deleted
+    assert store.get(key)  # still there
+
+
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
+def test_a_corrupt_or_oversized_original_gives_no_thumbnail(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit_id = add_unit(factory, "M-BAD")
+    corrupt = add_media(factory, store, unit_id, data=b"\xff\xd8\xff not really a jpeg")
+    big = add_media(factory, store, unit_id, phase="after")  # 1600 x 1200 = 1.92 MP
+    login_as("pm")
+    assert client.get(f"/units/{unit_id}/media/{corrupt}/thumb").status_code == 404
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1_000_000)
+    assert client.get(f"/units/{unit_id}/media/{big}/thumb").status_code == 404
 
 
 def test_anonymous_gets_the_login_redirect(

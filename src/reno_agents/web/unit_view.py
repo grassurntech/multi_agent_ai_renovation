@@ -573,7 +573,7 @@ class Milestone:
 
 
 def timeline_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[str, Any]:
-    marks = [Milestone(unit.created_at.date(), "Unit created")]
+    marks = [Milestone(date.fromisoformat(stamp(unit.created_at, settings)[:10]), "Unit created")]
     if unit.approved_on is not None:
         marks.append(Milestone(unit.approved_on, "Scope approved"))
     baseline = latest_baseline(s, unit.id)
@@ -618,8 +618,23 @@ def detail_text(detail: Any) -> str | None:
 
 
 def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[str, Any]:
-    events = list(s.scalars(select(StageEvent).where(StageEvent.unit_id == unit.id)))
-    acts = list(s.scalars(select(Activity).where(Activity.unit_id == unit.id)))
+    # Newest first, and no more than the page shows: a long-lived unit has many rows.
+    events = list(
+        s.scalars(
+            select(StageEvent)
+            .where(StageEvent.unit_id == unit.id)
+            .order_by(StageEvent.at.desc(), StageEvent.id.desc())
+            .limit(AUDIT_LIMIT)
+        )
+    )
+    acts = list(
+        s.scalars(
+            select(Activity)
+            .where(Activity.unit_id == unit.id)
+            .order_by(Activity.at.desc(), Activity.id.desc())
+            .limit(AUDIT_LIMIT)
+        )
+    )
     names = user_names(s, [e.actor_user_id for e in events] + [a.actor_user_id for a in acts])
     merged: list[tuple[datetime, str, AuditEntry]] = []
     for e in events:
@@ -692,6 +707,8 @@ class Section:
     name: str
     title: str
     build: Callable[..., dict[str, Any]] = field(compare=False)
+    # What ``GET /units/{id}/_{name}`` renders, when it isn't the whole card.
+    partial: str | None = None
 
 
 # The page lists these in this order; ``GET /units/{id}/_{name}`` serves one of them.
@@ -705,7 +722,7 @@ SECTIONS: tuple[Section, ...] = (
     Section("budget", "Budget and actual", budget_section),
     Section("timeline", "Timeline", timeline_section),
     Section("audit", "Audit log", audit_section),
-    Section("jobs", "Jobs", jobs_section),
+    Section("jobs", "Jobs", jobs_section, partial="units/_jobs_status.html"),
 )
 SECTION_BY_NAME = {section.name: section for section in SECTIONS}
 

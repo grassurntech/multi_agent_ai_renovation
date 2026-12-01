@@ -67,7 +67,10 @@ def dashboard(
         for u in units
         if (not stage or u.stage == stage)
         and (not pm or (u.pm_user_id is None if pm == UNASSIGNED else u.pm_user_id == pm))
-        and (not at_risk or (clean_text(u.code) or "(no code)") in risks)
+        and (
+            not at_risk
+            or (u.stage == Stage.IN_PROGRESS and (clean_text(u.code) or "(no code)") in risks)
+        )
     ]
     chunk = page_slice(shown, page)
     names = user_names(s, {u.pm_user_id for u in units})
