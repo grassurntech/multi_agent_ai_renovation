@@ -225,8 +225,9 @@ def _item_text(sku: str | None, items: Mapping[str, InventoryItem]) -> str:
 
 
 def _text(value: str | None, limit: int) -> str:
-    """One line with no control characters (no row can be forged), clipped to ``limit``."""
-    return clean_text(value or "")[:limit].strip()
+    """One line with no control characters or ``|`` column separators (no row or column can be
+    forged), clipped to ``limit``."""
+    return clean_text((value or "").replace("|", "/"))[:limit].strip()
 
 
 # --- run --------------------------------------------------------------------------------------
@@ -421,6 +422,8 @@ def decide_qa(
     unit = s.get(Unit, unit_id) if isinstance(unit_id, str) else None
     if unit is None:
         raise LookupError(f"unit {unit_id!r} not found")
+    if not isinstance(passed, bool):
+        raise TypeError("passed must be a bool")
     reviewer = _require_reviewer(s, unit, reviewer_id)
     event = Event.QA_PASSED if passed else Event.QA_FAILED
     transition(Stage(unit.stage), event)  # InvalidTransition before anything is written

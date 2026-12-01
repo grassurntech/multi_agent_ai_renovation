@@ -83,7 +83,6 @@ FORGED = (
 )
 
 
-@_xfail("ADV2-M1", "qa_review._text keeps '|', so stored text adds LINE/ISSUE columns")
 def test_qa_rows_keep_their_column_count_with_hostile_text(
     session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
 ) -> None:
@@ -100,7 +99,20 @@ def test_qa_rows_keep_their_column_count_with_hostile_text(
 
     assert line_row.count("|") == 4, line_row  # id | room | description | installed | primary
     assert issue_row.count("|") == 2, issue_row  # id | room | description
-    assert line_row.count("installed:") == 1
+
+
+@_xfail(
+    "ADV2-M1 residual",
+    "columns are fixed ('|' becomes '/'), but a field label typed inside a description is kept",
+)
+def test_qa_line_row_has_one_installed_label_with_hostile_text(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
+) -> None:
+    w = world
+    w.lines["dish"].description = FORGED
+    session.flush()
+    joined = _texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref))
+    assert _row(joined, f"LINE {w.lines['dish'].id} ").count("installed:") == 1
 
 
 def test_qa_message_never_breaks_rows_with_unicode_separators(
@@ -171,7 +183,6 @@ def test_invisible_note_cannot_pass_flagged_report(
         )  # fmt: skip
 
 
-@_xfail("ADV2-L2", "decide_qa treats any truthy value (e.g. the string 'false') as a pass")
 def test_passed_flag_must_be_a_bool(session: Session, world: World, flagged: QaReport) -> None:
     with pytest.raises((TypeError, ValueError)):
         decide_qa(
