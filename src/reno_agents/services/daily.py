@@ -28,7 +28,7 @@ import asyncio
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -63,7 +63,7 @@ from reno_agents.domain.enums import EscalationKind, Stage
 from reno_agents.jobs.locks import try_acquire
 from reno_agents.jobs.queue import ClaimLost
 from reno_agents.jobs.worker import WorkerContext, register
-from reno_agents.notify.outbox import queue_message
+from reno_agents.notify.outbox import check_address, queue_message
 from reno_agents.services.planning import AM_ROLE, PM_ROLE, clean_text
 
 log = logging.getLogger(__name__)
@@ -336,7 +336,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
     new = filter_new(candidates, _last_sent(s, unit.id, baseline))
     day.to_send = [(e, _escalation_body(s, day.code, e, tasks)) for e in new]
     pm = s.get(User, unit.pm_user_id) if unit.pm_user_id else None
-    if pm is not None and pm.active:
+    if pm is not None and pm.active and _deliverable([pm.email]):
         day.pm_email = pm.email
     return day
 
@@ -485,9 +485,27 @@ def _summary_recipients(s: Session) -> list[str]:
 
 
 def _active_with_role(s: Session, role: str) -> list[str]:
-    """Emails of active users holding ``role``, sorted."""
+    """Deliverable emails of active users holding ``role``, sorted."""
     users = s.scalars(select(User).where(User.active.is_(True)))
-    return sorted({u.email for u in users if isinstance(u.roles, list) and role in u.roles})
+    return _deliverable(u.email for u in users if isinstance(u.roles, list) and role in u.roles)
+
+
+def _deliverable(emails: Iterable[str]) -> list[str]:
+    """The addresses the outbox accepts, sorted and unique. One user's odd address (it passed the
+    user form but not ``check_address``) is skipped and counted in the log, never a reason for the
+    whole run to fail."""
+    good: set[str] = set()
+    skipped = 0
+    for email in emails:
+        try:
+            good.add(check_address(email))
+        except ValueError:
+            skipped += 1
+    if skipped:
+        log.warning(
+            "daily run: %d recipient address(es) can't be emailed and were skipped", skipped
+        )
+    return sorted(good)
 
 
 # --- small helpers --------------------------------------------------------------------------------

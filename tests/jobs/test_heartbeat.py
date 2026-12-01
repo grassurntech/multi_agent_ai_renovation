@@ -137,3 +137,42 @@ def test_heartbeat_survives_database_errors(file_factory: sessionmaker[Session])
     with heartbeat(cast(Any, broken), job.id, 0.02, attempts=job.attempts, locked_by="w1"):
         time.sleep(0.15)
     assert len(calls) >= 2  # it kept trying, and the block itself was unaffected
+
+
+def test_heartbeat_stops_after_its_runtime_cap(file_factory: sessionmaker[Session]) -> None:
+    """A handler hung on a call with no timeout must stop looking alive, to be requeued."""
+    job = _claimed(file_factory, utcnow())
+    with heartbeat(file_factory, job.id, 0.02, max_s=0.15):
+        _wait_for_beat(file_factory, job.id)
+        time.sleep(0.4)
+        last = _get(file_factory, job.id).heartbeat_at
+        time.sleep(0.2)
+        assert _get(file_factory, job.id).heartbeat_at == last
+
+
+@pytest.mark.usefixtures("clean_handlers")
+def test_a_handler_holding_the_write_lock_still_finishes_while_beats_fire(
+    file_factory: sessionmaker[Session],
+) -> None:
+    from reno_agents.db.models import Unit
+
+    @worker.register("t_writer")
+    def handle(s: Session, job: Job, c: worker.WorkerContext) -> None:
+        s.add(Unit(code="U-HB-1", label="holds the SQLite write lock"))
+        s.flush()
+        time.sleep(1.5)  # a beat fires (every 1 s) while this transaction is open
+
+    ctx = worker.WorkerContext(
+        settings=Settings(job_heartbeat_s=1),
+        store=cast(Any, object()),
+        ref=cast(Any, object()),
+        notifier=MemoryNotifier(),
+        today=lambda: date(2026, 12, 1),
+    )
+    with file_factory() as s:
+        job = enqueue(s, "t_writer")
+        job.run_after = utcnow() - timedelta(seconds=1)
+        s.commit()
+        job_id = job.id
+    assert worker.run_once(file_factory, ctx, "w1") is True
+    assert _get(file_factory, job_id).status == "done"

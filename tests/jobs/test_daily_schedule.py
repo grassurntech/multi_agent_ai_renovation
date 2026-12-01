@@ -200,3 +200,20 @@ def test_schedule_or_outbox_errors_do_not_stop_the_claim(
     now = datetime.now(UTC) + timedelta(seconds=1)
     assert worker.run_once(file_factory, _ctx(Settings(), schedule=True), "w1", now=lambda: now)
     assert ran == [job_id]
+
+
+def test_failed_runs_are_retried_a_few_times_not_all_day(session: Session) -> None:
+    from reno_agents.jobs.schedule import MAX_FAILED_DAILY_RUNS
+
+    settings = Settings()
+    now = _at(8)
+    for _ in range(MAX_FAILED_DAILY_RUNS):
+        job = maybe_enqueue_daily(session, now=now, settings=settings)
+        assert job is not None
+        job.status, job.finished_at = "failed", now
+        session.flush()
+        now += timedelta(seconds=DAILY_RETRY_GAP_S)
+    assert maybe_enqueue_daily(session, now=now, settings=settings) is None
+    assert maybe_enqueue_daily(session, now=_at(20), settings=settings) is None
+    # The next local day starts afresh.
+    assert maybe_enqueue_daily(session, now=_at(8, day=2), settings=settings) is not None

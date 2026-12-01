@@ -39,7 +39,13 @@ class Recorder:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        return None
+
+    def quit(self) -> None:
         self.calls.append("quit")
+
+    def close(self) -> None:
+        self.calls.append("close")
 
     def starttls(self, context: Any = None) -> None:
         assert context is not None  # certificate checks on
@@ -73,7 +79,7 @@ def test_sends_one_message_per_recipient_with_starttls_and_login() -> None:
     [conn] = Recorder.connections
     assert (conn.host, conn.port, conn.timeout) == ("smtp.example.com", 2525, SMTP_TIMEOUT_S)
     assert SMTP_TIMEOUT_S == 30
-    assert conn.calls == ["starttls", "login", "send", "send", "quit"]
+    assert conn.calls == ["starttls", "login", "send", "send", "quit", "close"]
     assert conn.login_args == ("reno", "pw-example")
     assert [m["To"] for m in conn.messages] == ["a@example.com", "b@example.com"]
     for msg in conn.messages:
@@ -89,7 +95,7 @@ def test_no_starttls_or_login_when_not_configured() -> None:
         ["a@example.com"], "[Reno] Hi", "Body"
     )
     [conn] = Recorder.connections
-    assert conn.calls == ["send", "quit"]
+    assert conn.calls == ["send", "quit", "close"]
 
 
 def test_connect_error_propagates() -> None:
@@ -153,3 +159,46 @@ def test_default_context_picks_the_notifier(
         config.get_settings.cache_clear()
     assert isinstance(ctx.notifier, expected)
     assert ctx.schedule is True  # the production worker runs the daily schedule
+
+
+def test_goodbye_failing_after_the_server_accepted_does_not_raise() -> None:
+    """A QUIT that times out must not make the outbox send an accepted message again."""
+
+    class QuitFails(Recorder):
+        def quit(self) -> None:
+            raise TimeoutError("QUIT timed out")
+
+    SmtpNotifier(_settings(), smtp_class=QuitFails).send(["a@example.com"], "[Reno] Hi", "Body")
+    [conn] = Recorder.connections
+    assert len(conn.messages) == 1 and conn.calls[-1] == "close"
+
+
+def test_a_failure_before_acceptance_still_raises_and_closes() -> None:
+    class SendFails(Recorder):
+        def send_message(self, msg: Any) -> None:
+            raise smtplib.SMTPDataError(554, b"rejected")
+
+    with pytest.raises(smtplib.SMTPDataError):
+        SmtpNotifier(_settings(), smtp_class=SendFails).send(["a@example.com"], "[Reno] Hi", "B")
+    assert Recorder.connections[0].calls[-1] == "close"
+
+
+def test_port_465_uses_implicit_tls(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+
+    class Ssl(Recorder):
+        def __init__(self, host: str, port: int, timeout: float, context: Any) -> None:
+            super().__init__(host, port, timeout)
+            seen.append({"context": context})
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", Ssl)
+    SmtpNotifier(_settings(smtp_port=465)).send(["a@example.com"], "[Reno] Hi", "Body")
+    [conn] = Recorder.connections
+    assert seen and seen[0]["context"] is not None
+    assert "starttls" not in conn.calls and conn.calls[0] == "send"
+
+
+def test_user_without_password_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    SmtpNotifier(_settings(smtp_user="reno"), smtp_class=Recorder)
+    assert "SMTP login is skipped" in caplog.text

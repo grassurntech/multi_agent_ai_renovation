@@ -25,7 +25,7 @@ import signal
 import socket
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import partial
 from types import FrameType
@@ -38,11 +38,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.config import Settings, get_settings
 from reno_agents.db.base import make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job
-from reno_agents.jobs.heartbeat import heartbeat
+from reno_agents.jobs.heartbeat import RUNTIME_FACTOR, heartbeat
 from reno_agents.jobs.queue import ClaimLost, claim_next, complete, fail, requeue_stale
 from reno_agents.jobs.schedule import maybe_enqueue_daily
 from reno_agents.notify.base import LogNotifier, Notifier
-from reno_agents.notify.outbox import send_outbox
+from reno_agents.notify.outbox import OutboxPause, send_outbox
 from reno_agents.timeutil import local_today
 
 if TYPE_CHECKING:
@@ -66,6 +66,8 @@ class WorkerContext:
     # Enqueue the daily run each tick. Off by default so a test's worker never schedules model
     # work on its own; ``default_context`` (the real worker) turns it on.
     schedule: bool = False
+    # Sits out the outbox step for a while after the mail server fails (this process only).
+    outbox_pause: OutboxPause = field(default_factory=OutboxPause)
 
     def reference(self, s: Session) -> Reference:
         """The reference data in force now: an active admin upload wins over ``ref``.
@@ -185,7 +187,9 @@ def run_once(
         _step("schedule", lambda: _schedule(factory, ctx, now()))
     _step(
         "outbox",
-        lambda: send_outbox(factory, ctx.notifier, now=now(), settings=ctx.settings),
+        lambda: send_outbox(
+            factory, ctx.notifier, now=now(), settings=ctx.settings, pause=ctx.outbox_pause
+        ),
     )
 
     with factory() as s:
@@ -220,6 +224,7 @@ def run_once(
             ctx.settings.job_heartbeat_s,
             attempts=job.attempts,
             locked_by=job.locked_by,
+            max_s=ctx.settings.job_stale_after_s * RUNTIME_FACTOR,
         ):
             try:
                 handler(s, job, ctx)

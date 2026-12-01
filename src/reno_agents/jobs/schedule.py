@@ -6,9 +6,10 @@ day. It is cheap (a few reads) and idempotent, so every worker can call it every
 authenticated cron endpoint (Task 14) calls it too.
 
 ``daily_run`` is enqueued when, for the local date, there is no ``daily_summaries`` row, no
-unfinished ``daily_run`` job (of any date) and no ``daily_run`` for that date that finished within
-``DAILY_RETRY_GAP_S``. So a run that was refused its lock, or failed, is enqueued again later the
-same day (TD-015), without spinning a new job every tick while another holder keeps the lock.
+unfinished ``daily_run`` job (of any date), no ``daily_run`` for that date that finished within
+``DAILY_RETRY_GAP_S`` and fewer than ``MAX_FAILED_DAILY_RUNS`` failed ones. So a run that was
+refused its lock, or failed, is enqueued again later the same day (TD-015), without spinning a
+new job every tick while another holder keeps the lock, and a bug can't spend model calls all day.
 
 Two workers ticking at the same moment can both enqueue; the run's named lock and its summary row
 make the second a no-op. Nothing here commits: the caller does.
@@ -30,6 +31,9 @@ DAILY_KIND = "daily_run"
 SWEEP_KIND = "sweep_media"
 # A refused run waits for the other holder's lock (one hour at most), so retry four times an hour.
 DAILY_RETRY_GAP_S = 15 * 60
+# A run that fails for good (three attempts each) is tried again this many times a day, no more:
+# a bug must not spend model calls all day.
+MAX_FAILED_DAILY_RUNS = 3
 
 
 def maybe_enqueue_daily(s: Session, *, now: datetime, settings: Settings) -> Job | None:
@@ -57,6 +61,10 @@ def maybe_enqueue_daily(s: Session, *, now: datetime, settings: Settings) -> Job
     if s.scalar(select(DailySummary.id).where(DailySummary.run_date == local.date())) is not None:
         return None
     if s.scalar(select(Job.id).where(Job.kind == DAILY_KIND, Job.status.in_(UNFINISHED)).limit(1)):
+        return None
+    if sum(1 for j in for_today if j.kind == DAILY_KIND and j.status == "failed") >= (
+        MAX_FAILED_DAILY_RUNS
+    ):
         return None
     retry_after = now - timedelta(seconds=DAILY_RETRY_GAP_S)
     if any(

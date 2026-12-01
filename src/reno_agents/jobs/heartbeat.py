@@ -8,14 +8,17 @@ video) is not re-run by another worker, while a dead worker's job is requeued on
 
 Each beat is guarded on this claim (same ``attempts`` and ``locked_by``, still ``running``): it
 never refreshes a claim that another worker took over, and the thread stops as soon as the claim
-is gone. A failed beat (e.g. the SQLite write lock is busy) is logged and the next one tried; it
-never disturbs the handler.
+is gone. It also stops after ``max_s`` seconds (the worker passes ``RUNTIME_FACTOR`` × the stale
+limit): a handler hung on a call with no timeout stops proving it is alive, and is requeued.
+A failed beat (e.g. the SQLite write lock is busy) is logged and the next one tried; it never
+disturbs the handler.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, cast
@@ -29,6 +32,7 @@ from reno_agents.db.models import Job
 log = logging.getLogger(__name__)
 
 JOIN_TIMEOUT_S = 5.0
+RUNTIME_FACTOR = 8  # a handler is beaten for at most this many stale limits (2 h at the default)
 
 _jobs: Table = Job.__table__  # type: ignore[assignment]
 
@@ -41,6 +45,7 @@ def heartbeat(
     *,
     attempts: int | None = None,
     locked_by: str | None = None,
+    max_s: float | None = None,
 ) -> Iterator[None]:
     """Beat for ``job_id`` every ``every_s`` seconds while the block runs.
 
@@ -59,7 +64,7 @@ def heartbeat(
     stop = threading.Event()
     thread = threading.Thread(
         target=_beat,
-        args=(factory, job_id, attempts, locked_by, every_s, stop),
+        args=(factory, job_id, attempts, locked_by, every_s, stop, max_s),
         name=f"heartbeat-{job_id[:8]}",
         daemon=True,
     )
@@ -78,8 +83,13 @@ def _beat(
     locked_by: str | None,
     every_s: float,
     stop: threading.Event,
+    max_s: float | None,
 ) -> None:
+    deadline = None if max_s is None else time.monotonic() + max_s
     while not stop.wait(every_s):
+        if deadline is not None and time.monotonic() >= deadline:
+            log.warning("heartbeat for job id=%s stopped: it has run too long", job_id)
+            return
         try:
             with factory() as s:
                 result = s.execute(

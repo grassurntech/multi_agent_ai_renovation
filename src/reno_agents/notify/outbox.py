@@ -9,13 +9,17 @@ commit sends nothing (TD-015) and no recipient sees the others' addresses (TD-01
    runs, so a message in flight is not sent twice. A worker that dies mid-send leaves the row to
    be retried once the lease ends.
 2. **Send** through the ``Notifier``.
-3. **Record.** ``sent``; or back off ``60·2^(n-1)`` s after the n-th failed attempt; or ``failed``
-   after ``settings.outbox_max_attempts``.
+3. **Record.** ``sent``; or back off ``60·2^(n-1)`` s (at most an hour) after the n-th failed
+   attempt; or ``failed``. A message-level failure (one address refused, bad content) fails the
+   row after ``settings.outbox_max_attempts``. A server-level failure (connection refused,
+   timeout, authentication) fails it only after the row is also ``GIVE_UP_AFTER_S`` old, so an
+   SMTP outage of several hours loses nothing (Review Focus 5).
 
-A failure that points at the server rather than the message (connection refused, timeout,
-authentication) ends the batch, so a dead or slow server costs one attempt per tick, not one
-timeout per pending row. Logs carry row ids, attempt counts and exception types only: never
-addresses, subjects, bodies or server replies.
+A server-level failure also ends the batch and pauses the outbox step of this process
+(``OutboxPause``), so a dead or slow server costs one probe per pause, not one timeout per pending
+row on every tick. ``requeue_failed`` puts failed rows back (for the admin page). Logs carry row
+ids, attempt counts and exception types only: never addresses, subjects, bodies or server
+replies; ``last_error`` keeps the exception type and SMTP codes, not server text.
 """
 
 from __future__ import annotations
@@ -24,23 +28,26 @@ import logging
 import smtplib
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Table, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import CursorResult, Insert, Table, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings
-from reno_agents.db.base import utcnow
+from reno_agents.db.base import new_id, utcnow
 from reno_agents.db.models import Outbox
 from reno_agents.notify.base import Notifier
 
 log = logging.getLogger(__name__)
 
 BASE_BACKOFF_S = 60
-MAX_BACKOFF_S = 60 * 60 * 24  # one day
+MAX_BACKOFF_S = 60 * 60  # an hour: a recovered server is found again quickly
+GIVE_UP_AFTER_S = 60 * 60 * 24  # a server-level failure never fails a row younger than this
+MAX_PAUSE_S = 15 * 60
 CLAIM_LEASE_S = 600  # well over the SMTP timeout: a live send always finishes inside it
 MAX_SUBJECT_CHARS = 200
 MAX_ERROR_CHARS = 500
@@ -88,6 +95,7 @@ def check_address(raw: str) -> str:
         not at
         or not local
         or not domain
+        or not addr.isascii()  # no SMTPUTF8: a non-ASCII address could never be delivered
         or len(addr) > MAX_ADDRESS_CHARS
         or any(unicodedata.category(ch)[0] in "CZ" or ch in _ADDRESS_FORBIDDEN for ch in addr)
     ):
@@ -123,23 +131,42 @@ def queue_message(
     subject = one_line(subject) or NO_SUBJECT
     written: list[Outbox] = []
     for norm, addr in recipients.items():
-        key = None if dedupe_key is None else f"{dedupe_key}|to:{norm}"
-        if key is not None and s.scalar(select(Outbox.id).where(Outbox.dedupe_key == key)):
-            continue
-        row = Outbox(to=[addr], subject=subject, body=body, dedupe_key=key)
-        if key is None:
+        if dedupe_key is None:
+            row = Outbox(to=[addr], subject=subject, body=body)
             s.add(row)
             s.flush()
-        else:
-            try:
-                with s.begin_nested():
-                    s.add(row)
-            except IntegrityError:
-                if s.scalar(select(Outbox.id).where(Outbox.dedupe_key == key)) is None:
-                    raise
-                continue
-        written.append(row)
+            written.append(row)
+            continue
+        key = f"{dedupe_key}|to:{norm}"
+        row_id = _insert_once(s, to=[addr], subject=subject, body=body, key=key)
+        if row_id is not None:
+            written.append(cast(Outbox, s.get(Outbox, row_id)))
     return written
+
+
+def _insert_once(s: Session, *, to: list[str], subject: str, body: str, key: str) -> str | None:
+    """Insert one keyed row, or nothing if the key exists. Returns the new id, or ``None``.
+
+    ``INSERT … ON CONFLICT DO NOTHING`` on the partial unique index, not a savepoint: on SQLite
+    the driver emits no BEGIN before a SAVEPOINT, so releasing the outermost one would commit the
+    caller's transaction early.
+    """
+    dialect = s.get_bind().dialect.name
+    ins: Insert
+    if dialect == "sqlite":
+        ins = sqlite.insert(_outbox)
+    elif dialect == "postgresql":
+        ins = postgresql.insert(_outbox)
+    else:  # pragma: no cover - only SQLite and PostgreSQL are supported
+        raise NotImplementedError(f"the outbox needs SQLite or PostgreSQL, got {dialect}")
+    row_id = new_id()
+    stmt = ins.values(
+        id=row_id, to=to, subject=subject, body=body, dedupe_key=key
+    ).on_conflict_do_nothing(
+        index_elements=["dedupe_key"], index_where=_outbox.c.dedupe_key.is_not(None)
+    )
+    result = s.execute(stmt)
+    return row_id if cast(CursorResult[Any], result).rowcount == 1 else None
 
 
 class _Outcome(Enum):
@@ -149,8 +176,30 @@ class _Outcome(Enum):
     STOP = "stop"  # the server failed; end the batch
 
 
+@dataclass
+class OutboxPause:
+    """Per-process circuit breaker: after a server-level failure the outbox step sits out.
+
+    The pause is ``60·2^(k-1)`` s for the k-th failure in a row (at most 15 minutes), and clears on
+    the first message that goes through.
+    """
+
+    until: datetime | None = None
+    strikes: int = 0
+
+    def active(self, now: datetime) -> bool:
+        return self.until is not None and now < self.until
+
+    def trip(self, now: datetime) -> None:
+        self.strikes += 1
+        self.until = now + min(backoff(self.strikes), timedelta(seconds=MAX_PAUSE_S))
+
+    def reset(self) -> None:
+        self.until, self.strikes = None, 0
+
+
 def backoff(attempts: int) -> timedelta:
-    """Delay after the ``attempts``-th failed attempt: ``60·2^(n-1)`` s, at most a day."""
+    """Delay after the ``attempts``-th failed attempt: ``60·2^(n-1)`` s, at most an hour."""
     exponent = min(max(attempts - 1, 0), 32)
     return timedelta(seconds=min(BASE_BACKOFF_S * 2**exponent, MAX_BACKOFF_S))
 
@@ -162,13 +211,17 @@ def send_outbox(
     now: datetime,
     settings: Settings,
     limit: int = 50,
+    pause: OutboxPause | None = None,
 ) -> int:
     """Send up to ``limit`` due pending rows, oldest first. Returns how many were sent.
 
     Each row is claimed, sent and recorded in its own short transactions (see the module
     docstring). Only committed rows are seen, so a message is never sent before the change it
-    reports has committed.
+    reports has committed. With a ``pause``, a server-level failure trips it, and while it is
+    active this returns 0 at once.
     """
+    if pause is not None and pause.active(now):
+        return 0
     with factory() as s:
         ids = list(
             s.scalars(
@@ -183,7 +236,11 @@ def send_outbox(
         outcome = _send_one(factory, notifier, outbox_id, now=now, settings=settings)
         if outcome is _Outcome.SENT:
             sent += 1
+            if pause is not None:
+                pause.reset()
         elif outcome is _Outcome.STOP:
+            if pause is not None:
+                pause.trip(now)
             break
     return sent
 
@@ -207,20 +264,27 @@ def _send_one(
                 _outbox.c.next_attempt_at <= now,
             )
             .values(attempts=_outbox.c.attempts + 1, next_attempt_at=lease_until)
-            .returning(_outbox.c.attempts, _outbox.c.to, _outbox.c.subject, _outbox.c.body)
+            .returning(
+                _outbox.c.attempts,
+                _outbox.c.to,
+                _outbox.c.subject,
+                _outbox.c.body,
+                _outbox.c.created_at,
+            )
         ).first()
         s.commit()
         if claimed is None:
             return _Outcome.SKIPPED
-        attempts, to, subject, body = claimed
+        attempts, to, subject, body, created_at = claimed
 
         try:
             notifier.send(list(to), subject, body)
         except Exception as exc:
-            final = attempts >= settings.outbox_max_attempts
-            values: dict[str, Any] = {
-                "last_error": f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
-            }
+            message_level = isinstance(exc, _MESSAGE_ERRORS)
+            final = attempts >= settings.outbox_max_attempts and (
+                message_level or now - created_at >= timedelta(seconds=GIVE_UP_AFTER_S)
+            )
+            values: dict[str, Any] = {"last_error": _describe(exc)}
             if final:
                 values["status"] = "failed"
             else:
@@ -234,11 +298,38 @@ def _send_one(
                 "failed for good" if final else "failed",
                 type(exc).__name__,
             )
-            return _Outcome.FAILED if isinstance(exc, _MESSAGE_ERRORS) else _Outcome.STOP
+            return _Outcome.FAILED if message_level else _Outcome.STOP
 
         _record(s, outbox_id, attempts, {"status": "sent", "sent_at": now, "last_error": None})
         log.info("outbox id=%s sent attempt=%d", outbox_id, attempts)
         return _Outcome.SENT
+
+
+def _describe(exc: Exception) -> str:
+    """What ``last_error`` keeps: the exception type and SMTP codes, never server text or
+    addresses (the admin page shows this)."""
+    name = type(exc).__name__
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        codes = sorted({code for code, _ in exc.recipients.values()})
+        return f"{name}: {', '.join(map(str, codes))}"[:MAX_ERROR_CHARS]
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return f"{name}: {exc.smtp_code}"
+    return name
+
+
+def requeue_failed(s: Session, ids: Sequence[str] | None = None) -> int:
+    """Put ``failed`` rows (all, or those in ``ids``) back to ``pending`` for another full round
+    of attempts. Returns how many. For the admin page; the caller commits.
+
+    The same row is reset, not a new one queued: its dedupe key still names it.
+    """
+    stmt = update(_outbox).where(_outbox.c.status == "failed")
+    if ids is not None:
+        stmt = stmt.where(_outbox.c.id.in_(list(ids)))
+    result = s.execute(
+        stmt.values(status="pending", attempts=0, next_attempt_at=utcnow(), last_error=None)
+    )
+    return cast(CursorResult[Any], result).rowcount
 
 
 def _record(s: Session, outbox_id: str, attempts: int, values: dict[str, Any]) -> None:

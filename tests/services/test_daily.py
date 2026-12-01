@@ -592,6 +592,24 @@ def test_summary_recipients_are_active_pms_and_asset_managers(
     assert all(k is not None and k.startswith("summary:2026-12-01") for k in keys)
 
 
+def test_an_address_the_outbox_refuses_does_not_break_the_run(
+    session: Session, settings: Settings, am: User, quiet_model: FakeLlm
+) -> None:
+    """The user form accepts ``first,last@example.com``; the outbox refuses it. One user's odd
+    address must cost that user the email, not everyone the summary."""
+    odd_pm = _user(session, "first,last@example.com", ["pm"])
+    _user(session, "j\u00fcrgen@example.com", ["asset_manager"])
+    _slipping_unit(session, odd_pm)
+
+    summary = _run(session, settings)
+
+    assert summary is not None
+    assert [m.to for m in _summaries(session)] == [("am@example.com",)]
+    # The unit's PM can't be emailed, so its escalation goes to the asset managers instead.
+    [esc] = _escalations(session)
+    assert esc.to == ("am@example.com",) and "No active PM" in esc.body
+
+
 def test_summary_lists_stages_completions_and_pending_decisions(
     session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
 ) -> None:
