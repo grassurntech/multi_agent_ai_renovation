@@ -125,8 +125,15 @@ use the real one and note the difference in this plan's Decisions section.
   - **Swap expiry.** `submit_scope` takes `today: date` and refuses a swap to an item past its `approved_until` on that day.
   - **Manual issues may have no evidence** (a smell, a noise). Assessor issues still need at least one valid evidence item.
   - **Consolidation** uses `settings.assessor_model`.
-  - **Task 10 wiring.** Lines stay `proposed` after submission. Task 10 calls `on_scope_approved` from `submit_scope` (with `approved_on=today`) and from `decide_am_approval`, which then needs its own `today`.
+  - **Task 10 wiring.** Lines stay `proposed` after submission. Task 10 calls `on_scope_approved` from `submit_scope` (with `approved_on=today`) and from `decide_am_approval`.
   - Known debt from this wave: TD-011, TD-012.
+- **Wave 3 changes (2026-12-01):**
+  - **Imports run one way:** `coordination` imports `planning`; `planning` imports `on_scope_approved` inside a function only.
+  - **`decide_am_approval`** also takes `today`, `settings` and `ref`.
+  - **New `decide_change_request(s, approval_id, *, approver_id, approve, note, today, settings, ref) -> Baseline | None`.** It has the same rules as the scope decision. At most one change request may be pending; `mark_work_complete` refuses while one is. `apply_change_request` also drafts POs for the change's lines.
+  - **New `start_work(s, unit_id, *, pm_id)`** starts an approved unit that has no PO to sign. It reuses `FIRST_PO_SIGNED` with a note, rather than adding a lifecycle event to Phase 1.
+  - **`installed_sku` stays `None`** until the PM records one. `None` means the primary item.
+  - Known debt from this wave: TD-013, TD-014.
 
 ## Review Focus
 
@@ -642,7 +649,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
     5. sets `included` and computes the total of the included lines;
     6. calls `apply_event(SCOPE_SUBMITTED, ctx=TransitionContext(scope_total=total, approval_threshold=settings.approval_threshold))`;
     7. writes an `Approval` with `decision="auto"` if the result is approved, else `"pending"`.
-  - `def decide_am_approval(s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None) -> Stage`. The approver must have the `asset_manager` role and must not be the approval's `requested_by`, else `PermissionError`. It updates the pending `Approval` and applies `AM_APPROVED` or `AM_REJECTED`.
+  - `def decide_am_approval(s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None, today: date, settings: Settings, ref: Reference) -> Stage`. The approver must have the `asset_manager` role and must not be the approval's `requested_by`, else `PermissionError`. It updates the pending `Approval` and applies `AM_APPROVED` or `AM_REJECTED`.
 
 - [ ] **Step 1: Failing tests** (using the sample reference data):
   - `test_lines_priced_by_code_not_model`: the fake output has no prices; the stored line `total` equals `line_cost(...)` from the sample paint item/labor.
@@ -759,7 +766,7 @@ def test_batches_respect_limits_and_group_rooms(...): ...
   - `def build_qa_agent(model: str) -> LlmAgent` (`output_key="qa"`). Instruction: judge each `LINE` against its **installed item** (`DONE_DIFFERENT_ITEM` = an approved swap; `INSTALLED_MISMATCH` = what's visible doesn't match the recorded item); judge each `ISSUE` before vs after; use `not_verifiable`/`null` when the media can't show it.
 - `services/qa_review.py`:
   - `def qa_message(...) -> list[types.Part]`. Contains:
-    - `LINE <id> | room | description | installed item (name, spec, grade) | planned primary`;
+    - `LINE <id> | room | description | installed item (name, spec, grade) | planned primary` (room `unassigned` for a change-request line with no issue);
     - `ISSUE <id> | room | description`;
     - the before media then the after media via `media_parts` (QA model), labelled `BEFORE`/`AFTER`.
     - **No** Coordinator or Planner notes or summaries, and no costs.
