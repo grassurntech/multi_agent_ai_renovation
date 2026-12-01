@@ -47,6 +47,8 @@ _STATIC: dict[tuple[Stage, Event], Stage] = {
     (Stage.AWAITING_AM_APPROVAL, Event.AM_REJECTED): Stage.PLANNED,
     (Stage.APPROVED, Event.FIRST_PO_SIGNED): Stage.IN_PROGRESS,
     (Stage.COMPLETE, Event.QA_RUN): Stage.QA_REVIEW,
+    # A "Needs evidence" report is re-run after more 'after' media, without recording a failure.
+    (Stage.QA_REVIEW, Event.QA_RUN): Stage.QA_REVIEW,
     (Stage.QA_REVIEW, Event.QA_PASSED): Stage.READY_TO_LEASE,
     (Stage.QA_REVIEW, Event.QA_FAILED): Stage.IN_PROGRESS,
 }

@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net"}
+# The project's own org domain: every commit author address uses it and history cannot be rewritten.
+PROJECT_ORG_EMAIL_DOMAINS = {"grassurntech.com"}
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".mp4", ".mov", ".lock"}
 KEY_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z_\-]{35}"),  # Google API key
@@ -66,3 +68,42 @@ def test_required_public_repo_files_exist() -> None:
         ".github/workflows/ci.yml",
     ]:
         assert (ROOT / name).is_file(), name
+
+
+def test_gitignore_blocks_key_and_credential_files() -> None:
+    lines = set((ROOT / ".gitignore").read_text().splitlines())
+    assert {"*.pem", "*.key", "*service-account*.json", "*.p12"} <= lines
+
+
+def test_ci_actions_are_pinned_by_commit_sha() -> None:
+    uses = re.findall(r"uses:\s*(\S+)", (ROOT / ".github/workflows/ci.yml").read_text())
+    assert uses
+    for ref in uses:
+        assert re.fullmatch(r"[\w.\-]+/[\w.\-]+@[0-9a-f]{40}", ref), ref
+
+
+def test_ci_verifies_gitleaks_checksum() -> None:
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "sha256sum -c" in ci
+    assert re.search(r"[0-9a-f]{64}\s+gitleaks\.tar\.gz", ci)
+
+
+def test_license_has_project_copyright() -> None:
+    assert "[yyyy]" not in (ROOT / "LICENSE").read_text()
+
+
+def test_commit_author_emails_are_allowed() -> None:
+    out = subprocess.run(
+        ["git", "log", "--format=%ae%n%ce"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    allowed = ALLOWED_EMAIL_DOMAINS | PROJECT_ORG_EMAIL_DOMAINS
+    offenders = set()
+    for addr in out.stdout.split():
+        local, _, domain = addr.rpartition("@")
+        domain = domain.lower()
+        github_noreply = (local, domain) == ("noreply", "github.com") or domain == (
+            "users.noreply.github.com"
+        )
+        if not github_noreply and domain not in allowed:
+            offenders.add(addr)
+    assert offenders == set()

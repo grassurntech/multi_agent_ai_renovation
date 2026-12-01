@@ -3,7 +3,8 @@
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -39,6 +40,31 @@ class Settings(BaseSettings):
     workdays: Annotated[frozenset[int], NoDecode] = frozenset({0, 1, 2, 3, 4})
     holidays: Annotated[frozenset[date], NoDecode] = frozenset()
 
+    # Phase 2: storage, inputs, models, media limits, jobs.
+    database_url: str = "sqlite:///./data/local/reno.sqlite3"
+    media_root: Path = Path("data/local/media")
+    inventory_csv: Path = Path("data/sample/inventory.csv")
+    labor_csv: Path = Path("data/sample/labor_rates.csv")
+    tier_rules_path: Path = Path("config/tier_rules.toml")
+    assessor_model: str = "gemini-pro-latest"
+    planner_model: str = "gemini-flash-latest"
+    coordinator_model: str = "gemini-flash-latest"
+    qa_model: str = "gemini-pro-latest"
+    video_mode: Literal["auto", "native", "frames"] = "auto"
+    native_video_max_mb: int = Field(default=20, gt=0)
+    max_photo_mb: int = Field(default=50, gt=0)
+    max_video_mb: int = Field(default=500, gt=0)
+    max_items_per_upload: int = Field(default=100, gt=0)
+    frame_interval_s: float = Field(default=3.0, gt=0, allow_inf_nan=False)
+    max_frames_per_video: int = Field(default=60, gt=0)
+    scene_threshold: float = Field(default=0.4, ge=0, le=1, allow_inf_nan=False)
+    model_image_max_px: int = Field(default=1600, gt=0)
+    batch_max_items: int = Field(default=20, gt=0)
+    batch_max_mb: int = Field(default=15, gt=0)
+    job_max_attempts: int = Field(default=3, gt=0)
+    job_stale_after_s: int = Field(default=900, gt=0)
+    daily_run_hour: int = Field(default=7, ge=0, le=23)
+
     @field_validator(
         "approval_threshold",
         "change_request_pct",
@@ -48,6 +74,19 @@ class Settings(BaseSettings):
         "overspend_alert_pct",
         "qa_deviation_pct",
         "hours_per_day",
+        "native_video_max_mb",
+        "max_photo_mb",
+        "max_video_mb",
+        "max_items_per_upload",
+        "frame_interval_s",
+        "max_frames_per_video",
+        "scene_threshold",
+        "model_image_max_px",
+        "batch_max_items",
+        "batch_max_mb",
+        "job_max_attempts",
+        "job_stale_after_s",
+        "daily_run_hour",
         mode="before",
     )
     @classmethod

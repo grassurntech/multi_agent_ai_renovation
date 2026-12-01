@@ -106,6 +106,11 @@ class QaOutcome:
     scope: Decimal  # scope deviation percent, as shown
     photo: Decimal  # photo deviation percent, as shown
     photos_not_verifiable: int  # before/after comparisons that could not be judged
+    # The §5.4 report lists the not-verifiable lines (approved-record order) and shows the budget
+    # and timeline figures, rounded up to the hundredth like ``scope`` and ``photo``.
+    not_verifiable_ids: tuple[str, ...] = ()
+    budget: Decimal = _ZERO
+    timeline: Decimal = _ZERO
 
 
 def _reconcile(expected: Collection[object], got: Collection[object], what: str) -> None:
@@ -289,19 +294,24 @@ def qa_outcome(
         ("timeline", timeline),
     )
     flags = tuple(name for name, value in metrics if value > threshold)
-    not_verifiable = sum(1 for ln in lines if ln.verdict is LineVerdict.NOT_VERIFIABLE)
+    not_verifiable_ids = tuple(
+        ln.line_id for ln in lines if ln.verdict is LineVerdict.NOT_VERIFIABLE
+    )
     photos_not_verifiable = sum(1 for r in photos if r is None)
     if flags:
         result = QaResult.FLAGGED
-    elif not_verifiable or photos_not_verifiable:
+    elif not_verifiable_ids or photos_not_verifiable:
         result = QaResult.NEEDS_EVIDENCE
     else:
         result = QaResult.PASS_
     return QaOutcome(
         result,
         flags,
-        not_verifiable,
+        len(not_verifiable_ids),
         _round_pct(scope_raw),
         _round_pct(photo_raw),
         photos_not_verifiable,
+        not_verifiable_ids,
+        _round_pct(budget),
+        _round_pct(timeline),
     )

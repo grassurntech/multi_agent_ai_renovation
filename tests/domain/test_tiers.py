@@ -76,3 +76,22 @@ def test_examples_must_be_strings(tmp_path: Path) -> None:
     p.write_text(GOOD_TIERS.replace('examples = ["a"]', "examples = [1]"))
     with pytest.raises(ValueError):
         load_tier_rules(p)
+
+
+@pytest.mark.parametrize("proposed", [" Low", "LOW", "low "])
+def test_tier_strings_are_normalised_like_severities(proposed: str) -> None:
+    assert apply_floor(proposed, "Safety", RULES) is Tier.HIGH
+    assert apply_floor(proposed, "minor", RULES) is Tier.LOW
+
+
+def test_unknown_tier_string_is_refused() -> None:
+    with pytest.raises(ValueError):
+        apply_floor("urgent", Severity.SAFETY, RULES)
+
+
+def test_toml_can_raise_but_not_lower_other_floors(tmp_path: Path) -> None:
+    p = tmp_path / "rules.toml"
+    p.write_text(GOOD_TIERS + '[severity_floor]\nmajor = "medium"\nsafety = "low"\n', "utf-8")
+    rules = load_tier_rules(p)
+    assert apply_floor(Tier.LOW, Severity.MAJOR, rules) is Tier.MEDIUM
+    assert apply_floor(Tier.LOW, Severity.SAFETY, rules) is Tier.HIGH

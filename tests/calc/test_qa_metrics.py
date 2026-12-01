@@ -194,3 +194,20 @@ def test_photo_results_must_match_recorded_issues_exactly() -> None:
             qa_outcome(
                 **base, recorded_issues=recorded, photo_results=results, budget=Z, timeline=Z
             )
+
+
+def test_outcome_lists_not_verifiable_lines_and_budget_timeline_figures() -> None:
+    # TD-005: the §5.4 report lists the not-verifiable lines and shows the budget/timeline figures.
+    o = qa_outcome(
+        approved_costs={"b": Decimal("10"), "a": Decimal("10"), "c": Decimal("10")},
+        verdicts={"a": V.NOT_VERIFIABLE, "b": V.NOT_VERIFIABLE, "c": V.DONE_AS_SPECIFIED},
+        recorded_issues=["i"],
+        photo_results={"i": True},
+        budget=Decimal("-3.5"),
+        timeline=Decimal("4.001"),
+    )
+    assert o.not_verifiable_ids == ("b", "a")  # in approved-record order
+    assert o.not_verifiable == 2
+    assert o.budget == Decimal("-3.50")
+    assert o.timeline == Decimal("4.01")  # shown rounded up, like the other figures
+    assert o.result is QaResult.NEEDS_EVIDENCE

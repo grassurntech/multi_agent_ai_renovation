@@ -6,6 +6,10 @@
 .env.*
 !.env.example
 .claude/settings.local.json
+*.pem
+*.key
+*service-account*.json
+*.p12
 
 # Dependencies / build
 node_modules/
@@ -21,5 +25,5 @@ build/
 
 # Local data
 *.sqlite3
-media/
+/media/
 data/local/

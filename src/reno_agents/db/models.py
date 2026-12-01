@@ -1,0 +1,337 @@
+"""Every table. Enum-valued columns are plain strings holding the Phase 1 ``StrEnum`` values.
+
+No DB CHECK constraints on those sets: services validate, so changing a set never needs a
+migration. Relationships are deliberately absent; query by foreign key.
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import JSON, Float, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from reno_agents.db.base import Base, new_id, utcnow
+
+
+def _pk() -> Mapped[str]:
+    return mapped_column(String(36), primary_key=True, default=new_id)
+
+
+def _fk(target: str) -> Mapped[str]:
+    return mapped_column(String(36), ForeignKey(target), index=True)
+
+
+def _fk_opt(target: str) -> Mapped[str | None]:
+    return mapped_column(String(36), ForeignKey(target), index=True, nullable=True)
+
+
+def _now() -> Mapped[datetime]:
+    return mapped_column(default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = _pk()
+    email: Mapped[str] = mapped_column(unique=True)
+    display_name: Mapped[str]
+    roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    password_hash: Mapped[str | None]
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = _now()
+
+
+class Unit(Base):
+    __tablename__ = "units"
+
+    id: Mapped[str] = _pk()
+    code: Mapped[str] = mapped_column(unique=True)
+    label: Mapped[str]
+    bedrooms: Mapped[int | None]
+    bathrooms: Mapped[Decimal | None]
+    sq_ft: Mapped[int | None]
+    stage: Mapped[str] = mapped_column(default="draft", index=True)
+    pm_user_id: Mapped[str | None] = _fk_opt("users.id")
+    approved_on: Mapped[date | None]
+    completed_on: Mapped[date | None]
+    created_at: Mapped[datetime] = _now()
+
+
+class StageEvent(Base):
+    __tablename__ = "stage_events"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    event: Mapped[str]
+    from_stage: Mapped[str]
+    to_stage: Mapped[str]
+    actor_user_id: Mapped[str | None] = _fk_opt("users.id")
+    note: Mapped[str | None]
+    at: Mapped[datetime] = _now()
+
+
+class Media(Base):
+    __tablename__ = "media"
+    __table_args__ = (UniqueConstraint("unit_id", "sha256"),)
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    phase: Mapped[str]  # before | progress | after
+    room: Mapped[str | None]
+    kind: Mapped[str]  # photo | video
+    mime: Mapped[str]
+    storage_key: Mapped[str]
+    sha256: Mapped[str]
+    bytes: Mapped[int]
+    width: Mapped[int | None]
+    height: Mapped[int | None]
+    duration_s: Mapped[Decimal | None]
+    uploaded_by: Mapped[str | None] = _fk_opt("users.id")
+    created_at: Mapped[datetime] = _now()
+
+
+class MediaFrame(Base):
+    __tablename__ = "media_frames"
+    __table_args__ = (UniqueConstraint("media_id", "ts_s"),)
+
+    id: Mapped[str] = _pk()
+    media_id: Mapped[str] = _fk("media.id")
+    ts_s: Mapped[Decimal]
+    storage_key: Mapped[str]
+
+
+class Issue(Base):
+    __tablename__ = "issues"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    room: Mapped[str]
+    category: Mapped[str]
+    description: Mapped[str]
+    severity: Mapped[str]
+    est_quantity: Mapped[Decimal | None]
+    quantity_unit: Mapped[str | None]
+    confirmed_quantity: Mapped[Decimal | None]
+    confidence: Mapped[float] = mapped_column(Float)
+    needs_review: Mapped[bool] = mapped_column(default=False)
+    removed: Mapped[bool] = mapped_column(default=False)
+    source: Mapped[str]  # assessor | manual
+    edited_by: Mapped[str | None] = _fk_opt("users.id")
+    created_at: Mapped[datetime] = _now()
+
+
+class IssueEvidence(Base):
+    __tablename__ = "issue_evidence"
+
+    id: Mapped[str] = _pk()
+    issue_id: Mapped[str] = _fk("issues.id")
+    media_id: Mapped[str] = _fk("media.id")
+    ts_s: Mapped[Decimal | None]
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    kind: Mapped[str]  # scope | change_request
+    total: Mapped[Decimal]
+    original_total: Mapped[Decimal | None]
+    requested_by: Mapped[str | None] = _fk_opt("users.id")
+    decided_by: Mapped[str | None] = _fk_opt("users.id")
+    decision: Mapped[str] = mapped_column(default="pending")  # pending|approved|rejected|auto
+    note: Mapped[str | None]
+    decided_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _now()
+
+
+class ScopeLine(Base):
+    __tablename__ = "scope_lines"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    issue_id: Mapped[str | None] = _fk_opt("issues.id")
+    approval_id: Mapped[str | None] = _fk_opt("approvals.id")
+    tier: Mapped[str]
+    description: Mapped[str]
+    task_code: Mapped[str | None]
+    substitution_group: Mapped[str | None]
+    primary_sku: Mapped[str | None]
+    fallback_skus: Mapped[list[str]] = mapped_column(JSON, default=list)
+    fallback_shortfall: Mapped[int] = mapped_column(default=0)
+    measured_qty: Mapped[Decimal]
+    qty_unit: Mapped[str]
+    purchase_qty: Mapped[int | None]
+    materials: Mapped[Decimal]
+    labor: Mapped[Decimal]
+    total: Mapped[Decimal]
+    procurement_needed: Mapped[bool]
+    procurement_note: Mapped[str | None]
+    pm_estimate: Mapped[Decimal | None]
+    flags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    included: Mapped[bool] = mapped_column(default=True)
+    installed_sku: Mapped[str | None]
+    is_change_request: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str] = mapped_column(default="proposed")  # proposed | approved | done
+    created_at: Mapped[datetime] = _now()
+
+
+class Baseline(Base):
+    __tablename__ = "baselines"
+    __table_args__ = (UniqueConstraint("unit_id", "version"),)
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    version: Mapped[int]
+    start_on: Mapped[date]
+    planned_finish: Mapped[date]
+    approved_budget: Mapped[Decimal]
+    created_at: Mapped[datetime] = _now()
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    scope_line_id: Mapped[str] = _fk("scope_lines.id")
+    trade: Mapped[str]
+    hours: Mapped[Decimal]
+    remaining_hours: Mapped[Decimal]
+    status: Mapped[str] = mapped_column(default="not_started")
+    planned_start: Mapped[date]
+    planned_finish: Mapped[date]
+    materials_ready: Mapped[date | None]
+    blocked_since: Mapped[date | None]
+    done_on: Mapped[date | None]
+    rework: Mapped[bool] = mapped_column(default=False)
+
+
+class PurchaseOrder(Base):
+    __tablename__ = "purchase_orders"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    supplier: Mapped[str]
+    status: Mapped[str] = mapped_column(default="draft")  # draft | issued
+    signed_by: Mapped[str | None] = _fk_opt("users.id")
+    signed_at: Mapped[datetime | None]
+    expected_delivery: Mapped[date | None]
+    total: Mapped[Decimal]
+    created_at: Mapped[datetime] = _now()
+
+
+class PoLine(Base):
+    __tablename__ = "po_lines"
+
+    id: Mapped[str] = _pk()
+    po_id: Mapped[str] = _fk("purchase_orders.id")
+    scope_line_id: Mapped[str] = _fk("scope_lines.id")
+    sku: Mapped[str]
+    qty: Mapped[int]
+    unit_cost: Mapped[Decimal]
+    amount: Mapped[Decimal]
+
+
+class CostEntry(Base):
+    __tablename__ = "cost_entries"
+
+    id: Mapped[str] = _pk()
+    scope_line_id: Mapped[str] = _fk("scope_lines.id")
+    kind: Mapped[str]  # materials | labor
+    amount: Mapped[Decimal]
+    invoice_ref: Mapped[str | None]
+    entered_by: Mapped[str | None] = _fk_opt("users.id")
+    at: Mapped[datetime] = _now()
+
+
+class QaReport(Base):
+    __tablename__ = "qa_reports"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    result: Mapped[str]
+    flags: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    scope_pct: Mapped[Decimal]
+    photo_pct: Mapped[Decimal]
+    budget_pct: Mapped[Decimal]
+    timeline_pct: Mapped[Decimal]
+    not_verifiable: Mapped[int]
+    photos_not_verifiable: Mapped[int]
+    not_verifiable_line_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    budget_spent: Mapped[Decimal]
+    budget_approved: Mapped[Decimal]
+    planned_finish: Mapped[date]
+    actual_finish: Mapped[date | None]
+    line_verdicts: Mapped[Any] = mapped_column(JSON)
+    photo_results: Mapped[Any] = mapped_column(JSON)
+    summary: Mapped[str]
+    model: Mapped[str]
+    reviewer_id: Mapped[str | None] = _fk_opt("users.id")
+    decision: Mapped[str] = mapped_column(default="pending")  # pending | passed | failed
+    review_note: Mapped[str | None]
+    created_at: Mapped[datetime] = _now()
+
+
+class EscalationSent(Base):
+    __tablename__ = "escalations_sent"
+    __table_args__ = (UniqueConstraint("unit_id", "kind", "key"),)
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    kind: Mapped[str]
+    key: Mapped[str]
+    magnitude: Mapped[Decimal]
+    sent_at: Mapped[datetime] = _now()
+
+
+class DailySummary(Base):
+    __tablename__ = "daily_summaries"
+
+    id: Mapped[str] = _pk()
+    run_date: Mapped[date] = mapped_column(unique=True)
+    highlights: Mapped[str]
+    body: Mapped[str]
+    created_at: Mapped[datetime] = _now()
+
+
+# A unit has at most one queued or running job of each kind (migration 0002). Unit-less jobs, such
+# as the daily run, are not constrained: NULLs are distinct in a unique index.
+JOB_UNFINISHED_WHERE = "status IN ('queued', 'running')"
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    __table_args__ = (
+        Index(
+            "uq_jobs_unit_id_kind_unfinished",
+            "unit_id",
+            "kind",
+            unique=True,
+            sqlite_where=text(JOB_UNFINISHED_WHERE),
+            postgresql_where=text(JOB_UNFINISHED_WHERE),
+        ),
+    )
+
+    id: Mapped[str] = _pk()
+    kind: Mapped[str]
+    unit_id: Mapped[str | None] = _fk_opt("units.id")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    max_attempts: Mapped[int] = mapped_column(default=3)
+    run_after: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    locked_by: Mapped[str | None]
+    locked_at: Mapped[datetime | None]
+    error: Mapped[str | None]
+    created_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None]
+
+
+class Lock(Base):
+    __tablename__ = "locks"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    holder: Mapped[str]
+    expires_at: Mapped[datetime]

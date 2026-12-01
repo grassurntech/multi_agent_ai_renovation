@@ -1,5 +1,308 @@
 # Database Schema (generated)
 
-> Generated file — do not hand-edit. Regenerate from the schema source after migrations.
+> Generated file — do not hand-edit. Regenerate from the schema source after migrations:
+> `uv run python scripts/gen_db_schema.py`
 
-_No schema yet._
+## `approvals`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `kind` | `String()` | no |  |
+| `total` | `DecimalType(length=40)` | no |  |
+| `original_total` | `DecimalType(length=40)` | yes |  |
+| `requested_by` | `String(length=36)` | yes | `users.id` |
+| `decided_by` | `String(length=36)` | yes | `users.id` |
+| `decision` | `String()` | no |  |
+| `note` | `String()` | yes |  |
+| `decided_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `baselines`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `version` | `Integer()` | no |  |
+| `start_on` | `Date()` | no |  |
+| `planned_finish` | `Date()` | no |  |
+| `approved_budget` | `DecimalType(length=40)` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (unit_id, version)
+
+## `cost_entries`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `scope_line_id` | `String(length=36)` | no | `scope_lines.id` |
+| `kind` | `String()` | no |  |
+| `amount` | `DecimalType(length=40)` | no |  |
+| `invoice_ref` | `String()` | yes |  |
+| `entered_by` | `String(length=36)` | yes | `users.id` |
+| `at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `daily_summaries`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `run_date` | `Date()` | no |  |
+| `highlights` | `String()` | no |  |
+| `body` | `String()` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (run_date)
+
+## `escalations_sent`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `kind` | `String()` | no |  |
+| `key` | `String()` | no |  |
+| `magnitude` | `DecimalType(length=40)` | no |  |
+| `sent_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (unit_id, kind, key)
+
+## `issue_evidence`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `issue_id` | `String(length=36)` | no | `issues.id` |
+| `media_id` | `String(length=36)` | no | `media.id` |
+| `ts_s` | `DecimalType(length=40)` | yes |  |
+
+## `issues`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `room` | `String()` | no |  |
+| `category` | `String()` | no |  |
+| `description` | `String()` | no |  |
+| `severity` | `String()` | no |  |
+| `est_quantity` | `DecimalType(length=40)` | yes |  |
+| `quantity_unit` | `String()` | yes |  |
+| `confirmed_quantity` | `DecimalType(length=40)` | yes |  |
+| `confidence` | `Float()` | no |  |
+| `needs_review` | `Boolean()` | no |  |
+| `removed` | `Boolean()` | no |  |
+| `source` | `String()` | no |  |
+| `edited_by` | `String(length=36)` | yes | `users.id` |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `jobs`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `kind` | `String()` | no |  |
+| `unit_id` | `String(length=36)` | yes | `units.id` |
+| `payload` | `JSON()` | no |  |
+| `status` | `String()` | no |  |
+| `attempts` | `Integer()` | no |  |
+| `max_attempts` | `Integer()` | no |  |
+| `run_after` | `UtcDateTime(timezone=True)` | no |  |
+| `locked_by` | `String()` | yes |  |
+| `locked_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `error` | `String()` | yes |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `finished_at` | `UtcDateTime(timezone=True)` | yes |  |
+
+Unique: (unit_id, kind) where (status IN ('queued', 'running'))
+
+## `locks`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `name` (PK) | `String()` | no |  |
+| `holder` | `String()` | no |  |
+| `expires_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `media`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `phase` | `String()` | no |  |
+| `room` | `String()` | yes |  |
+| `kind` | `String()` | no |  |
+| `mime` | `String()` | no |  |
+| `storage_key` | `String()` | no |  |
+| `sha256` | `String()` | no |  |
+| `bytes` | `Integer()` | no |  |
+| `width` | `Integer()` | yes |  |
+| `height` | `Integer()` | yes |  |
+| `duration_s` | `DecimalType(length=40)` | yes |  |
+| `uploaded_by` | `String(length=36)` | yes | `users.id` |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (unit_id, sha256)
+
+## `media_frames`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `media_id` | `String(length=36)` | no | `media.id` |
+| `ts_s` | `DecimalType(length=40)` | no |  |
+| `storage_key` | `String()` | no |  |
+
+Unique: (media_id, ts_s)
+
+## `po_lines`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `po_id` | `String(length=36)` | no | `purchase_orders.id` |
+| `scope_line_id` | `String(length=36)` | no | `scope_lines.id` |
+| `sku` | `String()` | no |  |
+| `qty` | `Integer()` | no |  |
+| `unit_cost` | `DecimalType(length=40)` | no |  |
+| `amount` | `DecimalType(length=40)` | no |  |
+
+## `purchase_orders`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `supplier` | `String()` | no |  |
+| `status` | `String()` | no |  |
+| `signed_by` | `String(length=36)` | yes | `users.id` |
+| `signed_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `expected_delivery` | `Date()` | yes |  |
+| `total` | `DecimalType(length=40)` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `qa_reports`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `result` | `String()` | no |  |
+| `flags` | `JSON()` | no |  |
+| `scope_pct` | `DecimalType(length=40)` | no |  |
+| `photo_pct` | `DecimalType(length=40)` | no |  |
+| `budget_pct` | `DecimalType(length=40)` | no |  |
+| `timeline_pct` | `DecimalType(length=40)` | no |  |
+| `not_verifiable` | `Integer()` | no |  |
+| `photos_not_verifiable` | `Integer()` | no |  |
+| `not_verifiable_line_ids` | `JSON()` | no |  |
+| `budget_spent` | `DecimalType(length=40)` | no |  |
+| `budget_approved` | `DecimalType(length=40)` | no |  |
+| `planned_finish` | `Date()` | no |  |
+| `actual_finish` | `Date()` | yes |  |
+| `line_verdicts` | `JSON()` | no |  |
+| `photo_results` | `JSON()` | no |  |
+| `summary` | `String()` | no |  |
+| `model` | `String()` | no |  |
+| `reviewer_id` | `String(length=36)` | yes | `users.id` |
+| `decision` | `String()` | no |  |
+| `review_note` | `String()` | yes |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `scope_lines`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `issue_id` | `String(length=36)` | yes | `issues.id` |
+| `approval_id` | `String(length=36)` | yes | `approvals.id` |
+| `tier` | `String()` | no |  |
+| `description` | `String()` | no |  |
+| `task_code` | `String()` | yes |  |
+| `substitution_group` | `String()` | yes |  |
+| `primary_sku` | `String()` | yes |  |
+| `fallback_skus` | `JSON()` | no |  |
+| `fallback_shortfall` | `Integer()` | no |  |
+| `measured_qty` | `DecimalType(length=40)` | no |  |
+| `qty_unit` | `String()` | no |  |
+| `purchase_qty` | `Integer()` | yes |  |
+| `materials` | `DecimalType(length=40)` | no |  |
+| `labor` | `DecimalType(length=40)` | no |  |
+| `total` | `DecimalType(length=40)` | no |  |
+| `procurement_needed` | `Boolean()` | no |  |
+| `procurement_note` | `String()` | yes |  |
+| `pm_estimate` | `DecimalType(length=40)` | yes |  |
+| `flags` | `JSON()` | no |  |
+| `included` | `Boolean()` | no |  |
+| `installed_sku` | `String()` | yes |  |
+| `is_change_request` | `Boolean()` | no |  |
+| `status` | `String()` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `stage_events`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `event` | `String()` | no |  |
+| `from_stage` | `String()` | no |  |
+| `to_stage` | `String()` | no |  |
+| `actor_user_id` | `String(length=36)` | yes | `users.id` |
+| `note` | `String()` | yes |  |
+| `at` | `UtcDateTime(timezone=True)` | no |  |
+
+## `tasks`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `scope_line_id` | `String(length=36)` | no | `scope_lines.id` |
+| `trade` | `String()` | no |  |
+| `hours` | `DecimalType(length=40)` | no |  |
+| `remaining_hours` | `DecimalType(length=40)` | no |  |
+| `status` | `String()` | no |  |
+| `planned_start` | `Date()` | no |  |
+| `planned_finish` | `Date()` | no |  |
+| `materials_ready` | `Date()` | yes |  |
+| `blocked_since` | `Date()` | yes |  |
+| `done_on` | `Date()` | yes |  |
+| `rework` | `Boolean()` | no |  |
+
+## `units`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `code` | `String()` | no |  |
+| `label` | `String()` | no |  |
+| `bedrooms` | `Integer()` | yes |  |
+| `bathrooms` | `DecimalType(length=40)` | yes |  |
+| `sq_ft` | `Integer()` | yes |  |
+| `stage` | `String()` | no |  |
+| `pm_user_id` | `String(length=36)` | yes | `users.id` |
+| `approved_on` | `Date()` | yes |  |
+| `completed_on` | `Date()` | yes |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (code)
+
+## `users`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `email` | `String()` | no |  |
+| `display_name` | `String()` | no |  |
+| `roles` | `JSON()` | no |  |
+| `password_hash` | `String()` | yes |  |
+| `active` | `Boolean()` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (email)

@@ -232,6 +232,8 @@ QA independent.
   and recommended rework items.
 - The **QA reviewer** makes the final call (Pass → Ready to lease; Fail → back to In progress with
   rework tasks). The agent recommends; the human decides.
+- QA can be **re-run** while in QA review (e.g. after more `after` media); the earlier pending
+  report is marked `superseded`, so the reviewer always decides on the latest one.
 
 ---
 

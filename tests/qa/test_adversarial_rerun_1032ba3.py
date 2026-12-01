@@ -107,7 +107,6 @@ def test_non_floor_severity_keeps_tier(sev: str) -> None:
     assert apply_floor(Tier.LOW, sev, RULES) is Tier.LOW  # type: ignore[arg-type]
 
 
-@LOW
 def test_str_subclass_severity_cannot_spoof() -> None:
     class Sneaky(str):
         def __str__(self) -> str:
@@ -128,7 +127,6 @@ def _rules_text(floor: str) -> str:
     return head + floor
 
 
-@LOW
 @pytest.mark.parametrize(
     "floor",
     [
@@ -150,7 +148,6 @@ def test_floor_table_must_keep_safety_and_system_level_at_high(tmp_path: Path, f
     assert apply_floor(Tier.LOW, Severity.SYSTEM_LEVEL, rules) is Tier.HIGH
 
 
-@LOW
 def test_floor_table_is_not_mutable_after_load() -> None:
     rules = load_tier_rules(ROOT / "config" / "tier_rules.toml")
     try:
@@ -160,7 +157,6 @@ def test_floor_table_is_not_mutable_after_load() -> None:
     assert apply_floor(Tier.LOW, Severity.SAFETY, rules) is Tier.HIGH
 
 
-@LOW
 def test_floor_with_str_keyed_table() -> None:
     rules = replace(RULES, severity_floor={"SAFETY": Tier.HIGH})  # type: ignore[dict-item]
     try:
@@ -222,7 +218,6 @@ def test_none_recorded_swaps_is_valueerror() -> None:
 
 
 # --- 3. precision independence on the alert path (fixed for qa_metrics only) ------------------
-@LOW
 def test_overspend_alert_independent_of_caller_precision() -> None:
     d = date(2026, 1, 5)
     ctx = decimal.getcontext().copy()
