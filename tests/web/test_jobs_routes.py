@@ -250,3 +250,13 @@ def test_only_the_newest_failed_job_of_a_kind_offers_a_retry(
     page = client.get(f"/units/{unit_id}/_jobs").text
     assert f"/jobs/{old}/retry" not in page  # replaced by the queued retry
     assert "Queued" in page and "Failed" in page  # the history still shows it
+
+
+def test_an_older_failed_job_cannot_be_retried_once_a_newer_one_exists(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], unit_id: str
+) -> None:
+    old = _job(factory, unit_id, status="failed")
+    _job(factory, unit_id, status="failed")  # a newer failure of the same kind
+    login_as("admin")
+    resp = client.post(f"/jobs/{old}/retry", data={"csrf_token": csrf(client)})
+    assert resp.status_code == 409 and "newer job" in resp.text

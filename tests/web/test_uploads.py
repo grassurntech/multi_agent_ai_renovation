@@ -6,6 +6,7 @@ memory whole, and an over-limit file is refused before it is fully read.
 
 import re
 import tracemalloc
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 
@@ -491,3 +492,52 @@ def test_model_is_never_called_by_an_upload(
     login_as("pm")
     resp = post_upload(client, unit_id, [("a.jpg", jpeg(55))], csrf=csrf(client))
     assert resp.status_code == 200
+
+
+def test_no_db_connection_is_held_while_the_body_streams(
+    app: FastAPI,
+    client: TestClient,
+    engine: object,
+    login_as: LoginAs,
+    unit_id: str,
+) -> None:
+    """A slow phone must not pin a pooled connection (15 slow uploads would freeze the app)."""
+    from sqlalchemy import event
+
+    login_as("pm")
+    token = csrf(client)
+    out = {"n": 0}
+    seen: list[int] = []
+    event.listen(engine, "checkout", lambda *a: out.__setitem__("n", out["n"] + 1))  # type: ignore[arg-type]
+    event.listen(engine, "checkin", lambda *a: out.__setitem__("n", out["n"] - 1))  # type: ignore[arg-type]
+
+    def chunks() -> Iterator[bytes]:
+        for chunk in stream_file_body(jpeg(60)[:12], 3 * MB, filename="slow.jpg"):
+            seen.append(out["n"])  # connections checked out while the app waits for more body
+            yield chunk
+
+    res = asgi_post(app, client, f"/units/{unit_id}/media", chunks(), csrf=token)
+    assert res.status in (200, 422)
+    assert len(seen) > 3
+    assert max(seen[2:]) == 0, seen
+
+
+def test_an_unknown_file_over_the_photo_limit_keeps_the_unsupported_reason(
+    app: FastAPI, client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    _limits(app, max_photo_mb=1)
+    login_as("pm")
+    res = asgi_post(
+        app, client, f"/units/{unit_id}/media",
+        stream_file_body(b"MZ not media", 5 * MB, filename="clip.avi"), csrf=csrf(client),
+    )  # fmt: skip
+    assert "unsupported file type" in res.text and res.pulled <= 2 * MB
+
+
+def test_a_part_with_endless_headers_is_refused(
+    app: FastAPI, client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("pm")
+    junk = f"--{CONTENT_TYPE.split('=')[1]}\r\nX-Junk: ".encode() + b"a" * (64 * 1024)
+    res = asgi_post(app, client, f"/units/{unit_id}/media", [junk, junk], csrf=csrf(client))
+    assert res.status == 422

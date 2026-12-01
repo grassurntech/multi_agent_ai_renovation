@@ -34,7 +34,7 @@
     item.row.dataset.state = state;
     item.msg.textContent = message;
     item.bar.hidden = state !== "sending";
-    item.retry.hidden = state !== "failed";
+    item.retry.hidden = !(state === "failed" || (state === "rejected" && item.retryable));
     item.room.disabled = state === "sending" || state === "stored" || state === "duplicate";
     summarise();
   }
@@ -44,7 +44,7 @@
     var failed = items.filter(function (i) { return i.state === "failed" || i.state === "rejected"; }).length;
     summary.textContent = items.length ? done + " of " + items.length + " uploaded" +
       (failed ? ", " + failed + " need attention" : "") : "";
-    retryBtn.hidden = !items.some(function (i) { return i.state === "failed"; });
+    retryBtn.hidden = !items.some(function (i) { return i.state === "failed" || (i.state === "rejected" && i.retryable); });
   }
 
   function tooBig(file) {
@@ -55,7 +55,8 @@
 
   function addFiles(files) {
     Array.prototype.forEach.call(files, function (file) {
-      if (items.length >= maxItems) return;
+      var waiting = items.filter(function (i) { return i.state !== "stored" && i.state !== "duplicate"; });
+      if (waiting.length >= maxItems) return;
       var row = el("li", "upload-row");
       var name = el("span", "upload-name", file.name);
       var room = document.getElementById("room").cloneNode(true);
@@ -70,7 +71,7 @@
       retry.type = "button"; retry.hidden = true;
       row.append(name, room, bar, msg, retry);
       list.appendChild(row);
-      var item = { file: file, row: row, room: room, bar: bar, msg: msg, retry: retry, state: "ready", tries: 0 };
+      var item = { file: file, row: row, room: room, bar: bar, msg: msg, retry: retry, state: "ready", tries: 0, retryable: false };
       retry.addEventListener("click", function () { item.tries = 0; queue(item); pump(); });
       items.push(item);
       var problem = tooBig(file);
@@ -116,7 +117,10 @@
         finish(row.dataset.state === "duplicate" ? "duplicate" : "stored", note || "Stored");
       } else if (xhr.status >= 500 || xhr.status === 0) {
         lost();
+      } else if (xhr.status === 401) {
+        finish("failed", "Your session ended. Sign in again in another tab, then tap Retry.");
       } else {
+        item.retryable = xhr.status === 422;  // for example "cut off" or "timed out"
         finish("rejected", note || "Refused (" + xhr.status + ")");
       }
     };
@@ -142,7 +146,9 @@
     pump();
   });
   retryBtn.addEventListener("click", function () {
-    items.forEach(function (item) { if (item.state === "failed") { item.tries = 0; queue(item); } });
+    items.forEach(function (item) {
+      if (item.state === "failed" || (item.state === "rejected" && item.retryable)) { item.tries = 0; queue(item); }
+    });
     pump();
   });
 })();

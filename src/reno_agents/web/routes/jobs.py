@@ -154,6 +154,8 @@ def retry(
         raise PermissionError("not this unit's PM")
     if job.status != "failed":
         raise GuardFailed(["Only a failed job can be retried."])
+    if _superseded(s, job):
+        raise GuardFailed(["A newer job of this kind exists. Retry that one."])
     payload = dict(job.payload) if isinstance(job.payload, dict) else {}
     if "actor_id" in payload:
         payload["actor_id"] = user.id  # the person who asked again

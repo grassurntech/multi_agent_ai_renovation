@@ -11,13 +11,13 @@
 <div class="unit-actions">
   <a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload photos</a>
   {% if can_assess %}
-  <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-status" hx-swap="outerHTML">
+  <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-area" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn btn-teal" type="submit"{% if not media_count %} disabled{% endif %}>{{ "Re-run assessor" if unit.stage == "assessed" else "Run assessor" }}</button>
   </form>
   {% endif %}
   {% if can_plan and can_plan_now %}
-  <form method="post" action="/units/{{ unit.id }}/plan" hx-post="/units/{{ unit.id }}/plan" hx-target="#job-status" hx-swap="outerHTML">
+  <form method="post" action="/units/{{ unit.id }}/plan" hx-post="/units/{{ unit.id }}/plan" hx-target="#job-area" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn btn-primary" type="submit">Build plan</button>
   </form>
@@ -27,7 +27,7 @@
 <p class="alert alert-warn">Upload at least one "before" photo or video, then run the assessor.</p>
 {% endif %}
 
-<div id="job-status" hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="load" hx-swap="outerHTML"></div>
+<div id="job-area" hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="load" hx-swap="innerHTML"></div>
 
 {% if not editable %}
 <p class="alert alert-warn">Issues can be changed only while the unit is assessed or planned. This unit is {{ unit.stage|replace("_", " ") }}.</p>

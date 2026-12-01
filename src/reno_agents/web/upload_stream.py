@@ -33,6 +33,8 @@ from reno_agents.media import MB
 from reno_agents.media.intake import PHASES, detect_mime
 
 FIELD_MAX_BYTES = 1024
+HEADER_MAX_BYTES = 4096  # one header name or value of a part
+MAX_PART_HEADERS = 8
 MAX_FIELDS = 200  # text fields in one request (two per file is the most a form sends)
 NAME_MAX_CHARS = 80
 SNIFF_BYTES = 16
@@ -145,11 +147,17 @@ class UploadReader:
 
     def _on_header_field(self, data: bytes, start: int, end: int) -> None:
         self._hname += data[start:end]
+        if len(self._hname) > HEADER_MAX_BYTES:
+            raise StreamStop(422, "the upload is malformed")
 
     def _on_header_value(self, data: bytes, start: int, end: int) -> None:
         self._hvalue += data[start:end]
+        if len(self._hvalue) > HEADER_MAX_BYTES:
+            raise StreamStop(422, "the upload is malformed")
 
     def _on_header_end(self) -> None:
+        if len(self._headers) >= MAX_PART_HEADERS:
+            raise StreamStop(422, "the upload is malformed")
         self._headers[self._hname.lower()] = self._hvalue
         self._hname = self._hvalue = b""
 
@@ -209,7 +217,8 @@ class UploadReader:
     def _check_size(self, cur: Received) -> None:
         limit = self._limit_mb(cur)  # a file of unknown type is held to the photo limit
         if cur.size > limit * MB:
-            self._reject(cur, 413, f"file too large (limit {limit} MB)")
+            if cur.reject is None:  # keep "unsupported file type" for a file already refused
+                self._reject(cur, 413, f"file too large (limit {limit} MB)")
             raise StreamStop(413, "")
 
     def _reject(self, cur: Received, status: int, reason: str) -> None:

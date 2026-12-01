@@ -14,6 +14,7 @@ The router's body cap is the video limit plus 1 MB for the form fields. It is re
 environment when the module is imported; the per-file limits in the app's settings fire first.
 """
 
+import asyncio
 import logging
 import tempfile
 from dataclasses import dataclass
@@ -106,6 +107,18 @@ def upload_page(
             "max_items": settings.max_items_per_upload,
         },
     )
+
+
+VIDEO_SLOTS = 2
+
+
+def _video_slots(request: Request) -> asyncio.Semaphore:
+    """At most ``VIDEO_SLOTS`` videos are cleaned and stored at once in this process."""
+    state = request.app.state
+    slots: asyncio.Semaphore | None = getattr(state, "video_slots", None)
+    if slots is None:
+        slots = state.video_slots = asyncio.Semaphore(VIDEO_SLOTS)
+    return slots
 
 
 def _boundary(request: Request) -> bytes:
@@ -201,6 +214,9 @@ async def upload_media(
     store: MediaStore = request.app.state.store
     boundary = _boundary(request)
     unit_id, user_id = unit.id, user.id  # plain values: the session is committed per file
+    # The body can take minutes on a phone. Give the pooled connection back now (nothing has
+    # been written): a few slow uploads must not use up the pool and freeze every other request.
+    s.rollback()
 
     with tempfile.TemporaryDirectory(prefix="reno-upload-") as work:
         reader = UploadReader(boundary, Path(work), settings)
@@ -226,10 +242,18 @@ async def upload_media(
             return error_response(request, 422, "No file was sent.")
 
         rows: list[UploadRow] = []
+        slots = _video_slots(request)
         for received in reader.files:
-            rows.append(
-                await run_in_threadpool(_ingest, s, store, settings, unit_id, user_id, received)
-            )
+            if received.mime is not None and received.mime.startswith("video/"):
+                async with slots:  # a few at a time: each one costs disk and an ffmpeg run
+                    row = await run_in_threadpool(
+                        _ingest, s, store, settings, unit_id, user_id, received
+                    )
+            else:
+                row = await run_in_threadpool(
+                    _ingest, s, store, settings, unit_id, user_id, received
+                )
+            rows.append(row)
 
     context = {
         "rows": rows,

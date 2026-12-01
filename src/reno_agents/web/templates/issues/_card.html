@@ -27,6 +27,7 @@
     <summary>Edit or remove</summary>
     <form class="stack" method="post" action="/units/{{ unit.id }}/issues/{{ issue.id }}/edit" hx-post="/units/{{ unit.id }}/issues/{{ issue.id }}/edit" hx-target="#issue-{{ issue.id }}" hx-swap="outerHTML">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="seen" value="{{ card.token }}">
       <div class="issue-grid">
         <div class="field wide">
           <label for="d-{{ issue.id }}">Description</label>

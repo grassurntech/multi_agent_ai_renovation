@@ -340,3 +340,29 @@ def test_page_buttons_follow_the_stage_and_role(
     html = client.get(URL.format(unit=assessed)).text
     assert f"/units/{assessed}/assess" in html and f"/units/{assessed}/plan" not in html
     assert re.search(r'name="csrf_token"', html)
+
+
+def test_an_edit_from_a_stale_tab_is_409_and_keeps_the_newer_edit(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    page = client.get(URL.format(unit=assessed)).text
+    seen = re.search(r'name="seen" value="([0-9a-f]+)"', page)
+    assert seen
+    url = f"/units/{assessed}/issues/{issue_id}/edit"
+    first = client.post(
+        url,
+        data={"description": "Corrected by A", "seen": seen.group(1), "csrf_token": csrf(client)},
+    )
+    assert first.status_code == 303
+    stale = client.post(
+        url,
+        data={"description": "Cracked tile", "severity": "major", "seen": seen.group(1),
+              "csrf_token": csrf(client)},
+    )  # fmt: skip
+    assert stale.status_code == 409 and "changed by someone else" in stale.text
+    with factory() as s:
+        issue = s.get(Issue, issue_id)
+        assert issue is not None
+        assert issue.description == "Corrected by A" and issue.severity == "moderate"

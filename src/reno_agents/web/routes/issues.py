@@ -6,6 +6,7 @@ The Phase 2 services own the rules (editable stages, validation, who edited); a 
 by them and mapped by ``web/errors.py`` (an edit outside ``assessed``/``planned`` is 409).
 """
 
+import hashlib
 import re
 from decimal import Decimal
 
@@ -59,6 +60,19 @@ def _parse_severity(raw: str) -> Severity | None:
         raise ValueError("Pick a severity from the list.") from None
 
 
+def edit_token(issue: Issue) -> str:
+    """A short fingerprint of the fields the edit form changes. The form carries it back
+    (``seen``), so an edit made from a stale tab is refused instead of overwriting a newer one."""
+    parts = [
+        issue.description,
+        issue.severity,
+        issue.room,
+        "" if issue.confirmed_quantity is None else f"{issue.confirmed_quantity:f}",
+        issue.quantity_unit or "",
+    ]
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
+
+
 def _blocked(exc: IssueEditBlocked) -> GuardFailed:
     return GuardFailed([str(exc)])  # 409: the unit moved on; the page says to reload
 
@@ -80,7 +94,7 @@ def _context(s: Session, unit: Unit, issues: list[Issue]) -> dict[str, object]:
     evidence = _evidence(s, [i.id for i in issues])
     return {
         "unit": unit,
-        "cards": [{"issue": i, "evidence": evidence[i.id]} for i in issues],
+        "cards": [{"issue": i, "evidence": evidence[i.id], "token": edit_token(i)} for i in issues],
         "editable": Stage(unit.stage) in EDITABLE_STAGES,
         "rooms": ROOMS,
         "categories": sorted(CATEGORIES),
@@ -144,10 +158,13 @@ def edit(
     room: str = Form(default="", max_length=200),
     confirmed_quantity: str = Form(default="", max_length=40),
     quantity_unit: str = Form(default="", max_length=40),
+    seen: str = Form(default="", max_length=64),
     s: Session = DB,
 ) -> Response:
     unit_id = unit.id
     issue = owned(s, Issue, issue_id, unit_id)
+    if seen and seen != edit_token(issue):
+        raise GuardFailed(["This issue was changed by someone else after you opened it. Reload."])
     try:
         edit_issue(
             s,
