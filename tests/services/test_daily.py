@@ -559,7 +559,7 @@ def test_unit_whose_projection_fails_is_listed_not_fatal(
     summary = _run(session, settings, notifier)
 
     assert summary is not None
-    assert "U-BAD: figures unavailable" in summary.body
+    assert "U-BAD: finish unavailable" in summary.body
 
 
 def test_unit_code_text_is_kept_on_one_line(
@@ -665,3 +665,127 @@ def test_retry_of_the_same_job_reacquires_its_lock(
         assert s.get(Job, job_id).status == "done"  # type: ignore[union-attr]
         assert s.scalars(select(DailySummary)).one().run_date == TODAY
     assert len(_summaries(notifier)) == 1
+
+
+# --- review findings -----------------------------------------------------------------------------
+
+
+class _FailFor(MemoryNotifier):
+    """Raises for a message to ``bad`` alone, or whose subject starts with ``bad_subject``."""
+
+    def __init__(self, bad: str = "", bad_subject: str = "") -> None:
+        super().__init__()
+        self.bad, self.bad_subject = bad, bad_subject
+
+    def send(self, to: Sequence[str], subject: str, body: str) -> None:
+        if (self.bad and tuple(to) == (self.bad,)) or (
+            self.bad_subject and subject.startswith(self.bad_subject)
+        ):
+            raise ConnectionError("rejected")
+        super().send(to, subject, body)
+
+
+def test_failed_escalation_send_is_not_recorded_and_others_still_go(
+    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
+) -> None:
+    other = _user(session, "pm2@example.com", ["pm"])
+    _slipping_unit(session, pm)
+    u2 = _unit(session, "U-OTHER", other, planned_finish=date(2026, 11, 20))
+    _task(session, u2, _line(session, u2, D("10.00")), materials_ready=date(2026, 12, 7))
+    notifier = _FailFor(bad="pm2@example.com")
+
+    assert _run(session, settings, notifier) is not None
+
+    assert [m.subject for m in _escalations(notifier)] == ["[Reno] U-SLIP: slip"]
+    assert len(_summaries(notifier)) == 1
+    [row] = session.scalars(select(EscalationSent)).all()
+    assert row.unit_id != u2.id
+
+    # Next day the failed one is tried again; the delivered one is not repeated.
+    notifier = _FailFor()
+    _run(session, settings, notifier, today=TODAY + timedelta(days=1))
+    assert [m.subject for m in _escalations(notifier)] == ["[Reno] U-OTHER: slip"]
+
+
+def test_summary_send_failure_sends_no_escalation_and_raises(
+    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
+) -> None:
+    _slipping_unit(session, pm)
+    notifier = _FailFor(bad_subject="[Reno] Daily summary")
+
+    with pytest.raises(ConnectionError):
+        _run(session, settings, notifier)
+
+    assert notifier.sent == []  # the worker rolls back and retries with nothing sent
+
+
+def test_lost_claim_before_sending_sends_nothing(
+    file_factory: Any, settings: Settings, ref: Reference, quiet_model: FakeLlm
+) -> None:
+    from sqlalchemy import update
+
+    from reno_agents.jobs.queue import ClaimLost, claim_next
+
+    _seed(file_factory)
+    notifier = MemoryNotifier()
+    with file_factory() as s:
+        job = claim_next(s, "w1", utcnow())
+        assert job is not None
+        # Meanwhile the job went stale and another worker re-claimed it.
+        with file_factory() as other:
+            other.execute(update(Job).values(attempts=2, locked_by="w2"))
+            other.commit()
+        with pytest.raises(ClaimLost):
+            daily.daily_run_job(s, job, _ctx(settings, ref, notifier))
+    assert notifier.sent == []
+
+
+def test_projection_failure_still_raises_overspend_and_blocked(
+    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
+) -> None:
+    u = _unit(session, "U-BAD", pm, budget=D("100.00"))
+    line = _line(session, u, D("100.00"), actual=[D("500.00")])
+    _task(session, u, line, trade="not-a-trade")
+    _task(session, u, line, status="blocked", blocked_since=TODAY - timedelta(days=30))
+    notifier = MemoryNotifier()
+
+    summary = _run(session, settings, notifier)
+
+    assert sorted(m.subject for m in _escalations(notifier)) == [
+        "[Reno] U-BAD: blocked",
+        "[Reno] U-BAD: overspend",
+    ]
+    assert summary is not None and "U-BAD: finish unavailable, overspend, blocked" in summary.body
+
+
+def test_capped_overspend_is_not_resent_daily(
+    session: Session, settings: Settings, pm: User, quiet_model: FakeLlm
+) -> None:
+    u = _unit(session, "U-HUGE", pm, budget=D("0.01"))
+    _line(session, u, D("0.01"), actual=[D("999999999.99")])
+    notifier = MemoryNotifier()
+
+    _run(session, settings, notifier)
+    _run(session, settings, notifier, today=TODAY + timedelta(days=1))
+
+    assert len(_escalations(notifier)) == 1
+
+
+def test_blocked_message_names_the_work_not_the_task_id(
+    session: Session, settings: Settings, pm: User, quiet_model: FakeLlm
+) -> None:
+    u = _unit(session, "U-B", pm)
+    task = _task(
+        session,
+        u,
+        _line(session, u, D("10.00")),
+        status="blocked",
+        blocked_since=TODAY - timedelta(days=3),
+    )
+    notifier = MemoryNotifier()
+
+    _run(session, settings, notifier)
+
+    [m] = _escalations(notifier)
+    assert task.id not in m.body and u.id not in m.body
+    assert "paint" in m.body and "Repaint walls" in m.body and "3 days" in m.body

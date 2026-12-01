@@ -10,8 +10,11 @@ Once a day (a named lock plus the ``daily_summaries`` row for the date) it:
    from the database; the model writes only the highlights paragraph.
 
 Order of work (SQLite holds the write lock from the first flush until the worker commits): read
-everything, call the model, then write, flush, and send last. If a send fails the run raises, the
-worker rolls the writes back and the job retries under the same lock holder (the job id).
+everything, call the model (with a timeout), then write and flush the summary, check that the job
+still holds its claim, and send last. The summary goes first: if it cannot be sent the run raises
+with nothing sent, the worker rolls back and the job retries under the same lock holder (the job
+id). Each escalation is then sent on its own and recorded only once its send succeeded, so one
+rejected address neither stops the others nor repeats them.
 
 These functions flush but never commit, except ``try_acquire``, which commits the lock at once so
 other workers see it; the lock survives a rollback of the run.
@@ -21,14 +24,14 @@ import asyncio
 import json
 import logging
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from google.genai import types
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.orm import Session
 
 from reno_agents.agents.coordinator import SummaryOutput, build_summary_agent
@@ -54,6 +57,7 @@ from reno_agents.db.models import (
 )
 from reno_agents.domain.enums import EscalationKind, Stage
 from reno_agents.jobs.locks import try_acquire
+from reno_agents.jobs.queue import ClaimLost
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.notify.base import Notifier
 from reno_agents.services.planning import AM_ROLE, PM_ROLE, clean_text
@@ -64,14 +68,18 @@ DAILY_JOB_KIND = "daily_run"
 LOCK_TTL_S = 3600
 FALLBACK_HIGHLIGHTS = "Summary text unavailable today; figures below are complete."
 FIGURES_UNAVAILABLE = "figures unavailable"
+FINISH_UNAVAILABLE = "finish unavailable"
+# The model call must end well before the worker treats the job as stale (job_stale_after_s).
+SUMMARY_TIMEOUT_S = 300.0
 SUMMARY_SUBJECT = "[Reno] Daily summary {date}"
 ESCALATION_SUBJECT = "[Reno] {code}: {kind}"
 
 _LIVE_LINE = ("approved", "done")
 _ZERO = to_money(Decimal("0"))
-# escalations_sent.magnitude holds at most 12 integer digits; a larger figure is stored capped
-# (dedup then stops re-sending growth past the cap, which no real unit reaches).
+# escalations_sent.magnitude holds at most 12 integer digits. Larger figures are capped before
+# dedup too, so growth past the cap (which no real unit reaches) is not re-sent.
 _MAX_MAGNITUDE = Decimal("999999999999")
+_DESCRIPTION_SHOWN = 120
 _KEYED_TO_BASELINE = (EscalationKind.SLIP, EscalationKind.OVERSPEND)
 
 
@@ -85,7 +93,7 @@ class _UnitDay:
     spent: Decimal = _ZERO
     projected: Decimal = _ZERO
     reasons: list[str] = field(default_factory=list)
-    to_send: list[Escalation] = field(default_factory=list)
+    to_send: list[tuple[Escalation, str]] = field(default_factory=list)  # (escalation, body)
     pm_email: str | None = None
 
 
@@ -145,12 +153,20 @@ def _spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
 
 
 def daily_run(
-    s: Session, *, today: date, notifier: Notifier, settings: Settings, holder: str
+    s: Session,
+    *,
+    today: date,
+    notifier: Notifier,
+    settings: Settings,
+    holder: str,
+    before_send: Callable[[], None] | None = None,
 ) -> DailySummary | None:
     """Run today's projections, escalations and summary once. ``None`` if already done or held.
 
     ``holder`` must be stable across retries of one run (the job id): a retry takes its own lock
-    back, while any other holder is refused until the lock expires.
+    back, while any other holder is refused until the lock expires. ``before_send`` runs after the
+    writes are flushed and before the first message; the job handler uses it to confirm the job
+    is still this worker's (it raises ``ClaimLost`` otherwise, and nothing is sent).
     """
     if not try_acquire(s, f"daily:{today.isoformat()}", holder, LOCK_TTL_S):
         return None
@@ -168,32 +184,71 @@ def daily_run(
     body = _render(today, highlights, watch, facts)
 
     # Writes start here, after the model call.
-    sends: list[tuple[str, str, str]] = []
+    summary = DailySummary(run_date=today, highlights=highlights, body=body)
+    s.add(summary)
+    s.flush()
+    if before_send is not None:
+        before_send()
+
+    recipients = _summary_recipients(s)
+    if recipients:
+        notifier.send(recipients, SUMMARY_SUBJECT.format(date=today.isoformat()), body)
+    sent = failed = 0
     now = utcnow()
     for day in days:
         if day.pm_email is None:
             continue
-        for e in day.to_send:
-            _record_sent(s, day.unit.id, e, now)
+        for e, text in day.to_send:
             subject = ESCALATION_SUBJECT.format(code=day.code, kind=e.kind.value)
-            sends.append((day.pm_email, subject, f"Unit {day.code}\n{e.message}"))
-    summary = DailySummary(run_date=today, highlights=highlights, body=body)
-    s.add(summary)
+            try:
+                notifier.send([day.pm_email], subject, text)
+            except Exception as exc:  # one bad address must not stop or repeat the others
+                log.warning("daily run: escalation send failed: %s", type(exc).__name__)
+                failed += 1
+                continue
+            _record_sent(s, day.unit.id, e, now)
+            sent += 1
     s.flush()
-
-    for email, subject, text in sends:
-        notifier.send([email], subject, text)
-    recipients = _summary_recipients(s)
-    if recipients:
-        notifier.send(recipients, SUMMARY_SUBJECT.format(date=today.isoformat()), body)
-    log.info("daily run %s: %d escalation(s), summary to %d", today, len(sends), len(recipients))
+    log.info(
+        "daily run %s: %d escalation(s) sent, %d failed, summary to %d",
+        today,
+        sent,
+        failed,
+        len(recipients),
+    )
     return summary
 
 
 @register(DAILY_JOB_KIND)
 def daily_run_job(s: Session, job: Job, ctx: WorkerContext) -> None:
     """Job handler: today's daily run, holding the lock as the job id. The worker commits."""
-    daily_run(s, today=ctx.today(), notifier=ctx.notifier, settings=ctx.settings, holder=job.id)
+    attempts, locked_by = job.attempts, job.locked_by
+
+    def still_claimed() -> None:
+        # A no-op guarded write: it fails if the job was requeued as stale and re-claimed, and it
+        # holds the job row (the whole database on SQLite) until the worker commits, so the job
+        # cannot be re-claimed while messages go out.
+        result = s.execute(
+            update(Job)
+            .where(
+                Job.id == job.id,
+                Job.status == "running",
+                Job.attempts == attempts,
+                Job.locked_by == locked_by,
+            )
+            .values(locked_by=locked_by)
+        )
+        if cast(CursorResult[Any], result).rowcount != 1:
+            raise ClaimLost(f"job {job.id} is no longer held by this claim")
+
+    daily_run(
+        s,
+        today=ctx.today(),
+        notifier=ctx.notifier,
+        settings=ctx.settings,
+        holder=job.id,
+        before_send=still_claimed,
+    )
 
 
 def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _UnitDay:
@@ -205,13 +260,20 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
         day.reasons.append(FIGURES_UNAVAILABLE)
         return day
     day.approved = to_money(baseline.approved_budget)
+    tasks = _tasks(s, unit.id)
     blocked = {
         t.id: t.blocked_since
-        for t in _tasks(s, unit.id)
+        for t in tasks
         if t.status == "blocked" and t.blocked_since is not None
     }
     try:
         finish, _ = unit_projection(s, unit, today=today, settings=settings)
+    except ValueError:
+        # The schedule cannot be computed; overspend and blocked still can (no slip is assumed).
+        log.warning("daily run: unit %s finish could not be projected", unit.id)
+        day.reasons.append(FINISH_UNAVAILABLE)
+        finish = baseline.planned_finish
+    try:
         candidates = evaluate_unit(
             unit.id,
             today=today,
@@ -228,12 +290,28 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
         log.warning("daily run: unit %s figures could not be computed", unit.id)
         day.reasons.append(FIGURES_UNAVAILABLE)
         return day
+    candidates = [replace(e, magnitude=min(e.magnitude, _MAX_MAGNITUDE)) for e in candidates]
     day.reasons.extend(dict.fromkeys(e.kind.value for e in candidates))
-    day.to_send = filter_new(candidates, _last_sent(s, unit.id, baseline))
+    new = filter_new(candidates, _last_sent(s, unit.id, baseline))
+    day.to_send = [(e, _escalation_body(s, day.code, e, tasks)) for e in new]
     pm = s.get(User, unit.pm_user_id) if unit.pm_user_id else None
     if pm is not None and pm.active:
         day.pm_email = pm.email
     return day
+
+
+def _escalation_body(s: Session, code: str, e: Escalation, tasks: Sequence[Task]) -> str:
+    """The PM's message: the unit code and the alert, naming the blocked work (never its id)."""
+    if e.kind is not EscalationKind.BLOCKED:
+        return f"Unit {code}\n{e.message}"
+    task_key, _, since = e.key.rpartition("@")
+    task = next((t for t in tasks if t.id.strip().casefold() == task_key), None)
+    work = "A task"
+    if task is not None:
+        line = s.get(ScopeLine, task.scope_line_id)
+        description = clean_text(line.description)[:_DESCRIPTION_SHOWN] if line else ""
+        work = f"The {clean_text(task.trade)} task" + (f" ({description})" if description else "")
+    return f"Unit {code}\n{work} has been blocked for {e.magnitude} days, since {since}."
 
 
 def _last_sent(
@@ -254,7 +332,7 @@ def _last_sent(
 
 
 def _record_sent(s: Session, unit_id: str, e: Escalation, now: Any) -> None:
-    magnitude = min(e.magnitude, _MAX_MAGNITUDE)
+    magnitude = e.magnitude  # already capped
     row = s.scalar(
         select(EscalationSent).where(
             EscalationSent.unit_id == unit_id,
@@ -309,9 +387,13 @@ def _highlights(
         types.Part(text="FACTS (JSON)\n" + json.dumps(facts, indent=1, ensure_ascii=False)),
     ]
     try:
+        timeout = min(SUMMARY_TIMEOUT_S, settings.job_stale_after_s / 2)
         answer = asyncio.run(
-            run_with_retry(
-                lambda: build_summary_agent(settings.coordinator_model), parts, SummaryOutput
+            asyncio.wait_for(
+                run_with_retry(
+                    lambda: build_summary_agent(settings.coordinator_model), parts, SummaryOutput
+                ),
+                timeout,
             )
         )
     except Exception as exc:  # any model, network or validation failure: send figures anyway
