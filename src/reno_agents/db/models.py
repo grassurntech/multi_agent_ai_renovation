@@ -40,6 +40,11 @@ class User(Base):
     password_hash: Mapped[str | None]
     active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = _now()
+    # Phase 3 (migration 0003): login lockout and session invalidation.
+    failed_logins: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    locked_until: Mapped[datetime | None]
+    # Bumped on password change or deactivation; a session carrying an older epoch is refused.
+    session_epoch: Mapped[int] = mapped_column(default=0, server_default=text("0"))
 
 
 class Unit(Base):
@@ -73,7 +78,9 @@ class StageEvent(Base):
 
 class Media(Base):
     __tablename__ = "media"
-    __table_args__ = (UniqueConstraint("unit_id", "sha256"),)
+    # The same bytes may be stored once per phase: a before photo re-uploaded as after evidence
+    # gets its own row (migration 0003).
+    __table_args__ = (UniqueConstraint("unit_id", "sha256", "phase"),)
 
     id: Mapped[str] = _pk()
     unit_id: Mapped[str] = _fk("units.id")
@@ -175,6 +182,9 @@ class ScopeLine(Base):
     is_change_request: Mapped[bool] = mapped_column(default=False)
     status: Mapped[str] = mapped_column(default="proposed")  # proposed | approved | done
     created_at: Mapped[datetime] = _now()
+    # Normalised room (intake's fixed list). From the issue, or given on a change request with no
+    # issue (TD-014). Migration 0003 back-fills it from the issue.
+    room: Mapped[str | None]
 
 
 class Baseline(Base):
@@ -269,7 +279,8 @@ class QaReport(Base):
     summary: Mapped[str]
     model: Mapped[str]
     reviewer_id: Mapped[str | None] = _fk_opt("users.id")
-    decision: Mapped[str] = mapped_column(default="pending")  # pending | passed | failed
+    # pending | passed | failed | superseded
+    decision: Mapped[str] = mapped_column(default="pending")
     review_note: Mapped[str | None]
     created_at: Mapped[datetime] = _now()
 
@@ -327,6 +338,7 @@ class Job(Base):
     error: Mapped[str | None]
     created_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None]
+    heartbeat_at: Mapped[datetime | None]  # set while a live handler runs (TD-006)
 
 
 class Lock(Base):
@@ -335,3 +347,79 @@ class Lock(Base):
     name: Mapped[str] = mapped_column(primary_key=True)
     holder: Mapped[str]
     expires_at: Mapped[datetime]
+
+
+# One address per row; a set dedupe key is unique (it names the message and its recipient).
+OUTBOX_DEDUPE_WHERE = "dedupe_key IS NOT NULL"
+
+
+class Outbox(Base):
+    """An email waiting to be sent, written in the same transaction as the change it reports.
+
+    The worker sends pending rows after commit and retries with backoff (``notify.outbox``).
+    """
+
+    __tablename__ = "outbox"
+    __table_args__ = (
+        Index(
+            "uq_outbox_dedupe_key",
+            "dedupe_key",
+            unique=True,
+            sqlite_where=text(OUTBOX_DEDUPE_WHERE),
+            postgresql_where=text(OUTBOX_DEDUPE_WHERE),
+        ),
+    )
+
+    id: Mapped[str] = _pk()
+    to: Mapped[list[str]] = mapped_column(JSON)  # exactly one address
+    subject: Mapped[str]
+    body: Mapped[str]
+    status: Mapped[str] = mapped_column(default="pending", index=True)  # pending | sent | failed
+    attempts: Mapped[int] = mapped_column(default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    last_error: Mapped[str | None]
+    created_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None]
+    dedupe_key: Mapped[str | None]
+
+
+class Activity(Base):
+    """A human action on a unit that isn't a stage change (installed item, task status, ...)."""
+
+    __tablename__ = "activity"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    actor_user_id: Mapped[str | None] = _fk_opt("users.id")
+    action: Mapped[str]
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    at: Mapped[datetime] = _now()
+
+
+# At most one active upload per kind.
+REFERENCE_ACTIVE_WHERE = "active"
+
+
+class ReferenceUpload(Base):
+    """An inventory or labor-rates CSV uploaded by an admin. The active one replaces the file
+    named in settings (``services.reference_admin.active_reference``). Rows are never edited."""
+
+    __tablename__ = "reference_uploads"
+    __table_args__ = (
+        Index(
+            "uq_reference_uploads_kind_active",
+            "kind",
+            unique=True,
+            sqlite_where=text(REFERENCE_ACTIVE_WHERE),
+            postgresql_where=text(REFERENCE_ACTIVE_WHERE),
+        ),
+    )
+
+    id: Mapped[str] = _pk()
+    kind: Mapped[str]  # inventory | labor
+    content: Mapped[str]
+    sha256: Mapped[str]
+    row_count: Mapped[int]
+    uploaded_by: Mapped[str | None] = _fk_opt("users.id")
+    active: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = _now()

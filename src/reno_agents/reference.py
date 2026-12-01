@@ -44,22 +44,23 @@ def _describe(source: str, e: RowError) -> str:
 
 
 def load_reference(settings: Settings) -> Reference:
-    """Load the CSVs and tier rules named in ``settings``.
+    """Load the CSVs and tier rules named in ``settings`` (relative paths join ``base_dir``).
 
     Raises ``ReferenceError`` if either CSV has any row error (both files are always checked, so
     one report lists every problem). A bad tier rules file raises ``ValueError`` from
     ``load_tier_rules``; a missing file raises ``OSError``.
     """
     inventory = load_inventory(
-        settings.inventory_csv.read_text(encoding="utf-8"), currency=settings.currency
+        settings.resolve(settings.inventory_csv).read_text(encoding="utf-8"),
+        currency=settings.currency,
     )
     labor = load_labor_rates(
-        settings.labor_csv.read_text(encoding="utf-8"), currency=settings.currency
+        settings.resolve(settings.labor_csv).read_text(encoding="utf-8"), currency=settings.currency
     )
     if inventory.errors or labor.errors:
         raise ReferenceError(inventory.errors, labor.errors)
     return Reference(
         catalog=Catalog(inventory.items),
         labor={rate.task_code: rate for rate in labor.items},
-        tier_rules=load_tier_rules(settings.tier_rules_path),
+        tier_rules=load_tier_rules(settings.resolve(settings.tier_rules_path)),
     )

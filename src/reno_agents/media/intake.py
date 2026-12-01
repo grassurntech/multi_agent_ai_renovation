@@ -91,15 +91,24 @@ def detect_mime(data: bytes) -> str | None:
 
 
 def normalize_room(room: str | None) -> str | None:
-    """Trim to 40 characters and map onto the fixed room list; anything unknown is ``Other``."""
+    """Trim to 40 characters and map onto the fixed room list; anything unknown is ``Other``.
+
+    Matching ignores case and repeated spaces, and drops a trailing word "room", so a typed
+    ``living room`` is ``Living`` (TD-017). Migration 0003 holds a frozen copy of this rule.
+    """
     if room is None:
         return None
-    label = room.strip()[:ROOM_MAX_CHARS].strip()
+    label = " ".join(room.strip()[:ROOM_MAX_CHARS].split())
     if not label:
         return None
-    for known in ROOMS:
-        if label.casefold() == known.casefold():
-            return known
+    key = label.casefold()
+    candidates = [key]
+    if key.endswith(" room"):
+        candidates.append(key.removesuffix(" room"))
+    for candidate in candidates:
+        for known in ROOMS:
+            if candidate == known.casefold():
+                return known
     return "Other"
 
 

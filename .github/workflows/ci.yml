@@ -28,6 +28,9 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
       - run: uv run pytest
+        env:
+          # The commit-author email check runs only in the upstream repository, never in forks.
+          RENO_UPSTREAM_REPO_CHECKS: ${{ github.repository == 'grassurntech/multi_agent_ai_renovation' && '1' || '0' }}
 
   secrets:
     runs-on: ubuntu-latest

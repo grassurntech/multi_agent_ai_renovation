@@ -3,6 +3,17 @@
 > Generated file — do not hand-edit. Regenerate from the schema source after migrations:
 > `uv run python scripts/gen_db_schema.py`
 
+## `activity`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `actor_user_id` | `String(length=36)` | yes | `users.id` |
+| `action` | `String()` | no |  |
+| `detail` | `JSON()` | no |  |
+| `at` | `UtcDateTime(timezone=True)` | no |  |
+
 ## `approvals`
 
 | Column | Type | Nullable | FK |
@@ -116,6 +127,7 @@ Unique: (unit_id, kind, key)
 | `error` | `String()` | yes |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 | `finished_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `heartbeat_at` | `UtcDateTime(timezone=True)` | yes |  |
 
 Unique: (unit_id, kind) where (status IN ('queued', 'running'))
 
@@ -146,7 +158,7 @@ Unique: (unit_id, kind) where (status IN ('queued', 'running'))
 | `uploaded_by` | `String(length=36)` | yes | `users.id` |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 
-Unique: (unit_id, sha256)
+Unique: (unit_id, sha256, phase)
 
 ## `media_frames`
 
@@ -158,6 +170,24 @@ Unique: (unit_id, sha256)
 | `storage_key` | `String()` | no |  |
 
 Unique: (media_id, ts_s)
+
+## `outbox`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `to` | `JSON()` | no |  |
+| `subject` | `String()` | no |  |
+| `body` | `String()` | no |  |
+| `status` | `String()` | no |  |
+| `attempts` | `Integer()` | no |  |
+| `next_attempt_at` | `UtcDateTime(timezone=True)` | no |  |
+| `last_error` | `String()` | yes |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `sent_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `dedupe_key` | `String()` | yes |  |
+
+Unique: (dedupe_key) where (dedupe_key IS NOT NULL)
 
 ## `po_lines`
 
@@ -213,6 +243,21 @@ Unique: (media_id, ts_s)
 | `review_note` | `String()` | yes |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 
+## `reference_uploads`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `kind` | `String()` | no |  |
+| `content` | `String()` | no |  |
+| `sha256` | `String()` | no |  |
+| `row_count` | `Integer()` | no |  |
+| `uploaded_by` | `String(length=36)` | yes | `users.id` |
+| `active` | `Boolean()` | no |  |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (kind) where (active)
+
 ## `scope_lines`
 
 | Column | Type | Nullable | FK |
@@ -243,6 +288,7 @@ Unique: (media_id, ts_s)
 | `is_change_request` | `Boolean()` | no |  |
 | `status` | `String()` | no |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `room` | `String()` | yes |  |
 
 ## `stage_events`
 
@@ -304,5 +350,8 @@ Unique: (code)
 | `password_hash` | `String()` | yes |  |
 | `active` | `Boolean()` | no |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `failed_logins` | `Integer()` | no |  |
+| `locked_until` | `UtcDateTime(timezone=True)` | yes |  |
+| `session_epoch` | `Integer()` | no |  |
 
 Unique: (email)

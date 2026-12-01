@@ -111,7 +111,7 @@ def default_context() -> WorkerContext:
     settings = get_settings()
     return WorkerContext(
         settings=settings,
-        store=LocalMediaStore(settings.media_root),
+        store=LocalMediaStore(settings.resolve(settings.media_root)),
         ref=load_reference(settings),
         notifier=LogNotifier(),
         today=date.today,
