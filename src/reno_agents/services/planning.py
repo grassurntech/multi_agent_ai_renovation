@@ -195,9 +195,9 @@ def _priced_line(
     pick = ref.catalog.pick(group, settings.preferred_grade, today) if group else None
     task_code = tasks.get(out.task_code.strip().casefold()) if out.task_code else None
     labor = ref.labor[task_code] if task_code else None
-    qty_unit = _norm_unit(out.qty_unit)
+    qty_unit = norm_unit(out.qty_unit)
 
-    if _unit_mismatch(qty_unit, pick.primary if pick else None, labor):
+    if unit_mismatch(qty_unit, pick.primary if pick else None, labor):
         flags.append(FLAG_UNIT_MISMATCH)
     if labor is None:
         flags.append(FLAG_LABOR_MISSING)
@@ -206,7 +206,7 @@ def _priced_line(
     issue_qty = _issue_qty(issue)
     if (
         issue_qty is not None
-        and qty_unit == _norm_unit(issue.quantity_unit or "")
+        and qty_unit == norm_unit(issue.quantity_unit or "")
         and qty != issue_qty
     ):
         flags.append(FLAG_QTY_DIFFERS)
@@ -222,12 +222,12 @@ def _priced_line(
             cost.total,
         )
 
-    note = _clean(out.procurement_note or "")[:NOTE_MAX] or None
+    note = clean_text(out.procurement_note or "")[:NOTE_MAX] or None
     return ScopeLine(
         unit_id=unit_id,
         issue_id=issue.id,
         tier=_tier(out.tier, issue, ref).value,
-        description=(_clean(out.description) or issue.description)[:DESCRIPTION_MAX],
+        description=(clean_text(out.description) or issue.description)[:DESCRIPTION_MAX],
         task_code=task_code,
         substitution_group=group if pick is not None else None,
         primary_sku=pick.primary.sku if pick else None,
@@ -265,7 +265,7 @@ def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
         fallback_skus=[],
         fallback_shortfall=0,
         measured_qty=qty,
-        qty_unit=_norm_unit(issue.quantity_unit or "") or "each",
+        qty_unit=norm_unit(issue.quantity_unit or "") or "each",
         purchase_qty=None,
         materials=_ZERO_MONEY,
         labor=_ZERO_MONEY,
@@ -290,22 +290,22 @@ def _issue_qty(issue: Issue) -> Decimal | None:
     return issue.est_quantity
 
 
-def _clean(text: str) -> str:
+def clean_text(text: str) -> str:
     """Model text as one line: control and other non-printing characters removed."""
     printable = "".join(ch if ch.isprintable() else (" " if ch.isspace() else "") for ch in text)
     return " ".join(printable.split())
 
 
-def _norm_unit(unit: str) -> str:
+def norm_unit(unit: str) -> str:
     """``"Sq Ft"``, ``"sq-ft"`` and ``"sq_ft"`` all become ``"sq_ft"``."""
-    words = _clean(unit).casefold().replace("-", " ").replace("_", " ").split()
+    words = clean_text(unit).casefold().replace("-", " ").replace("_", " ").split()
     return "_".join(words)[:UNIT_MAX]
 
 
-def _unit_mismatch(qty_unit: str, item: InventoryItem | None, labor: LaborRate | None) -> bool:
+def unit_mismatch(qty_unit: str, item: InventoryItem | None, labor: LaborRate | None) -> bool:
     """The quantity's unit differs from the item's coverage unit or the labor rate's unit."""
-    return (item is not None and qty_unit != _norm_unit(item.coverage_unit)) or (
-        labor is not None and qty_unit != _norm_unit(labor.unit)
+    return (item is not None and qty_unit != norm_unit(item.coverage_unit)) or (
+        labor is not None and qty_unit != norm_unit(labor.unit)
     )
 
 
@@ -390,7 +390,7 @@ def submit_scope(
         options = [line.primary_sku, *line.fallback_skus]
         line.primary_sku = sku
         line.fallback_skus = [other for other in options if other != sku]  # new list: JSON column
-        mismatch = _unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
+        mismatch = unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
         line.flags = _with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
     for line in lines.values():
         line.included = line.id in included
@@ -419,17 +419,27 @@ def submit_scope(
     for line_id in included:
         lines[line_id].approval_id = approval.id
     s.flush()
+    if auto:
+        _build_roadmap(s, unit_id, approved_on=today, settings=settings, ref=ref)
     return stage
 
 
 def decide_am_approval(
-    s: Session, unit_id: str, *, approver_id: str, approve: bool, note: str | None
+    s: Session,
+    unit_id: str,
+    *,
+    approver_id: str,
+    approve: bool,
+    note: str | None,
+    today: date,
+    settings: Settings,
+    ref: Reference,
 ) -> Stage:
     """The asset manager approves or rejects the unit's pending scope. Returns the new stage.
 
     Raises ``PermissionError`` unless the approver is an active user with the ``asset_manager``
     role who did not request this approval, and ``LookupError`` if the unit has no pending scope
-    approval.
+    approval. An approval builds the roadmap (tasks, schedule, baseline, draft POs) from ``today``.
     """
     if _active_user_with_role(s, approver_id, AM_ROLE) is None:
         raise PermissionError("only an active asset manager can decide a scope approval")
@@ -451,7 +461,19 @@ def decide_am_approval(
     approval.decided_at = utcnow()
     approval.note = note
     s.flush()
+    if approve:
+        _build_roadmap(s, unit_id, approved_on=today, settings=settings, ref=ref)
     return stage
+
+
+def _build_roadmap(
+    s: Session, unit_id: str, *, approved_on: date, settings: Settings, ref: Reference
+) -> None:
+    # Imported here, not at module level: coordination imports this module's pricing helpers,
+    # so the module-level dependency runs one way only (coordination -> planning).
+    from reno_agents.services.coordination import on_scope_approved
+
+    on_scope_approved(s, unit_id, approved_on=approved_on, settings=settings, ref=ref)
 
 
 # --- helpers -----------------------------------------------------------------------------------

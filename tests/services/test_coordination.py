@@ -1,0 +1,1147 @@
+"""Coordinator services: roadmap, POs, tracking, change requests and hand-off (plan Task 10).
+
+Every number here is computed by code: the schedule by ``build_schedule``, costs by ``line_cost``,
+the re-approval rule by ``change_request_needs_asset_manager``. Stage changes go only through
+``apply_event``.
+"""
+
+import os
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from reno_agents.calc.costing import MissingEstimate, line_cost
+from reno_agents.config import Settings
+from reno_agents.db.models import (
+    Approval,
+    Baseline,
+    CostEntry,
+    Issue,
+    Job,
+    Media,
+    PoLine,
+    PurchaseOrder,
+    ScopeLine,
+    StageEvent,
+    Task,
+    Unit,
+    User,
+)
+from reno_agents.domain.enums import Event, Severity, Stage, Tier
+from reno_agents.domain.lifecycle import GuardFailed, InvalidTransition
+from reno_agents.reference import Reference, load_reference
+from reno_agents.services.coordination import (
+    ChangeLine,
+    apply_change_request,
+    decide_change_request,
+    mark_work_complete,
+    on_scope_approved,
+    record_cost,
+    record_invoice,
+    set_expected_delivery,
+    set_installed_item,
+    set_task_status,
+    sign_po,
+    submit_change_request,
+)
+from reno_agents.services.planning import ScopeSelection, decide_am_approval, submit_scope
+from reno_agents.services.units import apply_event
+
+REPO = Path(__file__).resolve().parents[2]
+SAMPLE = REPO / "data" / "sample"
+TODAY = date(2026, 11, 30)  # a Monday
+
+
+# --- fixtures ---------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_reno_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Settings read RENO_* variables; keep the developer's shell out of these tests.
+    for name in list(os.environ):
+        if name.startswith("RENO_"):
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(
+        inventory_csv=SAMPLE / "inventory.csv",
+        labor_csv=SAMPLE / "labor_rates.csv",
+        tier_rules_path=REPO / "config" / "tier_rules.toml",
+    )
+
+
+@pytest.fixture
+def ref(settings: Settings) -> Reference:
+    return load_reference(settings)
+
+
+@pytest.fixture
+def pm(session: Session) -> User:
+    return _user(session, "pm@example.com", ["pm"])
+
+
+@pytest.fixture
+def am(session: Session) -> User:
+    return _user(session, "am@example.com", ["asset_manager"])
+
+
+def _user(s: Session, email: str, roles: list[str]) -> User:
+    u = User(email=email, display_name=email.split("@")[0], roles=roles)
+    s.add(u)
+    s.flush()
+    return u
+
+
+def _issue(s: Session, unit: Unit, *, room: str, category: str = "paint") -> Issue:
+    issue = Issue(
+        unit_id=unit.id,
+        room=room,
+        category=category,
+        description=f"{category} problem in the {room}",
+        severity=Severity.MODERATE.value,
+        est_quantity=Decimal("1"),
+        quantity_unit="each",
+        confidence=0.9,
+        source="assessor",
+    )
+    s.add(issue)
+    s.flush()
+    return issue
+
+
+def _line(
+    s: Session,
+    unit: Unit,
+    issue: Issue,
+    ref: Reference,
+    *,
+    group: str | None,
+    task: str | None,
+    qty: str,
+    qty_unit: str = "sq_ft",
+) -> ScopeLine:
+    """A proposed line priced the way the Planner prices it (the sample data, grade better)."""
+    pick = ref.catalog.pick(group, Settings().preferred_grade, TODAY) if group else None
+    labor = ref.labor[task] if task else None
+    measured = Decimal(qty)
+    if pick is None:
+        purchase, materials, labor_cost, total = None, Decimal("0"), Decimal("0"), Decimal("0")
+    else:
+        cost = line_cost(measured, pick.primary, labor)
+        purchase, materials, labor_cost, total = (
+            cost.purchase_qty,
+            cost.materials,
+            cost.labor,
+            cost.total,
+        )
+    line = ScopeLine(
+        unit_id=unit.id,
+        issue_id=issue.id,
+        tier=Tier.HIGH.value,
+        description=issue.description,
+        task_code=task,
+        substitution_group=group if pick else None,
+        primary_sku=pick.primary.sku if pick else None,
+        fallback_skus=[i.sku for i in pick.fallbacks] if pick else [],
+        fallback_shortfall=pick.fallback_shortfall if pick else 0,
+        measured_qty=measured,
+        qty_unit=qty_unit,
+        purchase_qty=purchase,
+        materials=materials,
+        labor=labor_cost,
+        total=total,
+        procurement_needed=pick is None,
+        procurement_note="custom part" if pick is None else None,
+        flags=[],
+        included=True,
+        status="proposed",
+    )
+    s.add(line)
+    s.flush()
+    return line
+
+
+@pytest.fixture
+def planned(session: Session, unit: Unit, pm: User, ref: Reference) -> dict[str, ScopeLine]:
+    """A planned unit (its PM assigned) with five lines over two rooms, plus one spare line.
+
+    | line  | item (supplier)            | total   | trade               | hours |
+    |-------|----------------------------|---------|---------------------|-------|
+    | paint | PNT-002 (Acme Supply)      | 601.00  | paint               | 8.4   |
+    | trim  | PNT-011 (Acme Supply)      | 204.00  | paint               | 3     |
+    | dish  | APL-002 (ApplianceHub)     | 679.00  | fixtures_appliances | 2     |
+    | floor | FLR-002 (BuildRight Co)    | 1188.00 | flooring            | 8     |
+    | odd   | procurement (estimate 500) | 500.00  | repairs             | 1     |
+    | spare | PNT-002, not included      | 601.00  | paint               |       |
+    """
+    unit.pm_user_id = pm.id
+    session.flush()
+    apply_event(session, unit.id, Event.ASSESSOR_RUN, actor_id=None)
+    apply_event(session, unit.id, Event.PLANNER_RUN, actor_id=None)
+    kitchen = _issue(session, unit, room="kitchen")
+    living = _issue(session, unit, room="living room", category="flooring")
+    return {
+        "paint": _line(
+            session, unit, kitchen, ref, group="PAINT-INT-WALL", task="L-PNT-WALL", qty="420"
+        ),
+        "trim": _line(
+            session, unit, kitchen, ref, group="PAINT-TRIM", task="L-PNT-TRIM", qty="100"
+        ),
+        "dish": _line(
+            session,
+            unit,
+            kitchen,
+            ref,
+            group="APPL-DISHWASHER",
+            task="L-APPL-INSTALL",
+            qty="1",
+            qty_unit="each",
+        ),
+        "floor": _line(session, unit, living, ref, group="FLR-LVP", task="L-FLR-LVP", qty="200"),
+        "odd": _line(session, unit, living, ref, group=None, task=None, qty="1", qty_unit="each"),
+        "spare": _line(
+            session, unit, living, ref, group="PAINT-INT-WALL", task="L-PNT-WALL", qty="420"
+        ),
+    }
+
+
+def _selection(planned: dict[str, ScopeLine], *, odd_estimate: str = "500") -> ScopeSelection:
+    included = [planned[k] for k in ("paint", "trim", "dish", "floor", "odd")]
+    return ScopeSelection(
+        included_line_ids=frozenset(ln.id for ln in included),
+        swaps={},
+        estimates={planned["odd"].id: Decimal(odd_estimate)},
+    )
+
+
+@pytest.fixture
+def approved(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> dict[str, ScopeLine]:
+    """The planned unit's scope submitted under the threshold: auto-approved on ``TODAY``."""
+    stage = submit_scope(
+        session,
+        unit.id,
+        _selection(planned),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert stage is Stage.APPROVED
+    return planned
+
+
+@pytest.fixture
+def in_progress(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> dict[str, ScopeLine]:
+    for po in _pos(session, unit):
+        sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS
+    return approved
+
+
+def _pos(s: Session, unit: Unit) -> list[PurchaseOrder]:
+    pos = list(s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == unit.id)))
+    return sorted(pos, key=lambda p: p.supplier)
+
+
+def _po_lines(s: Session, po: PurchaseOrder) -> list[PoLine]:
+    return sorted(s.scalars(select(PoLine).where(PoLine.po_id == po.id)), key=lambda p: p.sku)
+
+
+def _tasks(s: Session, unit: Unit) -> dict[str, Task]:
+    return {t.scope_line_id: t for t in s.scalars(select(Task).where(Task.unit_id == unit.id))}
+
+
+def _baselines(s: Session, unit: Unit) -> list[Baseline]:
+    rows = s.scalars(select(Baseline).where(Baseline.unit_id == unit.id))
+    return sorted(rows, key=lambda b: b.version)
+
+
+def _media(s: Session, unit: Unit, room: str | None, phase: str = "after") -> Media:
+    m = Media(
+        unit_id=unit.id,
+        phase=phase,
+        room=room,
+        kind="photo",
+        mime="image/jpeg",
+        storage_key=f"k/{room}/{phase}",
+        sha256=f"{room}-{phase}".ljust(64, "0"),
+        bytes=10,
+    )
+    s.add(m)
+    s.flush()
+    return m
+
+
+# --- on_scope_approved: lines, tasks, schedule, baseline -----------------------------------------
+
+
+def test_baseline_budget_equals_included_totals(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine]
+) -> None:
+    [baseline] = _baselines(session, unit)
+    assert baseline.version == 1
+    # 601 + 204 + 679 + 1188 + 500; the spare line is not included.
+    assert baseline.approved_budget == Decimal("3172.00")
+    assert baseline.start_on == TODAY
+    session.refresh(unit)
+    assert unit.approved_on == TODAY
+    for key in ("paint", "trim", "dish", "floor", "odd"):
+        assert approved[key].status == "approved"
+    assert approved["spare"].status == "proposed"
+
+
+def test_tasks_come_from_labor_rates_and_lead_times(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine]
+) -> None:
+    tasks = _tasks(session, unit)
+    assert approved["spare"].id not in tasks
+    paint, trim = tasks[approved["paint"].id], tasks[approved["trim"].id]
+    dish, floor, odd = (tasks[approved[k].id] for k in ("dish", "floor", "odd"))
+
+    assert (paint.trade, paint.hours, paint.remaining_hours) == (
+        "paint",
+        Decimal("8.4"),
+        Decimal("8.4"),
+    )
+    assert (trim.trade, trim.hours) == ("paint", Decimal("3"))
+    assert (dish.trade, dish.hours) == ("fixtures_appliances", Decimal("2"))
+    assert (floor.trade, floor.hours) == ("flooring", Decimal("8"))
+    # No labor rate: the repairs trade and the 1-hour minimum.
+    assert (odd.trade, odd.hours) == ("repairs", Decimal("1"))
+    assert all(t.status == "not_started" for t in tasks.values())
+
+    # Materials ready = approval date + the item's lead time (calendar days).
+    assert paint.materials_ready == TODAY + timedelta(days=2)
+    assert dish.materials_ready == TODAY + timedelta(days=7)
+    assert floor.materials_ready == TODAY + timedelta(days=5)
+    assert odd.materials_ready is None
+
+
+def test_schedule_runs_in_trade_order_from_the_approval_date(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine]
+) -> None:
+    tasks = _tasks(session, unit)
+    planned = {
+        k: (tasks[approved[k].id].planned_start, tasks[approved[k].id].planned_finish)
+        for k in ("odd", "paint", "trim", "floor", "dish")
+    }
+    assert planned == {
+        "odd": (date(2026, 11, 30), date(2026, 11, 30)),  # repairs, Monday
+        "paint": (date(2026, 12, 2), date(2026, 12, 3)),  # waits for paint (lead 2)
+        "trim": (date(2026, 12, 2), date(2026, 12, 2)),
+        "floor": (date(2026, 12, 7), date(2026, 12, 7)),  # lead 5 lands on a Saturday
+        "dish": (date(2026, 12, 8), date(2026, 12, 8)),
+    }
+    [baseline] = _baselines(session, unit)
+    assert baseline.planned_finish == date(2026, 12, 8)
+
+
+def test_one_po_per_supplier_excluding_procurement_lines(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine]
+) -> None:
+    pos = _pos(session, unit)
+    assert [p.supplier for p in pos] == ["Acme Supply", "ApplianceHub", "BuildRight Co"]
+    assert all(p.status == "draft" and p.signed_by is None for p in pos)
+    acme, appliance, build = pos
+
+    lines = _po_lines(session, acme)
+    assert [(pl.sku, pl.qty, pl.unit_cost, pl.amount) for pl in lines] == [
+        ("PNT-002", 2, Decimal("38.00"), Decimal("76.00")),
+        ("PNT-011", 1, Decimal("44.00"), Decimal("44.00")),
+    ]
+    assert {pl.scope_line_id for pl in lines} == {approved["paint"].id, approved["trim"].id}
+    assert acme.total == Decimal("120.00")
+    assert [(pl.sku, pl.amount) for pl in _po_lines(session, appliance)] == [
+        ("APL-002", Decimal("529.00"))
+    ]
+    assert [(pl.sku, pl.qty, pl.amount) for pl in _po_lines(session, build)] == [
+        ("FLR-002", 11, Decimal("638.00"))
+    ]
+    all_po_lines = list(session.scalars(select(PoLine)))
+    assert approved["odd"].id not in {pl.scope_line_id for pl in all_po_lines}
+
+
+def test_on_scope_approved_twice_is_refused(
+    session: Session,
+    unit: Unit,
+    approved: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    with pytest.raises(ValueError, match="already"):
+        on_scope_approved(session, unit.id, approved_on=TODAY, settings=settings, ref=ref)
+    assert len(_baselines(session, unit)) == 1
+
+
+def test_on_scope_approved_needs_an_approved_unit(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    with pytest.raises(ValueError, match="approved"):
+        on_scope_approved(session, unit.id, approved_on=TODAY, settings=settings, ref=ref)
+    assert _baselines(session, unit) == []
+
+
+def test_empty_scope_gets_a_zero_baseline_and_no_tasks(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    empty = ScopeSelection(included_line_ids=frozenset(), swaps={}, estimates={})
+    stage = submit_scope(
+        session, unit.id, empty, actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+    )
+    assert stage is Stage.APPROVED
+    [baseline] = _baselines(session, unit)
+    assert baseline.approved_budget == Decimal("0.00")
+    assert baseline.start_on == baseline.planned_finish == TODAY
+    assert _tasks(session, unit) == {} and _pos(session, unit) == []
+
+
+# --- wiring into planning ------------------------------------------------------------------------
+
+
+def test_am_approval_builds_the_roadmap_on_its_own_day(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    stage = submit_scope(
+        session,
+        unit.id,
+        _selection(planned, odd_estimate="20000"),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert stage is Stage.AWAITING_AM_APPROVAL
+    assert _baselines(session, unit) == [] and _tasks(session, unit) == {}
+    assert planned["paint"].status == "proposed"
+
+    later = date(2026, 12, 3)
+    stage = decide_am_approval(
+        session,
+        unit.id,
+        approver_id=am.id,
+        approve=True,
+        note=None,
+        today=later,
+        settings=settings,
+        ref=ref,
+    )
+    assert stage is Stage.APPROVED
+    [baseline] = _baselines(session, unit)
+    assert baseline.start_on == later
+    assert baseline.approved_budget == Decimal("22672.00")
+    session.refresh(unit)
+    assert unit.approved_on == later
+    assert planned["paint"].status == "approved"
+
+
+def test_am_rejection_builds_nothing(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    submit_scope(
+        session,
+        unit.id,
+        _selection(planned, odd_estimate="20000"),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    stage = decide_am_approval(
+        session,
+        unit.id,
+        approver_id=am.id,
+        approve=False,
+        note="Too much",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
+    )
+    assert stage is Stage.PLANNED
+    assert _baselines(session, unit) == [] and _tasks(session, unit) == {}
+    assert _pos(session, unit) == []
+    assert planned["paint"].status == "proposed"
+
+
+# --- signing POs ---------------------------------------------------------------------------------
+
+
+def _stage_events(s: Session, unit: Unit, event: Event) -> list[StageEvent]:
+    return list(
+        s.scalars(
+            select(StageEvent).where(StageEvent.unit_id == unit.id, StageEvent.event == event.value)
+        )
+    )
+
+
+def test_first_signature_moves_to_in_progress_second_does_not_re_apply(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    first, second, _ = _pos(session, unit)
+    po = sign_po(session, first.id, pm_id=pm.id, expected_delivery=None)
+    assert po.status == "issued"
+    assert po.signed_by == pm.id and po.signed_at is not None
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS
+
+    sign_po(session, second.id, pm_id=pm.id, expected_delivery=None)
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS
+    assert len(_stage_events(session, unit, Event.FIRST_PO_SIGNED)) == 1
+
+    with pytest.raises(ValueError, match="draft"):
+        sign_po(session, first.id, pm_id=pm.id, expected_delivery=None)
+
+
+def test_only_unit_pm_can_sign(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User, am: User
+) -> None:
+    other_pm = _user(session, "pm2@example.com", ["pm"])
+    inactive = _user(session, "old-pm@example.com", ["pm"])
+    inactive.active = False
+    unit.pm_user_id = inactive.id
+    session.flush()
+    po = _pos(session, unit)[0]
+    for signer in (inactive.id,):
+        with pytest.raises(PermissionError):
+            sign_po(session, po.id, pm_id=signer, expected_delivery=None)
+    unit.pm_user_id = pm.id
+    session.flush()
+    for signer in (other_pm.id, am.id, "no-such-user"):
+        with pytest.raises(PermissionError):
+            sign_po(session, po.id, pm_id=signer, expected_delivery=None)
+    assert po.status == "draft"
+    session.refresh(unit)
+    assert unit.stage == Stage.APPROVED
+
+
+def test_signing_with_a_delivery_date_sets_materials_ready(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    acme = _pos(session, unit)[0]
+    delivery = date(2026, 12, 10)
+    sign_po(session, acme.id, pm_id=pm.id, expected_delivery=delivery)
+    assert acme.expected_delivery == delivery
+    tasks = _tasks(session, unit)
+    assert tasks[approved["paint"].id].materials_ready == delivery
+    assert tasks[approved["trim"].id].materials_ready == delivery
+    assert tasks[approved["dish"].id].materials_ready == TODAY + timedelta(days=7)
+
+
+def test_expected_delivery_only_for_issued_po_and_skips_done_tasks(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    acme, appliance, _ = _pos(session, unit)
+    with pytest.raises(ValueError, match="issued"):
+        set_expected_delivery(session, acme.id, date(2026, 12, 9))
+    assert acme.expected_delivery is None
+
+    sign_po(session, appliance.id, pm_id=pm.id, expected_delivery=None)
+    sign_po(session, acme.id, pm_id=pm.id, expected_delivery=None)
+    tasks = _tasks(session, unit)
+    set_task_status(session, tasks[approved["trim"].id].id, "done", today=TODAY)
+    set_expected_delivery(session, acme.id, date(2026, 12, 9))
+    assert acme.expected_delivery == date(2026, 12, 9)
+    assert tasks[approved["paint"].id].materials_ready == date(2026, 12, 9)
+    assert tasks[approved["trim"].id].materials_ready == TODAY + timedelta(days=2)
+
+
+def test_unknown_po_raises_lookup_error(session: Session, pm: User) -> None:
+    with pytest.raises(LookupError):
+        sign_po(session, "no-such-po", pm_id=pm.id, expected_delivery=None)
+
+
+# --- costs ---------------------------------------------------------------------------------------
+
+
+def _costs(s: Session) -> list[CostEntry]:
+    return list(s.scalars(select(CostEntry)))
+
+
+def test_record_cost_stores_cents_and_refuses_bad_amounts(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    entry = record_cost(
+        session,
+        in_progress["paint"].id,
+        kind="materials",
+        amount=Decimal("75.999"),
+        invoice_ref="INV-1",
+        actor_id=pm.id,
+    )
+    assert entry.amount == Decimal("76.00")
+    assert entry.entered_by == pm.id and entry.kind == "materials"
+    for bad in (Decimal("0"), Decimal("-1"), Decimal("NaN"), Decimal("Infinity"), Decimal("1e15")):
+        with pytest.raises(ValueError):
+            record_cost(
+                session,
+                in_progress["paint"].id,
+                kind="materials",
+                amount=bad,
+                invoice_ref=None,
+                actor_id=pm.id,
+            )
+    with pytest.raises(ValueError, match="kind"):
+        record_cost(
+            session,
+            in_progress["paint"].id,
+            kind="travel",
+            amount=Decimal("1"),
+            invoice_ref=None,
+            actor_id=pm.id,
+        )
+    assert len(_costs(session)) == 1
+
+
+def test_record_cost_needs_an_approved_line_and_the_units_pm(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    other_pm = _user(session, "pm2@example.com", ["pm"])
+    with pytest.raises(PermissionError):
+        record_cost(
+            session,
+            in_progress["paint"].id,
+            kind="labor",
+            amount=Decimal("10"),
+            invoice_ref=None,
+            actor_id=other_pm.id,
+        )
+    with pytest.raises(ValueError, match="approved"):
+        record_cost(
+            session,
+            in_progress["spare"].id,
+            kind="labor",
+            amount=Decimal("10"),
+            invoice_ref=None,
+            actor_id=pm.id,
+        )
+    with pytest.raises(LookupError):
+        record_cost(
+            session, "nope", kind="labor", amount=Decimal("10"), invoice_ref=None, actor_id=pm.id
+        )
+    assert _costs(session) == []
+
+
+def test_invoice_split_must_sum(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    paint, trim = in_progress["paint"], in_progress["trim"]
+    with pytest.raises(ValueError, match="sum"):
+        record_invoice(
+            session,
+            invoice_ref="INV-7",
+            total=Decimal("120.00"),
+            split={paint.id: Decimal("76.00"), trim.id: Decimal("43.99")},
+            kind="materials",
+            actor_id=pm.id,
+        )
+    assert _costs(session) == []
+
+    entries = record_invoice(
+        session,
+        invoice_ref="INV-7",
+        total=Decimal("120.00"),
+        split={paint.id: Decimal("76.00"), trim.id: Decimal("44.00")},
+        kind="materials",
+        actor_id=pm.id,
+    )
+    assert sorted((e.scope_line_id, e.amount) for e in entries) == sorted(
+        [(paint.id, Decimal("76.00")), (trim.id, Decimal("44.00"))]
+    )
+    assert all(e.invoice_ref == "INV-7" for e in entries)
+
+    # The same invoice cannot be recorded twice for the same kind of cost.
+    with pytest.raises(ValueError, match="already"):
+        record_invoice(
+            session,
+            invoice_ref="INV-7",
+            total=Decimal("120.00"),
+            split={paint.id: Decimal("76.00"), trim.id: Decimal("44.00")},
+            kind="materials",
+            actor_id=pm.id,
+        )
+    assert len(_costs(session)) == 2
+
+
+def test_invoice_split_lines_must_share_one_unit(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User, ref: Reference
+) -> None:
+    other = Unit(code="U-TEST-2", label="Other", pm_user_id=pm.id)
+    session.add(other)
+    session.flush()
+    foreign = _line(
+        session,
+        other,
+        _issue(session, other, room="kitchen"),
+        ref,
+        group="PAINT-INT-WALL",
+        task="L-PNT-WALL",
+        qty="10",
+    )
+    foreign.status = "approved"
+    session.flush()
+    with pytest.raises(ValueError, match="unit"):
+        record_invoice(
+            session,
+            invoice_ref="INV-8",
+            total=Decimal("20"),
+            split={in_progress["paint"].id: Decimal("10"), foreign.id: Decimal("10")},
+            kind="labor",
+            actor_id=pm.id,
+        )
+    with pytest.raises(ValueError):
+        record_invoice(
+            session, invoice_ref="INV-9", total=Decimal("0"), split={}, kind="labor", actor_id=pm.id
+        )
+    assert _costs(session) == []
+
+
+# --- installed item ------------------------------------------------------------------------------
+
+
+def test_installed_item_outside_group_requires_change_request(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], ref: Reference
+) -> None:
+    paint = in_progress["paint"]
+    with pytest.raises(ValueError, match="needs a change request"):
+        set_installed_item(session, paint.id, "FLR-002", today=TODAY, ref=ref)
+    # PNT-004 is in the group but expired before today; FLR-004 is not approved at all.
+    with pytest.raises(ValueError, match="needs a change request"):
+        set_installed_item(session, paint.id, "PNT-004", today=TODAY, ref=ref)
+    with pytest.raises(ValueError, match="needs a change request"):
+        set_installed_item(session, in_progress["odd"].id, "PNT-001", today=TODAY, ref=ref)
+    assert paint.installed_sku is None
+
+    # Any approved item in the same group is fine, fallback or not.
+    line = set_installed_item(session, paint.id, "PNT-003", today=TODAY, ref=ref)
+    assert line.installed_sku == "PNT-003"
+    with pytest.raises(ValueError, match="approved"):
+        set_installed_item(session, in_progress["spare"].id, "PNT-001", today=TODAY, ref=ref)
+
+
+# --- task status ---------------------------------------------------------------------------------
+
+
+def test_task_status_tracks_blocking_and_completion(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine]
+) -> None:
+    tasks = _tasks(session, unit)
+    paint, trim = tasks[in_progress["paint"].id], tasks[in_progress["trim"].id]
+
+    set_task_status(session, paint.id, "blocked", today=TODAY)
+    assert paint.blocked_since == TODAY
+    set_task_status(session, paint.id, "blocked", today=TODAY + timedelta(days=1))
+    assert paint.blocked_since == TODAY  # same blocking episode
+    set_task_status(
+        session,
+        paint.id,
+        "in_progress",
+        today=TODAY + timedelta(days=2),
+        remaining_hours=Decimal("4"),
+    )
+    assert paint.blocked_since is None and paint.remaining_hours == Decimal("4")
+
+    # One line has two tasks: done only when both are.
+    second = Task(
+        unit_id=unit.id,
+        scope_line_id=in_progress["paint"].id,
+        trade="paint",
+        hours=Decimal("2"),
+        remaining_hours=Decimal("2"),
+        planned_start=TODAY,
+        planned_finish=TODAY,
+        rework=True,
+    )
+    session.add(second)
+    session.flush()
+    set_task_status(session, paint.id, "done", today=date(2026, 12, 4))
+    assert paint.done_on == date(2026, 12, 4) and paint.remaining_hours == 0
+    assert in_progress["paint"].status == "approved"
+    set_task_status(session, second.id, "done", today=date(2026, 12, 5))
+    assert in_progress["paint"].status == "done"
+
+    # Reopening a task reopens its line.
+    set_task_status(session, second.id, "in_progress", today=date(2026, 12, 6))
+    assert second.done_on is None
+    assert in_progress["paint"].status == "approved"
+
+    set_task_status(session, trim.id, "done", today=TODAY)
+    assert in_progress["trim"].status == "done"
+
+
+def test_task_status_refuses_bad_input(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    tasks = _tasks(session, unit)
+    paint = tasks[approved["paint"].id]
+    with pytest.raises(ValueError, match="in progress"):
+        set_task_status(session, paint.id, "done", today=TODAY)  # unit is only approved
+    for po in _pos(session, unit):
+        sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    with pytest.raises(ValueError, match="status"):
+        set_task_status(session, paint.id, "finished", today=TODAY)
+    for bad in (Decimal("-1"), Decimal("NaN"), Decimal("100000")):
+        with pytest.raises(ValueError):
+            set_task_status(session, paint.id, "in_progress", today=TODAY, remaining_hours=bad)
+    with pytest.raises(LookupError):
+        set_task_status(session, "no-such-task", "done", today=TODAY)
+    assert paint.status == "not_started"
+
+
+# --- change requests -----------------------------------------------------------------------------
+
+
+def _change(
+    *,
+    group: str | None = "PAINT-TRIM",
+    task: str | None = "L-PNT-TRIM",
+    qty: str = "100",
+    qty_unit: str = "sq_ft",
+    issue_id: str | None = None,
+    estimate: Decimal | None = None,
+) -> ChangeLine:
+    return ChangeLine(
+        issue_id=issue_id,
+        description="Water damage behind the wall",
+        substitution_group=group,
+        task_code=task,
+        measured_qty=Decimal(qty),
+        qty_unit=qty_unit,
+        tier=Tier.HIGH,
+        estimate=estimate,
+    )
+
+
+def _cr_lines(s: Session, unit: Unit) -> list[ScopeLine]:
+    return list(
+        s.scalars(
+            select(ScopeLine).where(
+                ScopeLine.unit_id == unit.id, ScopeLine.is_change_request.is_(True)
+            )
+        )
+    )
+
+
+def test_change_request_under_both_limits_auto_applies_and_rebaselines(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    later = date(2026, 12, 2)
+    # +204.00 on 3172.00: under 10 % (317.20) and the total stays under 15,000.
+    approval = submit_change_request(
+        session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=later
+    )
+    assert approval.kind == "change_request"
+    assert approval.decision == "auto" and approval.decided_by == pm.id
+    assert approval.total == Decimal("3376.00")
+    assert approval.original_total == Decimal("3172.00")
+
+    v1, v2 = _baselines(session, unit)
+    assert (v1.version, v1.approved_budget) == (1, Decimal("3172.00"))
+    assert (v2.version, v2.approved_budget) == (2, Decimal("3376.00"))
+    assert v2.start_on == v1.start_on
+
+    [cr] = _cr_lines(session, unit)
+    assert cr.status == "approved" and cr.approval_id == approval.id
+    assert cr.primary_sku == "PNT-011" and cr.total == Decimal("204.00")
+    task = _tasks(session, unit)[cr.id]
+    assert task.trade == "paint" and task.materials_ready == later + timedelta(days=2)
+    # The remaining work is rescheduled from the change's approval date.
+    assert all(t.planned_start >= later for t in _tasks(session, unit).values())
+    assert v2.planned_finish >= v1.planned_finish
+    # Its item gets a new draft PO.
+    new_po = [p for p in _pos(session, unit) if p.status == "draft"]
+    assert [(p.supplier, p.total) for p in new_po] == [("Acme Supply", Decimal("44.00"))]
+
+
+def test_change_request_over_pct_needs_am(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    # +1188.00 on 3172.00 is over 10 %, though the total is far under the threshold.
+    approval = submit_change_request(
+        session,
+        unit.id,
+        [_change(group="FLR-LVP", task="L-FLR-LVP", qty="200")],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert approval.decision == "pending" and approval.decided_by is None
+    assert approval.total == Decimal("4360.00")
+    assert len(_baselines(session, unit)) == 1
+    [cr] = _cr_lines(session, unit)
+    assert cr.status == "proposed" and cr.id not in _tasks(session, unit)
+
+    # Only one change request waits for the asset manager at a time.
+    with pytest.raises(ValueError, match="waiting"):
+        submit_change_request(
+            session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+        )
+    # The PM cannot approve it, nor apply it before a decision.
+    with pytest.raises(PermissionError):
+        decide_change_request(
+            session,
+            approval.id,
+            approver_id=pm.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings,
+            ref=ref,
+        )
+    with pytest.raises(ValueError, match="not approved"):
+        apply_change_request(session, approval.id, approved_on=TODAY, settings=settings, ref=ref)
+
+    baseline = decide_change_request(
+        session,
+        approval.id,
+        approver_id=am.id,
+        approve=True,
+        note="ok",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
+    )
+    assert approval.decision == "approved" and approval.decided_by == am.id
+    assert baseline is not None and baseline.version == 2
+    assert baseline.approved_budget == Decimal("4360.00")
+    assert cr.status == "approved"
+    with pytest.raises(ValueError, match="already"):
+        apply_change_request(session, approval.id, approved_on=TODAY, settings=settings, ref=ref)
+
+
+def test_change_request_over_threshold_needs_am_and_rejection_applies_nothing(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    approval = submit_change_request(
+        session,
+        unit.id,
+        [_change(group=None, task=None, qty="1", qty_unit="each", estimate=Decimal("12000"))],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert approval.decision == "pending"
+    baseline = decide_change_request(
+        session,
+        approval.id,
+        approver_id=am.id,
+        approve=False,
+        note="no",
+        today=TODAY,
+        settings=settings,
+        ref=ref,
+    )
+    assert baseline is None
+    assert approval.decision == "rejected"
+    [cr] = _cr_lines(session, unit)
+    assert cr.status == "proposed" and cr.included is False
+    assert len(_baselines(session, unit)) == 1
+    with pytest.raises(ValueError):
+        apply_change_request(session, approval.id, approved_on=TODAY, settings=settings, ref=ref)
+
+
+def test_change_request_is_priced_like_the_planner(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    with pytest.raises(MissingEstimate):
+        submit_change_request(
+            session,
+            unit.id,
+            [_change(group="NO-SUCH-GROUP", task=None, qty="1", qty_unit="each")],
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    with pytest.raises(ValueError, match="estimate"):
+        submit_change_request(
+            session,
+            unit.id,
+            [_change(estimate=Decimal("10"))],
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    assert _cr_lines(session, unit) == []
+
+    submit_change_request(
+        session,
+        unit.id,
+        [
+            _change(group="paint-trim", task="NO-SUCH-TASK", qty="10", qty_unit="each"),
+            _change(group="NO-SUCH-GROUP", task="L-DRYWALL", qty="2", estimate=Decimal("50")),
+        ],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    trim, odd = sorted(_cr_lines(session, unit), key=lambda ln: ln.procurement_needed)
+    assert trim.substitution_group == "PAINT-TRIM" and trim.task_code is None
+    assert set(trim.flags) >= {"unit_mismatch", "labor_rate_missing"}
+    assert trim.total == Decimal("44.00")  # one gallon, no labor
+    assert odd.procurement_needed and odd.primary_sku is None
+    assert odd.pm_estimate == Decimal("50.00") and odd.total == Decimal("59.00")  # + 2 x 4.50
+
+
+def test_change_request_checks_actor_stage_and_issue(
+    session: Session,
+    unit: Unit,
+    approved: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    with pytest.raises(ValueError, match="in progress"):
+        submit_change_request(
+            session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+        )
+    for po in _pos(session, unit):
+        sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    other_pm = _user(session, "pm2@example.com", ["pm"])
+    with pytest.raises(PermissionError):
+        submit_change_request(
+            session,
+            unit.id,
+            [_change()],
+            actor_id=other_pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    with pytest.raises(ValueError):
+        submit_change_request(
+            session, unit.id, [], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+        )
+    other = Unit(code="U-TEST-2", label="Other")
+    session.add(other)
+    session.flush()
+    foreign_issue = _issue(session, other, room="kitchen")
+    with pytest.raises(ValueError, match="issue"):
+        submit_change_request(
+            session,
+            unit.id,
+            [_change(issue_id=foreign_issue.id)],
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    assert _cr_lines(session, unit) == []
+
+
+# --- hand-off ------------------------------------------------------------------------------------
+
+
+def test_complete_blocked_until_after_media_for_every_scoped_room(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    _media(session, unit, "kitchen")
+    _media(session, unit, "living room", phase="before")
+    with pytest.raises(GuardFailed, match="living room"):
+        mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS and unit.completed_on is None
+
+    _media(session, unit, "Living Room ")  # rooms match regardless of case and spacing
+    stage = mark_work_complete(session, unit.id, pm_id=pm.id, today=date(2026, 12, 9))
+    assert stage is Stage.COMPLETE
+    session.refresh(unit)
+    assert unit.completed_on == date(2026, 12, 9)
+
+
+def test_complete_enqueues_qa_job(
+    session: Session, unit: Unit, in_progress: dict[str, ScopeLine], pm: User
+) -> None:
+    _media(session, unit, "kitchen")
+    _media(session, unit, "living room")
+    mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+    [job] = session.scalars(select(Job).where(Job.unit_id == unit.id))
+    assert job.kind == "qa_unit" and job.status == "queued"
+
+
+def test_complete_needs_the_units_pm_and_in_progress(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine], pm: User
+) -> None:
+    _media(session, unit, "kitchen")
+    _media(session, unit, "living room")
+    with pytest.raises(InvalidTransition):
+        mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+    for po in _pos(session, unit):
+        sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    other_pm = _user(session, "pm2@example.com", ["pm"])
+    with pytest.raises(PermissionError):
+        mark_work_complete(session, unit.id, pm_id=other_pm.id, today=TODAY)
+    assert list(session.scalars(select(Job))) == []
+    session.refresh(unit)
+    assert unit.stage == Stage.IN_PROGRESS
+
+
+def test_roadmap_lines_belong_to_the_auto_scope_approval(
+    session: Session, unit: Unit, approved: dict[str, ScopeLine]
+) -> None:
+    # The scope approval this roadmap came from is the auto one written by submit_scope.
+    [approval] = session.scalars(select(Approval).where(Approval.unit_id == unit.id))
+    assert approval.decision == "auto"
+    assert {ln.approval_id for k, ln in approved.items() if k != "spare"} == {approval.id}
