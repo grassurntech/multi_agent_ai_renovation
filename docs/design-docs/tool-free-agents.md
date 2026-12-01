@@ -20,6 +20,7 @@ Each of the four agents is an ADK `LlmAgent` that makes **one structured-output 
 
 ## Consequences
 - Every instruction starts with `SAFETY_PREAMBLE`; facts and examples go in message parts, never instructions (ADK fills `{name}` in instructions from state).
+- **Output schemas must convert for Gemini.** google-genai refuses JSON-schema keywords it doesn't know, so no `gt`/`lt` on schema fields (pydantic writes them as `exclusiveMinimum`/`exclusiveMaximum`); services enforce positivity when they reconcile. `tests/agents/test_gemini_schemas.py` builds each schema offline.
 - Untrusted text is kept on one line with no column separators before it reaches a model.
 - **QA re-runs:** a re-run from `qa_review` marks the earlier pending report `superseded`, so exactly one report is pending for the reviewer.
 - Cost: context is prepared in code, so prompts are longer than a tool-calling design; QA sends all of a unit's media in one call (TD-015).

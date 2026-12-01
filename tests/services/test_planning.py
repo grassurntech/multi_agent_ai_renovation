@@ -673,19 +673,23 @@ def test_planning_after_approval_is_refused_before_the_model(
     assert len(_lines_for(session, assessed)) == 3
 
 
-def test_negative_quantity_fails_validation_then_retry(
+@pytest.mark.parametrize("qty", ["-5", "0"])
+def test_non_positive_quantity_is_skipped_and_the_issue_gets_a_placeholder(
     session: Session,
     assessed: Unit,
     settings: Settings,
     ref: Reference,
     model_override: Callable[[list[str]], FakeLlm],
+    qty: str,
 ) -> None:
+    # The schema has no ``gt=0`` (Gemini's schema can't carry it); code skips the line instead.
     issue = _issue(session, assessed)
-    fake = model_override([_answer(_line(issue.id, qty="-5")), _answer(_line(issue.id))])
+    fake = model_override([_answer(_line(issue.id, qty=qty))])
     [line] = run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
-    assert line.measured_qty == Decimal("420")
-    assert len(fake.requests) == 2
-    assert "measured_qty" in request_texts(fake.requests[1])[-1]
+    assert len(fake.requests) == 1
+    assert line.issue_id == issue.id
+    assert line.procurement_needed and line.flags == ["not_planned_by_agent"]
+    assert line.measured_qty > 0
 
 
 def test_two_invalid_answers_raise_and_write_nothing(
@@ -696,7 +700,9 @@ def test_two_invalid_answers_raise_and_write_nothing(
     model_override: Callable[[list[str]], FakeLlm],
 ) -> None:
     issue = _issue(session, assessed)
-    model_override([_answer(_line(issue.id, qty="-5")), _answer(_line(issue.id, tier="urgent"))])
+    model_override(
+        [_answer(_line(issue.id, tier="bogus")), _answer(_line(issue.id, tier="urgent"))]
+    )
     with pytest.raises(AgentOutputError):
         run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
     assert _lines_for(session, assessed) == []
