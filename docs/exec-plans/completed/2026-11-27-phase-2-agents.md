@@ -1,5 +1,7 @@
 # Phase 2 — Agents, Media and Persistence Implementation Plan
 
+> **Outcome (2026-12-01):** shipped in PR #6 (merged), built in waves 0–5 on `phase-2-agents`. DB + migrations, safe media intake and video frames, job queue and worker, and the four tool-free agents with their services, ending in an end-to-end lifecycle test; 1029 tests. Rule 2 QA ran once for the whole phase: no Critical/High; ADV2-M1 and ADV2-L2 fixed; open Mediums/Lows are TD-017–TD-019. Interfaces changed during the waves (see "Decisions made in this plan"); the code is authoritative.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The four agents (Assessor, Planner, Coordinator, QA) running for real on top of the Phase 1
