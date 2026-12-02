@@ -228,11 +228,6 @@ def test_procurement_line_labor_is_priced_at_submission(approved: dict[str, Scop
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FCORE-1: link_procurement_line re-prices the approved line's labor from the "
-    "current labor rates (a dropped task code zeroes it), not only its materials",
-)
 def test_link_keeps_the_approved_labor_after_a_labor_upload(
     session: Session,
     unit: Unit,
@@ -476,11 +471,6 @@ def test_change_line_with_blank_room_refused_and_unknown_room_is_other(
 # --- Task 6 / TD-014: a line's room must follow its issue --------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FCORE-2: editing an issue's room on a planned unit leaves scope_lines.room "
-    "stale, so QA batches the line under the old room while mark_work_complete uses the new one",
-)
 def test_line_room_follows_issue_room_edit_in_planned(
     session: Session,
     unit: Unit,

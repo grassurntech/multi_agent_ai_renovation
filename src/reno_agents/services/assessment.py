@@ -45,7 +45,7 @@ from reno_agents.agents.assessor import (
 )
 from reno_agents.agents.runtime import run_with_retry
 from reno_agents.config import Settings
-from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
+from reno_agents.db.models import Issue, IssueEvidence, Job, Media, ScopeLine, Unit, User
 from reno_agents.domain.enums import Event, Severity, Stage
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import transition
@@ -580,6 +580,10 @@ def edit_issue(
         issue.description = new_description
     if new_room is not None:
         issue.room = new_room
+        # A planned unit already has lines for this issue: their room follows it, so completion
+        # (after media per room) and QA (batches per room) both look at the same room (M11).
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.issue_id == issue.id)):
+            line.room = normalize_room(new_room) or OTHER_ROOM
     if new_severity is not None:
         issue.severity = new_severity.value
     if new_quantity is not None:
