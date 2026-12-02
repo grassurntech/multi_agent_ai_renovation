@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Request a change · {{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('tracking.css') }}">{% endblock %}
+{% block content %}
+<div class="trk-head">
+  <div>
+    <p class="eyebrow">Change request</p>
+    <h1>{{ unit.code }}</h1>
+    <p class="trk-meta">{{ unit.label }}</p>
+  </div>
+  <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/tracking">Back to progress</a></p>
+</div>
+
+<p class="hint">Use this for work that isn't in the approved scope, such as damage found behind a wall. A small change is approved at once. A large one goes to the asset manager's approvals inbox, where it is decided.</p>
+
+{% if values.general %}<p class="alert alert-error" role="alert">{{ values.general }}</p>{% endif %}
+{% if values.errors %}<p class="alert alert-error" role="alert">Check the fields marked below.</p>{% endif %}
+
+<form class="card stack trk-change" method="post" action="/units/{{ unit.id }}/changes" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <div class="field">
+    <label for="ch-issue">Issue this belongs to (optional)</label>
+    <select id="ch-issue" name="issue_id"{% if values.errors.get("issue_id") %} aria-invalid="true" aria-describedby="ch-issue-err"{% endif %}>
+      <option value="">No issue</option>
+      {% for id, text in issues %}<option value="{{ id }}"{% if id == values.issue_id %} selected{% endif %}>{{ text }}</option>{% endfor %}
+    </select>
+    {% if values.errors.get("issue_id") %}<p class="field-error" id="ch-issue-err">{{ values.errors.get("issue_id") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-room">Room (required when there is no issue)</label>
+    <select id="ch-room" name="room"{% if values.errors.get("room") %} aria-invalid="true" aria-describedby="ch-room-err"{% endif %}>
+      <option value="">Choose a room</option>
+      {% for r in rooms %}<option value="{{ r }}"{% if r == values.room %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select>
+    {% if values.errors.get("room") %}<p class="field-error" id="ch-room-err">{{ values.errors.get("room") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-desc">What needs doing</label>
+    <input class="input" id="ch-desc" name="description" type="text" maxlength="300" autocomplete="off" value="{{ values.description }}" required{% if values.errors.get("description") %} aria-invalid="true" aria-describedby="ch-desc-err"{% endif %}>
+    {% if values.errors.get("description") %}<p class="field-error" id="ch-desc-err">{{ values.errors.get("description") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-group">Material group</label>
+    <select id="ch-group" name="group"{% if values.errors.get("group") %} aria-invalid="true" aria-describedby="ch-group-err"{% endif %}>
+      <option value="">No approved item (give an estimate)</option>
+      {% for g in groups %}<option value="{{ g }}"{% if g == values.group %} selected{% endif %}>{{ g }}</option>{% endfor %}
+    </select>
+    {% if values.errors.get("group") %}<p class="field-error" id="ch-group-err">{{ values.errors.get("group") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-task">Labor task</label>
+    <select id="ch-task" name="task_code"{% if values.errors.get("task_code") %} aria-invalid="true" aria-describedby="ch-task-err"{% endif %}>
+      <option value="">No labor task</option>
+      {% for code, text in tasks %}<option value="{{ code }}"{% if code == values.task_code %} selected{% endif %}>{{ text }}</option>{% endfor %}
+    </select>
+    {% if values.errors.get("task_code") %}<p class="field-error" id="ch-task-err">{{ values.errors.get("task_code") }}</p>{% endif %}
+  </div>
+
+  <div class="trk-pair">
+    <div class="field">
+      <label for="ch-qty">Quantity</label>
+      <input class="input" id="ch-qty" name="qty" type="text" inputmode="decimal" autocomplete="off" value="{{ values.qty }}" required{% if values.errors.get("qty") %} aria-invalid="true" aria-describedby="ch-qty-err"{% endif %}>
+      {% if values.errors.get("qty") %}<p class="field-error" id="ch-qty-err">{{ values.errors.get("qty") }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="ch-unit">Unit</label>
+      <select id="ch-unit" name="qty_unit"{% if values.errors.get("qty_unit") %} aria-invalid="true" aria-describedby="ch-unit-err"{% endif %}>
+        <option value="">Choose a unit</option>
+        {% for u in units_of_measure %}<option value="{{ u }}"{% if u == values.qty_unit %} selected{% endif %}>{{ u.replace("_", " ") }}</option>{% endfor %}
+      </select>
+      {% if values.errors.get("qty_unit") %}<p class="field-error" id="ch-unit-err">{{ values.errors.get("qty_unit") }}</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="trk-pair">
+    <div class="field">
+      <label for="ch-tier">Priority tier</label>
+      <select id="ch-tier" name="tier">
+        {% for value, text in tiers %}<option value="{{ value }}"{% if value == values.tier %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="ch-est">Materials estimate ({{ currency }})</label>
+      <input class="input" id="ch-est" name="estimate" type="text" inputmode="decimal" autocomplete="off" value="{{ values.estimate }}" placeholder="only with no approved item"{% if values.errors.get("estimate") %} aria-invalid="true" aria-describedby="ch-est-err"{% endif %}>
+      {% if values.errors.get("estimate") %}<p class="field-error" id="ch-est-err">{{ values.errors.get("estimate") }}</p>{% endif %}
+    </div>
+  </div>
+
+  <button class="btn btn-teal" type="submit">Submit change request</button>
+</form>
+{% endblock %}

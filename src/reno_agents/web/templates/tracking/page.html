@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Progress · {{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('tracking.css') }}">{% endblock %}
+{% block content %}
+<div class="trk-head">
+  <div>
+    <p class="eyebrow">Progress</p>
+    <h1>{{ unit.code }}</h1>
+    <p class="trk-meta">{{ unit.label }} · <span class="badge stage-{{ unit.stage }}">{{ unit.stage_label }}</span></p>
+  </div>
+  <p class="trk-head-links">
+    <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}">Back to the unit</a>
+    {% if unit.stage in ("complete", "qa_review", "ready_to_lease") %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa">QA review</a>{% endif %}
+  </p>
+</div>
+
+{% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
+{% if not editor %}
+<p class="alert">Only this unit's PM can change progress. You can read it here.</p>
+{% endif %}
+{% if change_pending %}
+<p class="alert alert-warn" role="status">A change request is waiting for the asset manager. The work can't be marked complete until it is decided.</p>
+{% endif %}
+
+{% if can_start or can_complete or can_change %}
+<section class="card trk-actions" aria-labelledby="h-actions">
+  <h2 id="h-actions">Next step</h2>
+  {% if can_start %}
+  <form class="trk-inline" method="post" action="/units/{{ unit.id }}/start">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>This unit has no purchase order to sign, so nothing starts the work. Start it here.</p>
+    <button class="btn btn-teal" type="submit">Start work</button>
+  </form>
+  {% endif %}
+  {% if can_complete %}
+  <form class="trk-inline" method="post" action="/units/{{ unit.id }}/complete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>When every room has an after photo or video, hand the unit to QA. Each room with approved scope needs one.</p>
+    <button class="btn btn-primary" type="submit">Mark work complete</button>
+    {% if can_upload %}<a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload after photos</a>{% endif %}
+  </form>
+  {% endif %}
+  {% if can_change %}
+  <p class="trk-inline">Found more work, such as damage behind a wall? <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/changes/new">Request a change</a></p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="trk-section" aria-labelledby="h-tasks">
+  <h2 id="h-tasks">Tasks</h2>
+  {% if not tasks %}<p class="muted">No tasks yet. They are created when the scope is approved.</p>{% endif %}
+  {% for t in tasks %}
+  <article class="trk-item" id="task-{{ t.id }}">
+    <div class="trk-item-head">
+      <h3 class="trk-title">{{ t.description }}</h3>
+      <span class="tag{% if t.status == 'done' %} teal{% elif t.status == 'blocked' %} danger{% endif %}">{{ t.status_label }}</span>
+    </div>
+    <p class="trk-meta">{{ t.trade }} · {{ t.room }} · planned {{ t.planned }}</p>
+    <p class="trk-meta">{{ t.remaining }} of {{ t.hours }} hours left{% if t.done_on %} · done {{ t.done_on }}{% endif %}{% if t.blocked_since %} · blocked since {{ t.blocked_since }}{% endif %}{% if t.rework %} · <span class="tag warn">rework</span>{% endif %}</p>
+    {% if can_update_tasks %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/tasks/{{ t.id }}/status">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="st-{{ t.id }}">Status</label>
+        <select id="st-{{ t.id }}" name="status">
+          {% for value in statuses %}<option value="{{ value }}"{% if value == t.status %} selected{% endif %}>{{ value.replace("_", " ") }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="rh-{{ t.id }}">Hours left</label>
+        <input class="input" id="rh-{{ t.id }}" name="remaining_hours" type="text" inputmode="decimal" autocomplete="off" value="{{ t.remaining }}">
+      </div>
+      <button class="btn btn-teal btn-sm" type="submit">Save</button>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+<section class="trk-section" aria-labelledby="h-lines">
+  <h2 id="h-lines">Lines, costs and installed items</h2>
+  {% if not lines %}<p class="muted">No approved lines yet.</p>{% endif %}
+  {% for line in lines %}
+  <article class="trk-item" id="line-{{ line.id }}">
+    <div class="trk-item-head">
+      <h3 class="trk-title">{{ line.room }}: {{ line.description }}</h3>
+      <span class="tag">{{ line.status }}</span>
+    </div>
+    <p class="trk-meta">Approved {{ currency }} {{ line.approved }} · spent {{ currency }} {{ line.spent }}{% if line.over %} <span class="tag danger">over</span>{% endif %}</p>
+    <p class="trk-meta">
+      {% if line.procurement_needed %}<span class="tag warn">Procurement needed</span>
+      {% else %}Planned item {{ line.primary_sku or "none" }}{% endif %}
+      · installed {{ line.installed_sku or "not recorded" }}
+    </p>
+
+    {% if can_cost %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/lines/{{ line.id }}/cost">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="ck-{{ line.id }}">Cost type</label>
+        <select id="ck-{{ line.id }}" name="kind">{% for k in cost_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
+      </div>
+      <div class="field">
+        <label for="ca-{{ line.id }}">Amount ({{ currency }})</label>
+        <input class="input" id="ca-{{ line.id }}" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 120.50" required>
+      </div>
+      <div class="field">
+        <label for="ci-{{ line.id }}">Invoice reference (optional)</label>
+        <input class="input" id="ci-{{ line.id }}" name="invoice_ref" type="text" maxlength="64" autocomplete="off">
+      </div>
+      <button class="btn btn-teal btn-sm" type="submit">Record cost</button>
+    </form>
+    {% endif %}
+
+    {% if can_install and line.installed_options %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/lines/{{ line.id }}/installed">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="in-{{ line.id }}">Installed item</label>
+        <select id="in-{{ line.id }}" name="sku">
+          <option value="">Choose an item</option>
+          {% for sku, text in line.installed_options %}<option value="{{ sku }}"{% if sku == line.installed_sku %} selected{% endif %}>{{ text }}</option>{% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-teal btn-sm" type="submit">Save installed item</button>
+      <p class="hint">Only approved items in this line's group (<code>{{ line.group }}</code>) are listed. Something else needs a change request.</p>
+    </form>
+    {% endif %}
+
+    {% if can_install and line.procurement_needed and line.link_options %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/lines/{{ line.id }}/link">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="ln-{{ line.id }}">Link to an inventory item</label>
+        <select id="ln-{{ line.id }}" name="sku">
+          <option value="">Choose an item</option>
+          {% for sku, text in line.link_options %}<option value="{{ sku }}">{{ text }}</option>{% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="submit">Link item</button>
+      <p class="hint">For when an admin has added the item this line was waiting for. The line is then priced from the inventory.</p>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+{% if can_cost and lines %}
+<section class="card trk-section" aria-labelledby="h-invoice">
+  <h2 id="h-invoice">Record an invoice across several lines</h2>
+  <form class="trk-invoice" method="post" action="/units/{{ unit.id }}/invoices">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="trk-form">
+      <div class="field">
+        <label for="inv-ref">Invoice reference</label>
+        <input class="input" id="inv-ref" name="invoice_ref" type="text" maxlength="64" autocomplete="off" required>
+      </div>
+      <div class="field">
+        <label for="inv-kind">Cost type</label>
+        <select id="inv-kind" name="kind">{% for k in cost_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
+      </div>
+      <div class="field">
+        <label for="inv-total">Invoice total ({{ currency }})</label>
+        <input class="input" id="inv-total" name="total" type="text" inputmode="decimal" autocomplete="off" required>
+      </div>
+    </div>
+    <p class="hint">Enter an amount on each line this invoice covers. The amounts must add up to the total.</p>
+    <div class="trk-split">
+      {% for line in lines %}
+      <div class="field">
+        <label for="sp-{{ line.id }}">{{ line.room }}: {{ line.description }}</label>
+        <input class="input" id="sp-{{ line.id }}" name="split_{{ line.id }}" type="text" inputmode="decimal" autocomplete="off">
+      </div>
+      {% endfor %}
+    </div>
+    <button class="btn btn-teal" type="submit">Record invoice</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
