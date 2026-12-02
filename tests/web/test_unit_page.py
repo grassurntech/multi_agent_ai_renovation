@@ -367,7 +367,9 @@ def test_jobs_section_shows_status_and_error_only_to_admins(
         s.commit()
     login_as("pm")
     page = client.get(f"/units/{unit_id}/_jobs").text
-    assert "assess_unit" in page and "failed" in page and "plan_unit" in page and "queued" in page
+    # GET /units/{id}/_jobs is served by the upload task's jobs route (labels, retry, admin-only
+    # error); this unit page's own inline section renders the same ``#job-status`` block.
+    assert "Assessor" in page and "Failed" in page and "Planner" in page and "Queued" in page
     assert "secret detail" not in page
     # While a job is unfinished the section polls itself.
     assert f'hx-get="/units/{unit_id}/_jobs"' in page and 'hx-trigger="every 3s"' in page
