@@ -209,11 +209,6 @@ def test_assessor_answers_off_schema_twice_store_nothing(
 # --- the daily summary: model text in every manager's email -----------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AINJ-3: the daily summary's model-written highlights go verbatim into the email "
-    "to every PM and asset manager: links, made-up figures and instructions are not filtered",
-)
 def test_daily_highlights_cannot_carry_links_or_made_up_figures_into_email(
     session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

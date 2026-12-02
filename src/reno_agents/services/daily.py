@@ -27,6 +27,8 @@ other workers see it; the lock survives a rollback of the run.
 import asyncio
 import json
 import logging
+import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -456,10 +458,51 @@ def _highlights(
     except Exception as exc:  # any model, network or validation failure: send figures anyway
         log.warning("daily summary agent failed: %s", type(exc).__name__)
         return FALLBACK_HIGHLIGHTS, []
-    highlights = clean_text(answer.highlights) or FALLBACK_HIGHLIGHTS
+    highlights = vet_highlights(clean_text(answer.highlights), facts) or FALLBACK_HIGHLIGHTS
     known = {_code(u.code) for u in units}
     watch = [c for c in dict.fromkeys(clean_text(w) for w in answer.watch_units) if c in known]
     return highlights, watch
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_LINKISH = re.compile(
+    r"://|\bwww\.|@|\bmailto:|"
+    r"\b[a-z0-9][a-z0-9-]*\.(?:com|org|net|io|co|us|uk|info|biz|app|dev|xyz|ly|me|gov|edu|ru|cn|"
+    r"tk|top|site|online|link|click)\b",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_PERCENT = re.compile(r"\d\s*%")  # the facts hold no percentages: any the model writes is its own
+
+
+def _numbers(text: str) -> set[Decimal]:
+    out: set[Decimal] = set()
+    for token in _NUMBER.findall(text):
+        try:
+            out.add(Decimal(token.replace(",", "")))
+        except ArithmeticError:
+            continue
+    return out
+
+
+def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
+    """The model's highlights, minus every sentence that carries a link or an address, or a number
+    that is not in the facts. Email goes to every PM and asset manager, so what the model writes
+    is held to what code computed: no sentence with a figure the facts don't state survives (the
+    prompt asks for that too, but code is what enforces it). Spelled-out numbers can't be told
+    from other words and are left to the prompt. Returns ``""`` when nothing is left."""
+    # The run date is left out: its digits would let "12" or "2" through as if they were figures.
+    allowed = _numbers(json.dumps({k: v for k, v in facts.items() if k != "run_date"}))
+    kept: list[str] = []
+    for sentence in _SENTENCE_END.split(unicodedata.normalize("NFKC", text)):
+        if _LINKISH.search(sentence) or _PERCENT.search(sentence):
+            continue
+        if not _numbers(sentence) <= allowed:
+            continue
+        kept.append(sentence.strip())
+    if len(kept) != len(_SENTENCE_END.split(text)):
+        log.warning("daily summary highlights: dropped sentences with links or unknown figures")
+    return " ".join(k for k in kept if k)
 
 
 def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[str, Any]) -> str:

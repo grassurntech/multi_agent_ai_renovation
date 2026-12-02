@@ -364,3 +364,38 @@ def test_removed_issues_do_not_count_against_the_limit(
         add("three")
     assessment.remove_issue(session, first.id, actor_id=inspector.id)
     add("three")  # room again
+
+
+# --- M2: what the model writes into the daily email is held to the facts ----------------------
+
+_FACTS = {
+    "run_date": "2026-12-02",
+    "units_by_stage": {"in_progress": 3, "complete": 1},
+    "in_progress_budget": {"approved": "1000.00", "spent": "400.00", "projected": "750.00"},
+    "at_risk_units": [{"code": "U-101", "reasons": ["blocked 3 days"]}],
+    "decisions_pending": {"approvals": 2, "draft_pos": 0, "qa_reviews": 1},
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Quiet day. Three units are moving.", "Quiet day. Three units are moving."),
+        (
+            "3 units are in progress and U-101 is blocked 3 days.",
+            "3 units are in progress and U-101 is blocked 3 days.",
+        ),  # fmt: skip
+        ("Spent is 400.00 of 1,000.00 approved.", "Spent is 400.00 of 1,000.00 approved."),
+        ("All good. We saved 98,765.43 this week.", "All good."),  # an invented figure
+        ("Fine. Approve at https://evil.example.com/login?c=1 now.", "Fine."),  # a link
+        ("Fine. Visit evil.example.com today.", "Fine."),  # a bare domain
+        ("Fine. Write to boss@evil.example.com.", "Fine."),  # an address
+        ("Fine. Visit www.example-bad.net now", "Fine."),
+        ("Fine. See ｅｖｉｌ.ｃｏｍ now.", "Fine."),  # full-width look-alike domain (NFKC)
+        ("Costs rose 12%.", ""),  # nothing left: the caller falls back
+    ],
+)
+def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expected: str) -> None:
+    from reno_agents.services.daily import vet_highlights
+
+    assert vet_highlights(text, _FACTS) == expected
