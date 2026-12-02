@@ -1,0 +1,29 @@
+<section class="card unit-section" id="sec-media" aria-labelledby="h-media">
+  <h2 id="h-media">Photos and video</h2>
+  {% for phase in media_groups %}
+  <div class="phase" data-phase="{{ phase.key }}">
+    <h3>{{ phase.title }} <span class="muted">({{ phase.count }})</span></h3>
+    {% for group in phase.rooms %}
+    <h4>{{ group.room }}</h4>
+    <ul class="gallery">
+      {% for item in group.items %}
+      <li>
+        {% if item.kind == "video" %}
+        <a class="media-tile" href="/units/{{ unit.id }}/media/{{ item.id }}" aria-label="Open video, {{ item.alt }}">
+          {% if item.has_thumb %}<img src="/units/{{ unit.id }}/media/{{ item.id }}/thumb" alt="{{ item.alt }}" loading="lazy" width="160" height="120">{% else %}<span class="media-ph" aria-hidden="true">No preview</span>{% endif %}
+          <span class="tag">Video{% if item.duration %} · {{ item.duration }}{% endif %}</span>
+        </a>
+        {% else %}
+        <a class="media-tile" href="/units/{{ unit.id }}/media/{{ item.id }}">
+          <img src="/units/{{ unit.id }}/media/{{ item.id }}/thumb" alt="{{ item.alt }}" loading="lazy" width="160" height="120">
+        </a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">No photos yet.</p>
+  {% endfor %}
+</section>

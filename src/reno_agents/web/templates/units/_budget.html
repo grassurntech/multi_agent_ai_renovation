@@ -1,0 +1,33 @@
+<section class="card unit-section" id="sec-budget" aria-labelledby="h-budget">
+  <h2 id="h-budget">Budget and actual</h2>
+  {% if budget_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Line</th><th scope="col" class="num">Approved</th><th scope="col" class="num">Actual</th><th scope="col" class="num">Actual minus approved</th></tr>
+      </thead>
+      <tbody>
+        {% for line in budget_rows %}
+        <tr>
+          <td data-label="Line">{{ line.description }} <span class="tag">{{ line.status }}</span></td>
+          <td data-label="Approved" class="num" data-line-approved="{{ line.approved }}">{{ line.approved }}</td>
+          <td data-label="Actual" class="num" data-line-actual="{{ line.actual }}">{{ line.actual }}</td>
+          <td data-label="Actual minus approved" class="num{% if line.over %} over{% endif %}" data-line-variance="{{ line.variance }}">{{ line.variance }}{% if line.over %} <span class="tag danger">over</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th scope="row">Total</th>
+          <td class="num" data-total-approved="{{ budget_approved }}">{{ budget_approved }}</td>
+          <td class="num" data-total-actual="{{ budget_actual }}">{{ budget_actual }}</td>
+          <td class="num">{{ budget_variance }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  {% if budget_baseline %}<p class="muted">Approved budget in the latest baseline: {{ budget_baseline }}</p>{% endif %}
+  {% else %}
+  <p class="muted">No approved lines yet.</p>
+  {% endif %}
+</section>

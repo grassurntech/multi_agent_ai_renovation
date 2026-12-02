@@ -1,0 +1,33 @@
+<section class="card unit-section" id="sec-roadmap" aria-labelledby="h-roadmap">
+  <h2 id="h-roadmap">Roadmap</h2>
+  {% for group in roadmap_groups %}
+  <h3>{{ group.trade }}</h3>
+  <div class="table-wrap">
+    <table class="data-table stack-table roadmap-table">
+      <thead>
+        <tr><th scope="col">Work</th><th scope="col">Status</th><th scope="col" class="num">Hours left</th><th scope="col">Planned</th><th scope="col">Projected</th></tr>
+      </thead>
+      <tbody>
+        {% for t in group.tasks %}
+        <tr>
+          <td data-label="Work">{{ t.description }}{% if t.rework %} <span class="tag warn">rework</span>{% endif %}</td>
+          <td data-label="Status">{{ t.status }}{% if t.blocked_since %} <span class="tag danger">blocked since {{ t.blocked_since }}</span>{% endif %}</td>
+          <td data-label="Hours left" class="num">{{ t.remaining }} <span class="muted small">of {{ t.hours }}</span></td>
+          <td data-label="Planned" data-planned="{{ t.planned }}">{{ t.planned }}</td>
+          {% if t.done_on %}
+          <td data-label="Projected">done {{ t.done_on }}</td>
+          {% elif t.projected %}
+          <td data-label="Projected" data-projected="{{ t.projected }}">{{ t.projected }}</td>
+          {% else %}
+          <td data-label="Projected">—</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No tasks yet. They are created when the scope is approved.</p>
+  {% endfor %}
+  {% if roadmap_note %}<p class="alert alert-warn">Projected dates are unavailable: the schedule can't be worked out from these tasks.</p>{% endif %}
+</section>

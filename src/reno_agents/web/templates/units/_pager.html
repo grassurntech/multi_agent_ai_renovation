@@ -1,0 +1,8 @@
+{# Previous/next links for a paged list. Needs ``pager`` (web/paging.Pager). #}
+{% if pager.pages > 1 or pager.page > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if pager.prev_url %}<a class="btn btn-ghost btn-sm" href="{{ pager.prev_url }}" rel="prev">Previous</a>{% else %}<span></span>{% endif %}
+  <span class="muted">Page {{ pager.page }} of {{ pager.pages }} · {{ pager.total }} unit{{ "" if pager.total == 1 else "s" }}</span>
+  {% if pager.next_url %}<a class="btn btn-ghost btn-sm" href="{{ pager.next_url }}" rel="next">Next</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}

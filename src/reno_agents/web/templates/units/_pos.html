@@ -1,0 +1,26 @@
+<section class="card unit-section" id="sec-pos" aria-labelledby="h-pos">
+  <h2 id="h-pos">Purchase orders</h2>
+  {% if po_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Supplier</th><th scope="col">Status</th><th scope="col" class="num">Lines</th><th scope="col" class="num">Total</th><th scope="col">Delivery</th><th scope="col"><span class="visually-hidden">Open</span></th></tr>
+      </thead>
+      <tbody>
+        {% for po in po_rows %}
+        <tr>
+          <td data-label="Supplier">{{ po.supplier }}</td>
+          <td data-label="Status"><span class="tag{% if po.status == "draft" %} warn{% else %} teal{% endif %}">{{ po.status }}</span>{% if po.signed_by %} <span class="muted small">signed by {{ po.signed_by }}</span>{% endif %}</td>
+          <td data-label="Lines" class="num">{{ po.lines }}</td>
+          <td data-label="Total" class="num">{{ po.total }}</td>
+          <td data-label="Delivery">{{ po.expected_delivery }}</td>
+          <td><a href="/units/{{ unit.id }}/pos/{{ po.id }}">Open</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No purchase orders yet.</p>
+  {% endif %}
+</section>
