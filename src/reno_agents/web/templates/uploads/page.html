@@ -2,7 +2,7 @@
 {% block title %}Upload{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ static_url('uploads.css') }}">
-{% if unit %}<script src="{{ static_url('upload.js') }}" defer></script>{% endif %}
+{% if unit and not closed %}<script src="{{ static_url('upload.js') }}" defer></script>{% endif %}
 {% endblock %}
 {% block content %}
 <h1>Upload photos and videos</h1>
@@ -26,6 +26,9 @@
   <span class="badge stage-{{ unit.stage }}">{{ unit.stage|replace("_", " ") }}</span>
   <a href="/upload">Change unit</a>
 </p>
+{% if closed %}
+<p class="card">QA has already passed for this unit, so no more photos or videos can be added.</p>
+{% else %}
 <form id="upload-form" class="card stack" method="post"
       action="/units/{{ unit.id }}/media?csrf_token={{ csrf_token|urlencode }}"
       enctype="multipart/form-data"
@@ -63,5 +66,6 @@
     <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
   </div>
 </form>
+{% endif %}
 {% endif %}
 {% endblock %}

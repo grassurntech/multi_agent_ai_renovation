@@ -572,11 +572,6 @@ def test_media_download_name_and_type_never_come_from_the_upload(
 # --- stage: evidence after the decision --------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AINJ-8: uploads have no stage gate: any field inspector can add 'after' photos "
-    "to a unit QA already passed, and the leasing view shows them at once",
-)
 def test_after_photos_cannot_be_added_once_qa_has_passed(
     client: TestClient,  # noqa: F811
     login_as: LoginAs,  # noqa: F811

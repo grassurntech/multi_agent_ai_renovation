@@ -51,6 +51,10 @@ PHASE_LABELS = (
     ("after", "After work"),
 )
 _PHASE_BY_STAGE = {Stage.IN_PROGRESS.value: "progress"}
+# Media is closed once QA has passed. ``qa_review`` stays open on purpose: a "needs evidence" report
+# is answered by adding photos and re-running QA, and a failed review sends the unit back to
+# ``in_progress`` for rework (new after photos).
+CLOSED_STAGES = frozenset({Stage.READY_TO_LEASE.value})
 LIST_LIMIT = 500
 
 
@@ -99,6 +103,7 @@ def upload_page(
         "uploads/page.html",
         {
             "unit": unit,
+            "closed": unit is not None and unit.stage in CLOSED_STAGES,
             "units": units,
             "rooms": ROOMS,
             "phases": PHASE_LABELS,
@@ -216,6 +221,13 @@ async def upload_media(
     s: Session = DB,
 ) -> Response:
     """Store the files of one multipart request. The answer is a row for each file."""
+    if unit.stage in CLOSED_STAGES:
+        # QA passed: the record is closed, and /leasing shows its media at once. Nothing is read.
+        return error_response(
+            request,
+            409,
+            "QA has already passed for this unit, so no more photos or videos can be added.",
+        )
     settings: Settings = request.app.state.settings
     store: MediaStore = request.app.state.store
     boundary = _boundary(request)
