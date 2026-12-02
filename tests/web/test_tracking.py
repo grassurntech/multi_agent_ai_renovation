@@ -821,3 +821,96 @@ def test_page_buttons_name_what_they_act_on(
     page = client.get(f"/units/{planned.unit_id}/tracking").text
     assert 'aria-label="Save task:' in page
     assert 'aria-label="Record cost:' in page
+
+
+# --- review round 2 -----------------------------------------------------------------------------
+
+
+def test_every_state_changing_route_takes_the_unit_lock_before_the_service(
+    client: TestClient,
+    live: tuple[User, PlannedUnit],
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite ignores ``FOR UPDATE``, so prove the order instead: lock first, then the service."""
+    from reno_agents.web.routes import changes, tracking
+
+    events: list[str] = []
+    real_lock = tracking.lock_unit
+
+    def lock(s: Session, unit: Unit) -> Unit:
+        events.append("lock")
+        return real_lock(s, unit)
+
+    monkeypatch.setattr(tracking, "lock_unit", lock)
+    monkeypatch.setattr(changes, "lock_unit", lock)
+    for module, name in (
+        (tracking, "set_task_status"),
+        (tracking, "record_cost"),
+        (tracking, "record_invoice"),
+        (tracking, "mark_work_complete"),
+        (changes, "submit_change_request"),
+    ):
+        real = getattr(module, name)
+
+        def wrapped(*a: object, _real: object = real, _name: str = name, **k: object) -> object:
+            events.append(_name)
+            return _real(*a, **k)  # type: ignore[operator]
+
+        monkeypatch.setattr(module, name, wrapped)
+
+    _pm, planned = live
+    task = task_ids(factory, planned.unit_id)[0]
+    add_after_media(factory, planned.unit_id, "Kitchen", "Living")
+    u = planned.unit_id
+    line = planned.lines["paint"]
+    big = {
+        "issue_id": "", "room": "Kitchen", "description": "Extra", "group": "", "task_code": "",
+        "qty": "1", "qty_unit": "each", "tier": "medium", "estimate": "100",
+    }  # fmt: skip
+    posts = [
+        (f"/units/{u}/tasks/{task}/status", {"status": "in_progress", "remaining_hours": "1"}),
+        (f"/units/{u}/lines/{line}/cost", {"kind": "labor", "amount": "5", "invoice_ref": ""}),
+        (
+            f"/units/{u}/invoices",
+            {"invoice_ref": "I-1", "kind": "labor", "total": "5", f"split_{line}": "5"},
+        ),
+        (f"/units/{u}/changes", big),
+        (f"/units/{u}/complete", {}),
+    ]
+    for path, form in posts:
+        assert post_form(client, path, form).status_code in (303, 409, 422), path
+    services = [e for e in events if e != "lock"]
+    assert services == [
+        "set_task_status", "record_cost", "record_invoice", "submit_change_request",
+        "mark_work_complete",
+    ]  # fmt: skip
+    # each service call is directly preceded by a lock
+    for i, event in enumerate(events):
+        if event != "lock":
+            assert events[i - 1] == "lock", events
+
+
+def test_a_cost_double_click_is_caught_even_when_the_reference_is_normalised(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    _pm, planned = live
+    line = planned.lines["paint"]
+    path = f"/units/{planned.unit_id}/lines/{line}/cost"
+    form = {"kind": "labor", "amount": "9.00", "invoice_ref": "INV  0042"}  # inner spaces collapse
+    assert post_form(client, path, form).status_code == 303
+    assert post_form(client, path, form).status_code == 409
+    assert len(_costs(factory, line)) == 1
+
+
+def test_hours_over_the_cap_say_so(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    _pm, planned = live
+    task = task_ids(factory, planned.unit_id)[0]
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/tasks/{task}/status",
+        {"status": "in_progress", "remaining_hours": "100000"},
+    )
+    assert resp.status_code == 422 and "more than 10000" in resp.text

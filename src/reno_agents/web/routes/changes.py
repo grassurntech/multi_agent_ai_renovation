@@ -40,6 +40,7 @@ from reno_agents.web.unit_view import label
 router = APIRouter()
 
 DESCRIPTION_MAX = 300
+CLIP = 400  # how much of an over-long description is shown back
 NOT_IN_PROGRESS = (
     "Change requests are only for a unit in progress, and this one isn't. Reload to see where "
     "it stands."
@@ -94,7 +95,11 @@ def _form_context(s: Session, unit: Unit, settings: Settings, values: Values) ->
 
 
 def _check(
-    values: Values, ref: Reference, issue_ids: set[str], today_groups: dict[str, str]
+    values: Values,
+    ref: Reference,
+    issue_ids: set[str],
+    today_groups: dict[str, str],
+    full_description: str,
 ) -> ChangeLine | None:
     """The line the form describes, or ``None`` with ``values.errors`` filled in."""
     errors = values.errors
@@ -104,7 +109,7 @@ def _check(
     room = values.room.strip()
     if not issue_id and room not in ROOMS:
         errors["room"] = "Choose a room. It is required when no issue is selected."
-    description = " ".join(values.description.split())
+    description = " ".join(full_description.split())
     if not description:
         errors["description"] = "Describe the extra work."
     elif len(description) > DESCRIPTION_MAX:
@@ -181,7 +186,7 @@ def create_change(
     unit_id: str,
     issue_id: str = Form(default="", max_length=64),
     room: str = Form(default="", max_length=60),
-    description: str = Form(default="", max_length=2000),
+    description: str = Form(default=""),
     group: str = Form(default="", max_length=80),
     task_code: str = Form(default="", max_length=80),
     qty: str = Form(default="", max_length=30),
@@ -203,8 +208,10 @@ def create_change(
         s.scalars(select(Issue.id).where(Issue.unit_id == unit.id, Issue.removed.is_(False)))
     )
     groups = {name.casefold(): name for name in ref.catalog.groups(today)}
+    full_description = description
+    values.description = description[:CLIP]  # shown back if the form has errors; checked in full
     lock_unit(s, unit)  # two tabs submitting at once: one waits, then sees the pending request
-    line = _check(values, ref, issue_ids, groups)
+    line = _check(values, ref, issue_ids, groups, full_description)
     if line is not None:
         try:
             approval = submit_change_request(

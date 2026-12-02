@@ -45,6 +45,7 @@ from reno_agents.services.coordination import (
     COST_KINDS,
     MAX_REMAINING_HOURS,
     TASK_STATUSES,
+    _invoice_ref,  # the same normalisation the service stores
     link_procurement_line,
     mark_work_complete,
     record_cost,
@@ -129,7 +130,7 @@ def lock_unit(s: Session, unit: Unit) -> Unit:
     ).one()
 
 
-_HOURS = re.compile(r"(\d{1,5})(\.\d{1,6})?")
+_HOURS = re.compile(r"(\d{1,12})(\.\d{1,6})?")
 
 
 def parse_hours(raw: str, *, field: str = "hours left") -> Decimal:
@@ -349,9 +350,9 @@ def task_status(
     s: Session = DB,
 ) -> Response:
     unit = unit_for(unit_id, s)
-    task = owned(s, Task, task_id, unit.id)
     require_unit_pm(unit, user)
-    lock_unit(s, unit)
+    lock_unit(s, unit)  # first, so the task read below is the one the last request left
+    task = owned(s, Task, task_id, unit.id)
     hours = parse_hours(remaining_hours) if remaining_hours.strip() else None
     set_task_status(
         s,
@@ -401,11 +402,11 @@ def line_cost(
     s: Session = DB,
 ) -> Response:
     unit = unit_for(unit_id, s)
-    line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     cost = parse_money(amount, field="amount")
-    lock_unit(s, unit)
-    if _just_recorded(s, line.id, kind.strip(), cost, invoice_ref.strip() or None, user.id):
+    lock_unit(s, unit)  # before the line is read, so its status is current
+    line = owned(s, ScopeLine, line_id, unit.id)
+    if _just_recorded(s, line.id, kind.strip(), cost, _invoice_ref(invoice_ref), user.id):
         return problem(
             request,
             409,

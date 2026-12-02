@@ -309,3 +309,15 @@ def test_missing_room_shows_the_field_error(
     resp = post_form(client, f"/units/{planned.unit_id}/changes", _form(room="", issue_id=""))
     assert resp.status_code == 422
     assert 'id="ch-room-err"' in resp.text and "Choose a room" in resp.text
+
+
+def test_a_very_long_description_still_shows_the_form_with_the_field_error(
+    client: TestClient, live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    resp = post_form(
+        client, f"/units/{planned.unit_id}/changes", _form(description="z" * 5000, room="Bath 1")
+    )
+    assert resp.status_code == 422
+    assert 'id="ch-desc-err"' in resp.text
+    assert "z" * 5000 not in resp.text  # only a clipped copy is shown back
