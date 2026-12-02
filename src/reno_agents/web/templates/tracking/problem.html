@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ unit.code }} · {{ "This unit changed" if status == 409 else "Check what you entered" }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('tracking.css') }}">{% endblock %}
+{% block content %}
+<div class="trk-problem">
+  <p class="eyebrow">{{ unit.code }}</p>
+  <h1>{{ "This unit changed" if status == 409 else "Check what you entered" }}</h1>
+  <p class="alert {{ 'alert-warn' if status == 409 else 'alert-error' }}" role="alert">{{ message }}</p>
+  <p class="trk-links">
+    {% for text, href in links %}<a class="btn {{ 'btn-teal' if loop.first else 'btn-ghost' }}" href="{{ href }}">{{ text }}</a> {% endfor %}
+  </p>
+</div>
+{% endblock %}
