@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}New unit{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('uploads.css') }}">{% endblock %}
+{% block content %}
+<h1>New unit</h1>
+<form class="card stack form-narrow" method="post" action="/units">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+  <div class="field">
+    <label for="code">Unit code</label>
+    <input class="input" id="code" name="code" required maxlength="{{ code_max }}" value="{{ values.code }}" autocomplete="off">
+    <p class="hint">Short and unique, such as 2B or A-101.</p>
+  </div>
+  <div class="field">
+    <label for="label">Label</label>
+    <input class="input" id="label" name="label" required maxlength="{{ label_max }}" value="{{ values.label }}" autocomplete="off">
+    <p class="hint">The address or floor, so people can tell units apart.</p>
+  </div>
+  {% if pm_choices %}
+  <div class="field">
+    <label for="pm_user_id">Project manager</label>
+    <select id="pm_user_id" name="pm_user_id">
+      <option value="">No project manager yet</option>
+      {% for pm in pm_choices %}
+      <option value="{{ pm.id }}"{% if pm.id == values.pm_user_id %} selected{% endif %}>{{ pm.display_name }} ({{ pm.email }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <button class="btn btn-primary btn-block" type="submit">Create unit</button>
+</form>
+{% endblock %}

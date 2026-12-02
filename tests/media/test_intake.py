@@ -3,6 +3,7 @@
 import io
 import json
 import subprocess
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -254,6 +255,10 @@ def test_sha256_is_of_stored_bytes(
         ("Kitchen", "Kitchen"),
         ("  bath 1 ", "Bath 1"),
         ("Garage", "Other"),
+        ("living room", "Living"),  # TD-017: a trailing "room" is dropped before matching
+        (" Kitchen  Room ", "Kitchen"),
+        ("Garage room", "Other"),
+        ("room", "Other"),
         ("x" * 200, "Other"),
         (None, None),
         ("   ", None),
@@ -469,7 +474,9 @@ def test_duplicate_race_returns_existing_row(
     real = intake._existing
     misses = iter([None])
     monkeypatch.setattr(
-        intake, "_existing", lambda s, unit_id, sha: next(misses, real(s, unit_id, sha))
+        intake,
+        "_existing",
+        lambda s, unit_id, sha, phase: next(misses, real(s, unit_id, sha, phase)),
     )
 
     again = _ingest(session, store, unit, settings, _fx("photo_gps.jpg"))
@@ -500,3 +507,186 @@ def test_stored_files_are_readable_by_other_users(tmp_path: Path) -> None:
     store = LocalMediaStore(tmp_path / "root")
     store.put("u/m.jpg", b"x")
     assert store.local_path("u/m.jpg").stat().st_mode & 0o044 == 0o044
+
+
+# --- Phase 3: dedupe per phase, ICC profiles, one decode at a time (TD-009, F-4/ADV2-L3) -----
+
+
+def _ingest_phase(
+    s: Session, store: MediaStore, unit: Unit, settings: Settings, data: bytes, phase: str
+) -> Media:
+    return ingest_file(
+        s, store, unit_id=unit.id, filename="f.jpg", data=data, phase=phase, room="Kitchen",
+        uploader_id=None, settings=settings,
+    )  # fmt: skip
+
+
+def test_same_bytes_as_before_and_after_gives_two_rows(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    before = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "before")
+    after = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "after")
+    again = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "after")
+    assert (before.phase, after.phase) == ("before", "after")
+    assert after.id != before.id and again.id == after.id
+    assert after.storage_key == before.storage_key and after.sha256 == before.sha256
+    assert _count(session) == 2
+    assert len(list(settings.media_root.rglob("*.jpg"))) == 1  # the bytes are stored once
+
+
+def test_failed_insert_of_a_shared_key_keeps_the_file(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The after row borrows the before row's file: losing its insert must not delete that file."""
+    from reno_agents.media import intake
+
+    before = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "before")
+    monkeypatch.setattr(intake, "_existing", lambda *a: None)  # never sees the winner
+
+    def boom(obj: object) -> None:
+        raise RuntimeError("insert failed")
+
+    monkeypatch.setattr(session, "add", boom)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "after")
+    assert store.local_path(before.storage_key).exists()
+
+
+def test_after_upload_race_returns_the_winning_after_row(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reno_agents.media import intake
+
+    before = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "before")
+    after = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "after")
+    real = intake._existing
+    misses = iter([None])
+    monkeypatch.setattr(
+        intake,
+        "_existing",
+        lambda s, unit_id, sha, phase: next(misses, real(s, unit_id, sha, phase)),
+    )
+    again = _ingest_phase(session, store, unit, settings, _fx("photo_gps.jpg"), "after")
+    assert again.id == after.id
+    assert store.local_path(before.storage_key).exists()  # the shared file survives the race
+    assert _count(session) == 2
+
+
+def _icc(space: str = "sRGB") -> bytes:
+    from PIL import ImageCms
+
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile(space)).tobytes()  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_icc_profile_kept(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings, fmt: str
+) -> None:
+    """The colour profile is colour, not metadata: dropping it shifts colours (TD-009)."""
+    icc = _icc()
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12), (200, 30, 40)).save(buf, format=fmt, icc_profile=icc)
+    m = _ingest(session, store, unit, settings, buf.getvalue())
+    stored = Image.open(io.BytesIO(store.get(m.storage_key)))
+    assert stored.info.get("icc_profile") == icc
+    assert len(stored.getexif()) == 0
+
+
+def test_icc_profile_of_another_colour_space_is_dropped(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    """A profile that doesn't describe the stored pixels (here Lab on RGB) would mis-colour them."""
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12), (1, 2, 3)).save(buf, format="JPEG", icc_profile=_icc("LAB"))
+    m = _ingest(session, store, unit, settings, buf.getvalue())
+    assert "icc_profile" not in Image.open(io.BytesIO(store.get(m.storage_key))).info
+
+
+def test_unparseable_icc_profile_is_dropped(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12)).save(buf, format="JPEG", icc_profile=b"not a profile " * 20)
+    m = _ingest(session, store, unit, settings, buf.getvalue())
+    assert "icc_profile" not in Image.open(io.BytesIO(store.get(m.storage_key))).info
+
+
+def test_oversized_icc_profile_is_dropped(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reno_agents.media import intake
+
+    monkeypatch.setattr(intake, "ICC_MAX_BYTES", 100)
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12)).save(buf, format="JPEG", icc_profile=_icc())
+    m = _ingest(session, store, unit, settings, buf.getvalue())
+    assert "icc_profile" not in Image.open(io.BytesIO(store.get(m.storage_key))).info
+
+
+def test_photo_decode_holds_the_process_wide_lock(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One full-size decode at a time per process caps peak memory (TD-009)."""
+    from reno_agents.media import intake
+
+    real = intake.ImageOps.exif_transpose
+    held: list[bool] = []
+
+    def spy(img: Image.Image) -> Image.Image:
+        held.append(intake.DECODE_LOCK.locked())
+        return real(img)
+
+    monkeypatch.setattr(intake.ImageOps, "exif_transpose", spy)
+    _ingest(session, store, unit, settings, _fx("photo_gps.jpg"))
+    assert held == [True]
+    assert not intake.DECODE_LOCK.locked()
+
+
+def test_photo_decodes_never_overlap(
+    store: LocalMediaStore, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from reno_agents.media import intake
+
+    real = intake.ImageOps.exif_transpose
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def slow(img: Image.Image) -> Image.Image:
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+        with guard:
+            active -= 1
+        return real(img)
+
+    monkeypatch.setattr(intake.ImageOps, "exif_transpose", slow)
+    data = _fx("photo_gps.jpg")
+    threads = [
+        threading.Thread(target=intake._clean_photo, args=(data, "image/jpeg")) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1

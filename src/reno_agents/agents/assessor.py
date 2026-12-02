@@ -45,7 +45,9 @@ class AssessorIssueOut(BaseModel):
     category: IssueCategory
     description: str = Field(max_length=500)
     severity: Severity
-    est_quantity: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # No ``gt=0`` here: it becomes ``exclusiveMinimum`` in the JSON schema, which google-genai
+    # refuses to send to Gemini. ``services.assessment`` drops a non-positive quantity instead.
+    est_quantity: Decimal | None = Field(default=None, allow_inf_nan=False)
     quantity_unit: str | None
     confidence: float = Field(ge=0, le=1)
     evidence: list[EvidenceOut] = Field(min_length=1)

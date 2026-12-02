@@ -1,5 +1,12 @@
 """The background worker: a handler registry, one-job steps, and the ``reno-worker`` loop.
 
+Each tick (``run_once``) runs three steps, each failing on its own without stopping the next:
+
+1. ``maybe_enqueue_daily``: the day's ``daily_run`` and ``sweep_media`` (only when
+   ``WorkerContext.schedule`` is on, as in the production context);
+2. ``send_outbox``: pending emails, sent after the commit that queued them;
+3. requeue stale jobs, claim one and run its handler inside a ``heartbeat`` (TD-006).
+
 Handlers live in ``reno_agents.services`` modules and register themselves with
 ``@register(kind)``. ``main()`` imports every module in that package (``load_handlers``), so a new
 handler never needs an edit here. Importing this module registers nothing.
@@ -18,8 +25,9 @@ import signal
 import socket
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
+from functools import partial
 from types import FrameType
 from typing import TYPE_CHECKING
 
@@ -30,8 +38,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.config import Settings, get_settings
 from reno_agents.db.base import make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job
+from reno_agents.jobs.heartbeat import RUNTIME_FACTOR, heartbeat
 from reno_agents.jobs.queue import ClaimLost, claim_next, complete, fail, requeue_stale
+from reno_agents.jobs.schedule import maybe_enqueue_daily
 from reno_agents.notify.base import LogNotifier, Notifier
+from reno_agents.notify.outbox import OutboxPause, send_outbox
+from reno_agents.timeutil import local_today
 
 if TYPE_CHECKING:
     from reno_agents.media.store import MediaStore
@@ -48,9 +60,23 @@ SQLITE_BUSY_TIMEOUT_S = 30.0
 class WorkerContext:
     settings: Settings
     store: MediaStore
-    ref: Reference
+    ref: Reference  # loaded at start-up; used where no admin upload is active
     notifier: Notifier
-    today: Callable[[], date]
+    today: Callable[[], date]  # the company's local date (``timeutil.local_today``)
+    # Enqueue the daily run each tick. Off by default so a test's worker never schedules model
+    # work on its own; ``default_context`` (the real worker) turns it on.
+    schedule: bool = False
+    # Sits out the outbox step for a while after the mail server fails (this process only).
+    outbox_pause: OutboxPause = field(default_factory=OutboxPause)
+
+    def reference(self, s: Session) -> Reference:
+        """The reference data in force now: an active admin upload wins over ``ref``.
+
+        Handlers call this (not ``ref``) so an upload takes effect without a worker restart.
+        """
+        from reno_agents.services.reference_admin import active_reference
+
+        return active_reference(s, self.settings, base=self.ref)
 
 
 Handler = Callable[[Session, Job, WorkerContext], None]
@@ -104,17 +130,21 @@ def make_worker_engine(url: str) -> Engine:
 
 
 def default_context() -> WorkerContext:
-    """The production context: real settings, local media store, reference data, log notifier."""
-    from reno_agents.media.store import LocalMediaStore
+    """The production context: real settings, the configured media store, reference data, SMTP
+    when ``smtp_host`` is set (else the log notifier), the local date, and the daily schedule."""
+    from reno_agents.media.factory import make_store
+    from reno_agents.notify.smtp import SmtpNotifier
     from reno_agents.reference import load_reference
 
     settings = get_settings()
+    notifier: Notifier = SmtpNotifier(settings) if settings.smtp_host else LogNotifier()
     return WorkerContext(
         settings=settings,
-        store=LocalMediaStore(settings.media_root),
+        store=make_store(settings),
         ref=load_reference(settings),
-        notifier=LogNotifier(),
-        today=date.today,
+        notifier=notifier,
+        today=partial(local_today, settings),
+        schedule=True,
     )
 
 
@@ -143,12 +173,25 @@ def run_once(
     worker_id: str,
     now: Callable[[], datetime] = utcnow,
 ) -> bool:
-    """Requeue stale jobs, claim one, and run it. Returns whether a job was claimed.
+    """One tick: schedule, send the outbox, then requeue stale jobs, claim one and run it.
 
-    The handler's writes and the ``done`` mark commit together. If the handler raises, its writes
-    roll back and the job is failed with backoff. An unknown kind fails without retry. If the
-    claim went stale meanwhile (another worker re-claimed the job), everything rolls back.
+    Returns whether a job was claimed. A failure of the schedule or outbox step is logged and
+    does not stop the claim (SMTP being down never stops jobs).
+
+    The handler runs inside a ``heartbeat``. Its writes and the ``done`` mark commit together.
+    If the handler raises, its writes roll back and the job is failed with backoff. An unknown
+    kind fails without retry. If the claim went stale meanwhile (another worker re-claimed the
+    job), everything rolls back.
     """
+    if ctx.schedule:
+        _step("schedule", lambda: _schedule(factory, ctx, now()))
+    _step(
+        "outbox",
+        lambda: send_outbox(
+            factory, ctx.notifier, now=now(), settings=ctx.settings, pause=ctx.outbox_pause
+        ),
+    )
+
     with factory() as s:
         stale = requeue_stale(s, now(), ctx.settings.job_stale_after_s)
         s.commit()
@@ -173,22 +216,48 @@ def run_once(
             _record_failure(s, job, f"no handler registered for kind {kind!r}", now(), retry=False)
             return True
 
-        try:
-            handler(s, job, ctx)
-            complete(s, job, now())
-            s.commit()
-        except ClaimLost:
-            s.rollback()
-            log.warning("job id=%s kind=%s claim lost; its writes were discarded", job_id, kind)
-            return True
-        except Exception as exc:
-            s.rollback()
-            log.warning("job id=%s kind=%s raised %s", job_id, kind, type(exc).__name__)
-            _record_failure(s, job, f"{type(exc).__name__}: {exc}", now(), retry=True)
-            return True
+        # Everything that may hold the write lock stays inside the heartbeat, so the beat thread
+        # is never left waiting on a lock when the block exits.
+        with heartbeat(
+            factory,
+            job_id,
+            ctx.settings.job_heartbeat_s,
+            attempts=job.attempts,
+            locked_by=job.locked_by,
+            max_s=ctx.settings.job_stale_after_s * RUNTIME_FACTOR,
+        ):
+            try:
+                handler(s, job, ctx)
+                complete(s, job, now())
+                s.commit()
+            except ClaimLost:
+                s.rollback()
+                log.warning("job id=%s kind=%s claim lost; its writes were discarded", job_id, kind)
+                return True
+            except Exception as exc:
+                s.rollback()
+                log.warning("job id=%s kind=%s raised %s", job_id, kind, type(exc).__name__)
+                _record_failure(s, job, f"{type(exc).__name__}: {exc}", now(), retry=True)
+                return True
 
         log.info("job id=%s kind=%s status=done", job_id, kind)
         return True
+
+
+def _step(name: str, fn: Callable[[], object]) -> None:
+    """Run one tick step; a failure is logged (type only) and the tick goes on."""
+    try:
+        fn()
+    except Exception as exc:
+        log.error("worker %s step failed: %s", name, type(exc).__name__)
+
+
+def _schedule(factory: sessionmaker[Session], ctx: WorkerContext, at: datetime) -> None:
+    with factory() as s:
+        job = maybe_enqueue_daily(s, now=at, settings=ctx.settings)
+        s.commit()
+        if job is not None:
+            log.info("job id=%s kind=%s scheduled", job.id, job.kind)
 
 
 def serve(
@@ -216,7 +285,7 @@ def main() -> None:
     settings = get_settings()
     load_handlers()
     ctx = default_context()
-    engine = make_worker_engine(settings.database_url)
+    engine = make_worker_engine(settings.effective_database_url)
     factory = make_session_factory(engine)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()

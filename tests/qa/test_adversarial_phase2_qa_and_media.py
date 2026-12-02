@@ -44,7 +44,7 @@ from test_qa_review import (  # noqa: E402,F401  (fixtures are used by name)
 from reno_agents.config import Settings  # noqa: E402
 from reno_agents.db.models import Baseline, Media, QaReport, Unit  # noqa: E402
 from reno_agents.domain.enums import Event, LineVerdict, QaResult, Stage  # noqa: E402
-from reno_agents.domain.lifecycle import TransitionContext  # noqa: E402
+from reno_agents.domain.lifecycle import InvalidTransition, TransitionContext  # noqa: E402
 from reno_agents.media import video  # noqa: E402
 from reno_agents.media.intake import ingest_file  # noqa: E402
 from reno_agents.media.store import LocalMediaStore  # noqa: E402
@@ -101,10 +101,6 @@ def test_qa_rows_keep_their_column_count_with_hostile_text(
     assert issue_row.count("|") == 2, issue_row  # id | room | description
 
 
-@_xfail(
-    "ADV2-M1 residual",
-    "columns are fixed ('|' becomes '/'), but a field label typed inside a description is kept",
-)
 def test_qa_line_row_has_one_installed_label_with_hostile_text(
     session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
 ) -> None:
@@ -171,38 +167,42 @@ def test_other_units_real_ids_and_spelling_tricks_are_ignored(
 # --- ADV2-L1/L2: decide_qa note and flag guards -------------------------------------------------
 
 
-@_xfail("ADV2-L1", "an invisible-only note satisfies 'passing a flagged report needs a note'")
 @pytest.mark.parametrize("note", ["​", "⁠‍", "﻿", "⠀"])
 def test_invisible_note_cannot_pass_flagged_report(
-    session: Session, world: World, flagged: QaReport, note: str
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference, note: str
 ) -> None:
     with pytest.raises(ValueError, match="note"):
         decide_qa(
-            session, world.unit.id, reviewer_id=world.reviewer.id, passed=True, note=note,
-            today=TODAY,
+            session, world.unit.id, report_id=flagged.id, reviewer_id=world.reviewer.id,
+            passed=True, note=note, today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
 
 
-def test_passed_flag_must_be_a_bool(session: Session, world: World, flagged: QaReport) -> None:
+def test_passed_flag_must_be_a_bool(
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
+) -> None:
     with pytest.raises((TypeError, ValueError)):
         decide_qa(
-            session, world.unit.id, reviewer_id=world.reviewer.id,
+            session, world.unit.id, report_id=flagged.id, reviewer_id=world.reviewer.id,
             passed="false",  # type: ignore[arg-type]
-            note="looked at it", today=TODAY,
+            note="looked at it", today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
     session.refresh(world.unit)
     assert world.unit.stage == Stage.QA_REVIEW.value
 
 
 def test_pm_with_reviewer_role_and_no_assignment_cannot_self_review(
-    session: Session, world: World, flagged: QaReport
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
 ) -> None:
     w = world
     w.pm.roles = ["qa_reviewer", "pm", "asset_manager"]
     w.unit.pm_user_id = None
     session.flush()
     with pytest.raises(PermissionError):
-        decide_qa(session, w.unit.id, reviewer_id=w.pm.id, passed=False, note=None, today=TODAY)
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=w.pm.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
 
 
 # --- ADV2-M2: rooms from intake can never match issue rooms -------------------------------------
@@ -237,7 +237,6 @@ def in_progress(session: Session, store: LocalMediaStore) -> tuple[Unit, str]:
     return unit, pm.id
 
 
-@_xfail("ADV2-M2", "normalize_room maps 'Living room' to 'Other', so the guard never passes")
 def test_after_media_through_intake_can_complete_a_free_text_room(
     session: Session,
     store: LocalMediaStore,
@@ -280,7 +279,6 @@ def test_control_room_from_fixed_list_completes(
 # --- ADV2-L3: the same bytes uploaded as 'after' come back as the 'before' row -----------------
 
 
-@_xfail("ADV2-L3", "media dedupe is per unit, not per phase: an 'after' upload returns 'before'")
 def test_same_file_as_before_and_after_is_recorded_as_after(
     session: Session, store: LocalMediaStore, settings: Settings, in_progress: tuple[Unit, str]
 ) -> None:
@@ -297,7 +295,6 @@ def test_same_file_as_before_and_after_is_recorded_as_after(
 # --- ADV2-L4: set_installed_item has no actor -------------------------------------------------
 
 
-@_xfail("ADV2-L4", "set_installed_item (QA's 'recorded swap') takes no actor: no PM check/audit")
 def test_recording_a_swap_needs_the_units_pm() -> None:
     for fn in (coordination.set_installed_item, coordination.set_task_status):
         params = inspect.signature(fn).parameters
@@ -318,13 +315,12 @@ def _capture(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return calls
 
 
-@_xfail("ADV2-M3", "-map 0:v -c copy keeps every video stream byte-for-byte (cover art/MJPEG EXIF)")
 def test_strip_keeps_only_one_real_video_stream(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = _capture(monkeypatch)
     with pytest.raises(video.MediaRejected):
-        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4")
+        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4", codec="h264")
     args = calls[0]
     maps = [args[i + 1] for i, a in enumerate(args) if a == "-map"]
     # "0:v" also selects attached pictures (cover art / thumbnails, JPEG with EXIF) and every
@@ -333,13 +329,12 @@ def test_strip_keeps_only_one_real_video_stream(
     assert any(m in ("0:V:0", "0:v:0") for m in maps)
 
 
-@_xfail("ADV2-L5", "no -protocol_whitelist/-f before -i: input demuxer chosen by probing")
 def test_ffmpeg_inputs_pin_format_and_protocols(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = _capture(monkeypatch)
     with pytest.raises(video.MediaRejected):
-        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4")
+        video.strip_video_metadata(tmp_path / "in.mp4", tmp_path / "out.mp4", codec="h264")
     with pytest.raises(video.MediaRejected):
         video.probe(tmp_path / "in.mp4")
     for args in calls:
@@ -347,11 +342,11 @@ def test_ffmpeg_inputs_pin_format_and_protocols(
         assert "-protocol_whitelist" in head or "-f" in head, args
 
 
-@_xfail("ADV2-L6", "per-video ffmpeg time (61 x 120 s) exceeds job_stale_after_s (900 s)")
 def test_worst_case_frame_extraction_fits_inside_the_stale_window() -> None:
-    s = Settings()
-    worst = video.TIMEOUT_S * (1 + s.max_frames_per_video)  # scene pass + one grab per frame
-    assert worst <= s.job_stale_after_s
+    # Phase 3: the scene pass and every grab share one deadline, each ffmpeg call is cut off at
+    # it, so the worst case is the budget itself, whatever max_frames_per_video is.
+    for s in (Settings(), Settings(job_stale_after_s=60, max_frames_per_video=500)):
+        assert video.frame_budget_s(s.job_stale_after_s) <= s.job_stale_after_s / 3
 
 
 # --- held: lying model can't move the stage or store money ------------------------------------
@@ -383,7 +378,6 @@ def test_all_done_answer_cannot_move_past_qa_review(
 # --- ADV2-L7: the reviewer can't name the report they decided on ------------------------------
 
 
-@_xfail("ADV2-L7", "decide_qa applies to the newest pending report, not the one reviewed")
 def test_fail_decision_is_bound_to_the_report_the_reviewer_saw(
     session: Session,
     world: World,
@@ -399,10 +393,13 @@ def test_fail_decision_is_bound_to_the_report_the_reviewer_saw(
     model_override(all_done(w))
     rerun = run_qa(session, store, w.unit.id, settings=settings, ref=ref)
     assert rerun.result == QaResult.PASS_.value
-    decide_qa(
-        session, w.unit.id, reviewer_id=w.reviewer.id, passed=False, note="see report",
-        today=TODAY,
-    )  # fmt: skip
+    # The fail names the report the reviewer saw; it was superseded, so nothing lands on the
+    # clean re-run (ADV2-L7 fixed in phase 3 Task 6: the reviewer must reload).
+    with pytest.raises(InvalidTransition, match="the QA report changed; reload"):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=w.reviewer.id, passed=False,
+            note="see report", today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
     session.refresh(flagged)
-    # The fail lands on the clean re-run: no rework task for the lines the reviewer saw.
-    assert flagged.decision == "failed"
+    session.refresh(rerun)
+    assert (flagged.decision, rerun.decision) == ("superseded", "pending")

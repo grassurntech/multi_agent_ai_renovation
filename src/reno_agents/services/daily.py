@@ -4,17 +4,21 @@ Once a day (a named lock plus the ``daily_summaries`` row for the date) it:
 
 1. projects each in-progress unit's finish (``project_finish`` over the open tasks) and spend
    (per approved line: the actual if the line is done, else ``max(actual, approved total)``);
-2. evaluates the escalation rules and sends each new or worse escalation to the unit's PM, on its
-   own message, recording it in ``escalations_sent``;
-3. sends one portfolio summary to every active asset manager and PM. Its figures are rendered here
-   from the database; the model writes only the highlights paragraph.
+2. evaluates the escalation rules and queues each new or worse escalation for the unit's PM, or,
+   when the unit has no active PM, for every active asset manager (TD-015), recording it in
+   ``escalations_sent``;
+3. queues one portfolio summary for every active asset manager and PM. Its figures are rendered
+   here from the database; the model writes only the highlights paragraph.
+
+Messages are **queued** in the outbox (``notify.outbox.queue_message``), one row per recipient, in
+the same transaction as the summary row and the ``escalations_sent`` records. The worker sends
+them after commit and retries them with backoff, so SMTP being down never fails the run, a failed
+commit sends nothing, and a retried run never repeats a message (dedupe keys ``summary:<date>``
+and ``esc:<unit>:<kind>:<key>:<magnitude>``).
 
 Order of work (SQLite holds the write lock from the first flush until the worker commits): read
 everything, call the model (with a timeout), then write and flush the summary, check that the job
-still holds its claim, and send last. The summary goes first: if it cannot be sent the run raises
-with nothing sent, the worker rolls back and the job retries under the same lock holder (the job
-id). Each escalation is then sent on its own and recorded only once its send succeeded, so one
-rejected address neither stops the others nor repeats them.
+still holds its claim (``before_send``), and queue last.
 
 These functions flush but never commit, except ``try_acquire``, which commits the lock at once so
 other workers see it; the lock survives a rollback of the run.
@@ -24,9 +28,9 @@ import asyncio
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
@@ -59,7 +63,7 @@ from reno_agents.domain.enums import EscalationKind, Stage
 from reno_agents.jobs.locks import try_acquire
 from reno_agents.jobs.queue import ClaimLost
 from reno_agents.jobs.worker import WorkerContext, register
-from reno_agents.notify.base import Notifier
+from reno_agents.notify.outbox import check_address, queue_message
 from reno_agents.services.planning import AM_ROLE, PM_ROLE, clean_text
 
 log = logging.getLogger(__name__)
@@ -73,6 +77,7 @@ FINISH_UNAVAILABLE = "finish unavailable"
 SUMMARY_TIMEOUT_S = 300.0
 SUMMARY_SUBJECT = "[Reno] Daily summary {date}"
 ESCALATION_SUBJECT = "[Reno] {code}: {kind}"
+NO_PM_NOTE = "No active PM is assigned to this unit, so this goes to the asset managers."
 
 _LIVE_LINE = ("approved", "done")
 _ZERO = to_money(Decimal("0"))
@@ -95,6 +100,7 @@ class _UnitDay:
     reasons: list[str] = field(default_factory=list)
     to_send: list[tuple[Escalation, str]] = field(default_factory=list)  # (escalation, body)
     pm_email: str | None = None
+    baseline_version: int = 0
 
 
 # --- projections ----------------------------------------------------------------------------------
@@ -156,17 +162,16 @@ def daily_run(
     s: Session,
     *,
     today: date,
-    notifier: Notifier,
     settings: Settings,
     holder: str,
     before_send: Callable[[], None] | None = None,
 ) -> DailySummary | None:
-    """Run today's projections, escalations and summary once. ``None`` if already done or held.
+    """Run ``today``'s projections, escalations and summary once. ``None`` if done or held.
 
     ``holder`` must be stable across retries of one run (the job id): a retry takes its own lock
     back, while any other holder is refused until the lock expires. ``before_send`` runs after the
-    writes are flushed and before the first message; the job handler uses it to confirm the job
-    is still this worker's (it raises ``ClaimLost`` otherwise, and nothing is sent).
+    summary is flushed and before the first message is queued; the job handler uses it to confirm
+    the job is still this worker's (it raises ``ClaimLost`` otherwise, and nothing is queued).
     """
     if not try_acquire(s, f"daily:{today.isoformat()}", holder, LOCK_TTL_S):
         return None
@@ -191,37 +196,59 @@ def daily_run(
         before_send()
 
     recipients = _summary_recipients(s)
-    if recipients:
-        notifier.send(recipients, SUMMARY_SUBJECT.format(date=today.isoformat()), body)
-    sent = failed = 0
+    queue_message(
+        s,
+        recipients,
+        SUMMARY_SUBJECT.format(date=today.isoformat()),
+        body,
+        dedupe_key=f"summary:{today.isoformat()}",
+    )
+    asset_managers = _active_with_role(s, AM_ROLE)
+    queued = unrouted = 0
     now = utcnow()
     for day in days:
-        if day.pm_email is None:
-            continue
+        to = [day.pm_email] if day.pm_email is not None else asset_managers
         for e, text in day.to_send:
-            subject = ESCALATION_SUBJECT.format(code=day.code, kind=e.kind.value)
-            try:
-                notifier.send([day.pm_email], subject, text)
-            except Exception as exc:  # one bad address must not stop or repeat the others
-                log.warning("daily run: escalation send failed: %s", type(exc).__name__)
-                failed += 1
+            if not to:
+                unrouted += 1  # no PM and no asset manager: shown in the summary only
                 continue
+            if day.pm_email is None:
+                text = f"{text}\n\n{NO_PM_NOTE}"
+            queue_message(
+                s,
+                to,
+                ESCALATION_SUBJECT.format(code=day.code, kind=e.kind.value),
+                text,
+                dedupe_key=_escalation_key(day, e),
+            )
             _record_sent(s, day.unit.id, e, now)
-            sent += 1
+            queued += 1
     s.flush()
     log.info(
-        "daily run %s: %d escalation(s) sent, %d failed, summary to %d",
+        "daily run %s: %d escalation(s) queued, %d with no recipient, summary to %d",
         today,
-        sent,
-        failed,
+        queued,
+        unrouted,
         len(recipients),
     )
     return summary
 
 
+def _escalation_key(day: _UnitDay, e: Escalation) -> str:
+    """``esc:<unit>:<kind>:<key>:<magnitude>``. Slip and overspend name the baseline in ``<key>``
+    (``unit@v2``): a re-baselined plan starts their dedup over, even at the same magnitude."""
+    key = e.key
+    if e.kind in _KEYED_TO_BASELINE:
+        key = f"{key}@v{day.baseline_version}"
+    magnitude = f"{Decimal(e.magnitude).normalize():f}"  # 17, never 17.000000
+    return f"esc:{day.unit.id}:{e.kind.value}:{key}:{magnitude}"
+
+
 @register(DAILY_JOB_KIND)
 def daily_run_job(s: Session, job: Job, ctx: WorkerContext) -> None:
-    """Job handler: today's daily run, holding the lock as the job id. The worker commits."""
+    """Job handler: the daily run for ``payload["run_date"]`` (``YYYY-MM-DD``; default the local
+    date), holding the lock as the job id. The worker commits."""
+    run_date = _payload_run_date(job.payload) or ctx.today()
     attempts, locked_by = job.attempts, job.locked_by
 
     def still_claimed() -> None:
@@ -243,12 +270,25 @@ def daily_run_job(s: Session, job: Job, ctx: WorkerContext) -> None:
 
     daily_run(
         s,
-        today=ctx.today(),
-        notifier=ctx.notifier,
+        today=run_date,
         settings=ctx.settings,
         holder=job.id,
         before_send=still_claimed,
     )
+
+
+def _payload_run_date(payload: Any) -> date | None:
+    """``run_date`` from a job payload, or ``None`` when absent. Anything but ``YYYY-MM-DD``
+    raises ``ValueError`` (the job fails rather than run for a date nobody asked for)."""
+    raw = payload.get("run_date") if isinstance(payload, dict) else None
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or len(raw) != 10:
+        raise ValueError("job payload run_date must be YYYY-MM-DD")
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError("job payload run_date must be YYYY-MM-DD") from None
 
 
 def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _UnitDay:
@@ -260,6 +300,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
         day.reasons.append(FIGURES_UNAVAILABLE)
         return day
     day.approved = to_money(baseline.approved_budget)
+    day.baseline_version = baseline.version
     tasks = _tasks(s, unit.id)
     blocked = {
         t.id: t.blocked_since
@@ -295,7 +336,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
     new = filter_new(candidates, _last_sent(s, unit.id, baseline))
     day.to_send = [(e, _escalation_body(s, day.code, e, tasks)) for e in new]
     pm = s.get(User, unit.pm_user_id) if unit.pm_user_id else None
-    if pm is not None and pm.active:
+    if pm is not None and pm.active and _deliverable([pm.email]):
         day.pm_email = pm.email
     return day
 
@@ -331,7 +372,7 @@ def _last_sent(
     return out
 
 
-def _record_sent(s: Session, unit_id: str, e: Escalation, now: Any) -> None:
+def _record_sent(s: Session, unit_id: str, e: Escalation, now: datetime) -> None:
     magnitude = e.magnitude  # already capped
     row = s.scalar(
         select(EscalationSent).where(
@@ -440,14 +481,31 @@ def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[s
 
 
 def _summary_recipients(s: Session) -> list[str]:
+    return sorted(set(_active_with_role(s, AM_ROLE)) | set(_active_with_role(s, PM_ROLE)))
+
+
+def _active_with_role(s: Session, role: str) -> list[str]:
+    """Deliverable emails of active users holding ``role``, sorted."""
     users = s.scalars(select(User).where(User.active.is_(True)))
-    return sorted(
-        {
-            u.email
-            for u in users
-            if isinstance(u.roles, list) and (AM_ROLE in u.roles or PM_ROLE in u.roles)
-        }
-    )
+    return _deliverable(u.email for u in users if isinstance(u.roles, list) and role in u.roles)
+
+
+def _deliverable(emails: Iterable[str]) -> list[str]:
+    """The addresses the outbox accepts, sorted and unique. One user's odd address (it passed the
+    user form but not ``check_address``) is skipped and counted in the log, never a reason for the
+    whole run to fail."""
+    good: set[str] = set()
+    skipped = 0
+    for email in emails:
+        try:
+            good.add(check_address(email))
+        except ValueError:
+            skipped += 1
+    if skipped:
+        log.warning(
+            "daily run: %d recipient address(es) can't be emailed and were skipped", skipped
+        )
+    return sorted(good)
 
 
 # --- small helpers --------------------------------------------------------------------------------

@@ -1,0 +1,5 @@
+{% extends "errors/error.html" %}
+{% block message %}
+<p>{{ message }}</p>
+{% if error_id %}<p>Error id <code>{{ error_id }}</code></p>{% endif %}
+{% endblock %}

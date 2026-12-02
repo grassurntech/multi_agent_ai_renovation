@@ -41,7 +41,6 @@ from reno_agents.db.models import (
     User,
 )
 from reno_agents.domain.enums import QaResult, Stage
-from reno_agents.domain.lifecycle import InvalidTransition
 from reno_agents.jobs import worker
 from reno_agents.jobs.queue import enqueue
 from reno_agents.media.intake import ingest_many
@@ -298,7 +297,7 @@ def _in_progress(w: World, settings: Settings) -> None:
 
 def _finish_all(w: World, today: date) -> None:
     for task in w.s.scalars(select(Task).where(Task.unit_id == w.unit_id, Task.status != "done")):
-        set_task_status(w.s, task.id, "done", today=today)
+        set_task_status(w.s, task.id, "done", actor_id=w.pm.id, today=today)
     w.s.commit()
 
 
@@ -356,8 +355,9 @@ def test_qa_fail_rework_loop_reaches_ready_to_lease(
     assert report.result == QaResult.FLAGGED.value
 
     stage = decide_qa(
-        s, w.unit_id, reviewer_id=w.reviewer.id, passed=False, note="redo", today=finish
-    )
+        s, w.unit_id, report_id=report.id, reviewer_id=w.reviewer.id, passed=False,
+        note="redo", today=finish, settings=settings, ref=w.ctx.ref,
+    )  # fmt: skip
     assert stage == Stage.IN_PROGRESS
     s.commit()
     rework = list(s.scalars(select(Task).where(Task.unit_id == w.unit_id, Task.rework.is_(True))))
@@ -390,10 +390,13 @@ def test_qa_fail_rework_loop_reaches_ready_to_lease(
     stage = decide_qa(
         s,
         w.unit_id,
+        report_id=second.id,
         reviewer_id=w.reviewer.id,
         passed=True,
         note=None if second.result == QaResult.PASS_.value else "late but done",
         today=later,
+        settings=settings,
+        ref=w.ctx.ref,
     )
     assert stage == Stage.READY_TO_LEASE
 
@@ -401,57 +404,6 @@ def test_qa_fail_rework_loop_reaches_ready_to_lease(
 # --- 2. A QA job that can never succeed strands the unit in `complete` -------------------------
 
 
-def test_zero_budget_scope_is_approved_then_qa_can_never_run(
-    settings: Settings, engine: Engine, models: Models
-) -> None:
-    """F-2: a $0 scope (procurement line, estimate 0, no labor) is approved, worked and completed,
-    but ``run_qa`` refuses a zero budget forever, so the unit sits in ``complete`` with no way on.
-    """
-    w = _planned_world(settings, engine, models)
-    s = w.s
-    submit_scope(
-        s,
-        w.unit_id,
-        ScopeSelection(
-            included_line_ids=frozenset({w.line_ids["Bath 1"]}),
-            swaps={},
-            estimates={w.line_ids["Bath 1"]: Decimal("0")},
-        ),
-        actor_id=w.pm.id,
-        settings=settings,
-        ref=w.ctx.ref,
-        today=APPROVED_ON,
-    )
-    s.commit()
-    baseline = s.scalars(select(Baseline).where(Baseline.unit_id == w.unit_id)).one()
-    assert baseline.approved_budget == 0  # accepted at approval time
-    start_work(s, w.unit_id, pm_id=w.pm.id)  # no PO for a procurement line
-    s.commit()
-    _finish_all(w, baseline.planned_finish)
-    _after_media(w, settings, (1, 2, 3))
-    mark_work_complete(s, w.unit_id, pm_id=w.pm.id, today=baseline.planned_finish)
-    s.commit()
-    jobs = _drain(w.factory, w.ctx)
-    # Three attempts with backoff; drain more by moving time is unnecessary: check the error.
-    qa_job = next(j for j in jobs if j.kind == "qa_unit")
-    s.expire_all()
-    assert s.get(Unit, w.unit_id).stage == Stage.COMPLETE
-    assert qa_job.status == "queued" and "approved budget must be greater than 0" in (
-        qa_job.error or ""
-    )
-    # No service can move the unit on: the PM cannot re-complete it and the reviewer has no report.
-    with pytest.raises(InvalidTransition):
-        mark_work_complete(s, w.unit_id, pm_id=w.pm.id, today=baseline.planned_finish)
-    s.rollback()
-    with pytest.raises(InvalidTransition):
-        decide_qa(s, w.unit_id, reviewer_id=w.reviewer.id, passed=True, note="x", today=APPROVED_ON)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-2: a zero-budget scope is approved but can never be QA'd; it should be refused "
-    "at submission (or QA should report budget as not applicable)",
-)
 def test_zero_budget_scope_is_refused_or_qa_runs(
     settings: Settings, engine: Engine, models: Models
 ) -> None:
@@ -487,11 +439,6 @@ def test_zero_budget_scope_is_refused_or_qa_runs(
     assert s.get(Unit, w.unit_id).stage == Stage.QA_REVIEW
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-3: an empty scope (no line included) is auto-approved and can be completed, but "
-    "run_qa refuses 'no approved scope lines' forever",
-)
 def test_empty_scope_is_refused_at_submission(
     settings: Settings, engine: Engine, models: Models
 ) -> None:
@@ -506,33 +453,6 @@ def test_empty_scope_is_refused_at_submission(
             ref=w.ctx.ref,
             today=APPROVED_ON,
         )
-
-
-def test_empty_scope_reaches_complete_and_strands(
-    settings: Settings, engine: Engine, models: Models
-) -> None:
-    """F-3 repro: nothing included → approved → started → complete with no after media at all."""
-    w = _planned_world(settings, engine, models)
-    s = w.s
-    stage = submit_scope(
-        s,
-        w.unit_id,
-        ScopeSelection(included_line_ids=frozenset(), swaps={}, estimates={}),
-        actor_id=w.pm.id,
-        settings=settings,
-        ref=w.ctx.ref,
-        today=APPROVED_ON,
-    )
-    assert stage == Stage.APPROVED
-    s.commit()
-    start_work(s, w.unit_id, pm_id=w.pm.id)
-    assert mark_work_complete(s, w.unit_id, pm_id=w.pm.id, today=APPROVED_ON) == Stage.COMPLETE
-    s.commit()
-    jobs = _drain(w.factory, w.ctx)
-    qa_job = next(j for j in jobs if j.kind == "qa_unit")
-    assert "no approved scope lines" in (qa_job.error or "")
-    s.expire_all()
-    assert s.get(Unit, w.unit_id).stage == Stage.COMPLETE
 
 
 # --- 3. Change request (no issue) and the daily run around a QA failure ------------------------
@@ -562,6 +482,7 @@ def test_change_line_without_issue_is_judged_and_daily_run_handles_rework(
                 qty_unit="sq_ft",
                 tier=Tier.MEDIUM,
                 estimate=None,
+                room="Kitchen",
             )
         ],
         actor_id=w.pm.id,
@@ -597,7 +518,10 @@ def test_change_line_without_issue_is_judged_and_daily_run_handles_rework(
     assert verdicts[change.id] == "missing"
     assert report.budget_approved == latest.approved_budget
 
-    decide_qa(s, w.unit_id, reviewer_id=w.reviewer.id, passed=False, note="no", today=finish)
+    decide_qa(
+        s, w.unit_id, report_id=report.id, reviewer_id=w.reviewer.id, passed=False, note="no",
+        today=finish, settings=settings, ref=w.ctx.ref,
+    )  # fmt: skip
     s.commit()
     rework = s.scalars(select(Task).where(Task.unit_id == w.unit_id, Task.rework)).one()
     assert rework.scope_line_id == change.id and rework.status == "not_started"
@@ -607,7 +531,6 @@ def test_change_line_without_issue_is_judged_and_daily_run_handles_rework(
     summary = daily_run(
         s,
         today=finish + timedelta(days=3),
-        notifier=w.ctx.notifier,
         settings=settings,
         holder="h1",
     )

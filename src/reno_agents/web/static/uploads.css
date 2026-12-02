@@ -1,0 +1,72 @@
+/* Uploads, issue review, job status and new-unit form (Task 9). Tokens from app.css only. */
+
+/* .btn and .upload-row set display, which would otherwise win over the hidden attribute. */
+.upload-actions [hidden], .upload-row [hidden] { display: none; }
+
+.upload-unit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+
+.upload-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.upload-list:empty { display: none; }
+.upload-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--white);
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius);
+}
+.upload-row[data-state="stored"] { border-color: var(--teal-light); }
+.upload-row[data-state="duplicate"] { border-color: var(--warn-border); }
+.upload-row[data-state="rejected"],
+.upload-row[data-state="failed"] { border-color: var(--danger-border); background: var(--danger-bg); }
+.upload-name { font-weight: 500; color: var(--black); }
+.upload-msg { color: var(--gray-700); }
+.upload-row select { min-height: 44px; }
+.upload-row progress { width: 100%; height: var(--space-3); accent-color: var(--teal-dark); }
+.upload-row .btn { justify-self: start; }
+.upload-summary { font-weight: 500; color: var(--black); }
+.upload-summary:empty { display: none; }
+.upload-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.upload-actions .btn { flex: 1 1 auto; }
+
+@media (min-width: 768px) {
+  .upload-row { grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); align-items: center; }
+  .upload-actions .btn { flex: 0 0 auto; }
+}
+
+/* Issue review */
+.issue-list { display: grid; gap: var(--space-4); }
+.issue-card { background: var(--gray-50); border-radius: var(--radius); padding: var(--space-4); }
+.issue-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.issue-head h3 { margin: 0; flex: 1 1 100%; font-size: var(--text-body); font-weight: 600; }
+.issue-meta { color: var(--gray-600); font-size: var(--text-small); margin: 0 0 var(--space-3); }
+.issue-grid { display: grid; gap: var(--space-3); }
+.issue-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); }
+.issue-evidence { margin: 0 0 var(--space-3); padding-left: var(--space-5); font-size: var(--text-small); }
+.issue-card details > summary { cursor: pointer; font-weight: 500; min-height: 44px; display: flex; align-items: center; }
+.unit-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0; }
+.unit-actions form { margin: 0; }
+
+@media (min-width: 768px) {
+  .issue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .issue-grid .wide { grid-column: 1 / -1; }
+}
+
+/* Job status */
+.job-status { display: grid; gap: var(--space-2); margin: var(--space-4) 0; }
+.job-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--gray-50);
+  border-radius: var(--radius);
+}
+.job-row .job-error { flex: 1 1 100%; margin: 0; }
+.job-row form { margin: 0; }
+.job-filter { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
+.job-filter a[aria-current="page"] { font-weight: 600; color: var(--black); }
+
+/* New unit */
+.form-narrow { max-width: 520px; }

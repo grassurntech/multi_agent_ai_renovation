@@ -105,7 +105,6 @@ class TestDecimalOverflow:
         with pytest.raises(ValueError):
             costing.line_cost(Decimal(100), item, None)
 
-    @LOW
     def test_timeline_with_min_date_is_valueerror(self) -> None:
         with pytest.raises(ValueError):  # OverflowError today
             qa_metrics.timeline_deviation(
@@ -114,7 +113,6 @@ class TestDecimalOverflow:
 
 
 # --- Lifecycle guard type confusion ---------------------------------------------------------
-@LOW
 class TestLifecycle:
     @pytest.mark.parametrize("value", ["", 0, False, []])
     def test_work_completed_refuses_non_set_media_facts(self, value: object) -> None:
@@ -123,8 +121,7 @@ class TestLifecycle:
             transition(Stage.IN_PROGRESS, Event.WORK_COMPLETED, ctx)
 
 
-# --- CSV text guard bypasses and regressions -----------------------------------------------
-@LOW
+# --- CSV text guard bypasses and regressions (TD-001, fixed in phase 3 task 7) ------------
 class TestCsvText:
     @pytest.mark.parametrize(
         "payload",
@@ -159,8 +156,8 @@ class TestSettings:
         ("env", "value"),
         [
             ("RENO_QA_DEVIATION_PCT", "1e999999"),
-            pytest.param("RENO_HOLIDAYS", "1767225600", marks=LOW),
-            pytest.param("RENO_HOLIDAYS", "2026-01-01T00:00", marks=LOW),
+            ("RENO_HOLIDAYS", "1767225600"),  # TD-003 settings part, fixed in phase 3 wave 0
+            ("RENO_HOLIDAYS", "2026-01-01T00:00"),
         ],
     )
     def test_settings_refuse(self, monkeypatch: pytest.MonkeyPatch, env: str, value: str) -> None:

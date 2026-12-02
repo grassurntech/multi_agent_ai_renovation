@@ -1,0 +1,6 @@
+{% extends "errors/error.html" %}
+{% block message %}
+<p class="alert alert-warn" role="alert">{{ message }}</p>
+<p>Someone else may have changed this unit. Reload the page to see the latest version.</p>
+{% endblock %}
+{% block actions %}<p><a class="btn btn-primary" href="{{ reload_url }}">Reload</a></p>{% endblock %}

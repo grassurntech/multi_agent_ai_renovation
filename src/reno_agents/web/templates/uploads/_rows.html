@@ -1,0 +1,14 @@
+{# One row per file in an upload answer. upload.js reads data-state and .upload-msg as text. #}
+{% for row in rows %}
+<li class="upload-row" data-state="{{ row.state }}" data-status="{{ row.status }}">
+  <span class="upload-name">{{ row.name }}</span>
+  <span class="tag {% if row.state == 'stored' %}teal{% elif row.state == 'duplicate' %}warn{% else %}danger{% endif %}">{{ row.state|replace("rejected", "not stored") }}</span>
+  <span class="upload-msg">{{ row.message }}</span>
+  {% if row.phase or row.room %}<span class="hint">{{ row.phase }}{% if row.room %} · {{ row.room }}{% endif %}</span>{% endif %}
+</li>
+{% endfor %}
+{% if cut_short %}
+<li class="upload-row" data-state="skipped">
+  <span class="upload-msg">A file was over its limit, so any files after it in this request were not read. Send them again.</span>
+</li>
+{% endif %}

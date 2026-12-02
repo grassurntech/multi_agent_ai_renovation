@@ -673,19 +673,23 @@ def test_planning_after_approval_is_refused_before_the_model(
     assert len(_lines_for(session, assessed)) == 3
 
 
-def test_negative_quantity_fails_validation_then_retry(
+@pytest.mark.parametrize("qty", ["-5", "0"])
+def test_non_positive_quantity_is_skipped_and_the_issue_gets_a_placeholder(
     session: Session,
     assessed: Unit,
     settings: Settings,
     ref: Reference,
     model_override: Callable[[list[str]], FakeLlm],
+    qty: str,
 ) -> None:
+    # The schema has no ``gt=0`` (Gemini's schema can't carry it); code skips the line instead.
     issue = _issue(session, assessed)
-    fake = model_override([_answer(_line(issue.id, qty="-5")), _answer(_line(issue.id))])
+    fake = model_override([_answer(_line(issue.id, qty=qty))])
     [line] = run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
-    assert line.measured_qty == Decimal("420")
-    assert len(fake.requests) == 2
-    assert "measured_qty" in request_texts(fake.requests[1])[-1]
+    assert len(fake.requests) == 1
+    assert line.issue_id == issue.id
+    assert line.procurement_needed and line.flags == ["not_planned_by_agent"]
+    assert line.measured_qty > 0
 
 
 def test_two_invalid_answers_raise_and_write_nothing(
@@ -696,7 +700,9 @@ def test_two_invalid_answers_raise_and_write_nothing(
     model_override: Callable[[list[str]], FakeLlm],
 ) -> None:
     issue = _issue(session, assessed)
-    model_override([_answer(_line(issue.id, qty="-5")), _answer(_line(issue.id, tier="urgent"))])
+    model_override(
+        [_answer(_line(issue.id, tier="bogus")), _answer(_line(issue.id, tier="urgent"))]
+    )
     with pytest.raises(AgentOutputError):
         run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
     assert _lines_for(session, assessed) == []
@@ -1097,6 +1103,87 @@ def test_submit_in_wrong_stage_writes_nothing(
         )
     assert planned["dish"].included is False
     assert len(_approvals(session, assessed)) == 1
+
+
+# --- scope rules (TD-017: a scope QA can never check is refused) --------------------------------
+
+
+def _nothing_written(s: Session, unit: Unit) -> None:
+    s.refresh(unit)
+    assert unit.stage == Stage.PLANNED
+    assert _approvals(s, unit) == []
+    events = s.scalars(select(StageEvent).where(StageEvent.unit_id == unit.id)).all()
+    assert Event.SCOPE_SUBMITTED.value not in {e.event for e in events}
+
+
+def test_empty_scope_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    with pytest.raises(ValueError, match="scope is empty"):
+        submit_scope(
+            session,
+            assessed.id,
+            _select(),
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    _nothing_written(session, assessed)
+    assert all(line.included for line in planned.values())
+
+
+def test_zero_total_scope_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    odd = planned["odd"]  # procurement-needed, no labor: an estimate of 0 makes a $0 scope
+    with pytest.raises(ValueError, match="scope total must be greater than 0"):
+        submit_scope(
+            session,
+            assessed.id,
+            _select(odd, estimates={odd.id: Decimal("0")}),
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    _nothing_written(session, assessed)
+    assert odd.pm_estimate is None and odd.total == Decimal("0")
+    # A $0 line is fine as part of a scope that costs something.
+    stage = submit_scope(
+        session,
+        assessed.id,
+        _select(planned["paint"], odd, estimates={odd.id: Decimal("0")}),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    assert stage is Stage.APPROVED
+
+
+def test_planned_lines_carry_their_issues_normalised_room(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+) -> None:
+    living = _issue(session, assessed, room="living room")
+    left_out = _issue(session, assessed, room="Bath 1", category="other")
+    lines = _plan(session, assessed, settings, ref, model_override, _line(living.id))
+    rooms = {line.issue_id: line.room for line in lines}
+    assert rooms == {living.id: "Living", left_out.id: "Bath 1"}
 
 
 # --- decide_am_approval ------------------------------------------------------------------------

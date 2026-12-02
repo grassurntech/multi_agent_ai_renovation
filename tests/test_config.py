@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -67,4 +68,151 @@ def test_bad_video_mode_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_bad_daily_run_hour_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RENO_DAILY_RUN_HOUR", "24")
     with pytest.raises(ValidationError):
+        Settings()
+
+
+# --- Phase 3 settings ----------------------------------------------------------------------------
+
+
+def test_phase3_defaults() -> None:
+    s = Settings()
+    assert s.app_env == "dev"
+    assert s.secret_key.get_secret_value() == "changeme"
+    assert s.public_url == "http://localhost:8000"
+    assert s.timezone == "UTC"
+    assert (s.session_max_age_s, s.login_max_failures, s.login_lockout_s) == (43200, 5, 900)
+    assert (s.smtp_host, s.smtp_port, s.smtp_user, s.smtp_password) == (None, 587, None, None)
+    assert s.smtp_from == "reno@example.com" and s.smtp_starttls is True
+    assert s.cron_token is None
+    assert (s.media_backend, s.gcs_bucket) == ("local", None)
+    assert s.base_dir == Path(".")
+    assert (s.job_heartbeat_s, s.outbox_max_attempts) == (60, 5)
+
+
+@pytest.mark.parametrize(
+    "key", ["changeme", "short-but-not-default", "x" * 31, " " * 40, "changeme" * 4, "ab" * 20]
+)
+def test_prod_refuses_default_secret(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", key)
+    with pytest.raises(ValidationError, match="secret_key"):
+        Settings()
+
+
+GOOD_SECRET = "Zq8vN2kLw5pR7tYb3mXc9dHf4jGs6aUe"  # 32 characters, test-only
+
+
+def test_prod_accepts_long_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", GOOD_SECRET)
+    assert Settings().app_env == "prod"
+
+
+def test_prod_cron_token_must_be_strong(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", GOOD_SECRET)
+    monkeypatch.setenv("RENO_CRON_TOKEN", "short")
+    with pytest.raises(ValidationError, match="cron_token"):
+        Settings()
+    monkeypatch.setenv("RENO_CRON_TOKEN", GOOD_SECRET[::-1])
+    assert Settings().cron_token is not None
+
+
+@pytest.mark.parametrize("name", ["CRON_TOKEN", "SMTP_HOST", "SMTP_PASSWORD", "GCS_BUCKET"])
+def test_empty_env_value_counts_as_unset(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setenv(f"RENO_{name}", "")
+    assert getattr(Settings(), name.lower()) is None
+
+
+@pytest.mark.parametrize("field", ["smtp_from", "smtp_host", "public_url"])
+def test_header_like_settings_refuse_line_breaks(field: str) -> None:
+    with pytest.raises(ValidationError, match="single line"):
+        Settings(**{field: "reno@example.com\r\nBcc: x@example.com"})
+
+
+def test_blank_gcs_bucket_refused() -> None:
+    with pytest.raises(ValidationError, match="gcs_bucket"):
+        Settings(media_backend="gcs", gcs_bucket="   ")
+
+
+def test_effective_database_url_joins_relative_sqlite_onto_base_dir(tmp_path: Path) -> None:
+    s = Settings(base_dir=tmp_path, database_url="sqlite:///./data/local/reno.sqlite3")
+    assert s.effective_database_url == f"sqlite:///{tmp_path}/data/local/reno.sqlite3"
+    for url in (
+        f"sqlite:///{tmp_path}/abs.db",
+        "sqlite://",
+        "sqlite:///:memory:",
+        "postgresql+psycopg://reno@example.com:5432/reno",
+    ):
+        assert Settings(base_dir=tmp_path, database_url=url).effective_database_url == url
+
+
+def test_dev_allows_default_secret() -> None:
+    assert Settings(app_env="dev").secret_key.get_secret_value() == "changeme"
+
+
+@pytest.mark.parametrize("tz", ["Mars/Olympus", "../../etc/passwd", "utc", "america/new_york"])
+def test_timezone_must_exist(monkeypatch: pytest.MonkeyPatch, tz: str) -> None:
+    monkeypatch.setenv("RENO_TIMEZONE", tz)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_timezone_accepts_iana_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENO_TIMEZONE", "America/New_York")
+    assert Settings().timezone == "America/New_York"
+
+
+def test_gcs_backend_needs_bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RENO_MEDIA_BACKEND", "gcs")
+    with pytest.raises(ValidationError, match="gcs_bucket"):
+        Settings()
+    monkeypatch.setenv("RENO_GCS_BUCKET", "example-bucket")
+    assert Settings().gcs_bucket == "example-bucket"
+
+
+def test_relative_paths_resolve_against_base_dir(tmp_path: Path) -> None:
+    s = Settings(base_dir=tmp_path)
+    assert s.resolve(Path("data/sample/inventory.csv")) == tmp_path / "data/sample/inventory.csv"
+    absolute = tmp_path / "elsewhere" / "x.csv"
+    assert s.resolve(absolute) == absolute
+    assert Settings().resolve(Path("config/tier_rules.toml")) == Path("config/tier_rules.toml")
+
+
+def test_reference_loads_from_base_dir_outside_repo_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from reno_agents.reference import load_reference
+
+    repo = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)  # the default relative paths don't exist here
+    ref = load_reference(Settings(base_dir=repo))
+    assert ref.labor and ref.tier_rules.rules
+
+
+@pytest.mark.parametrize(
+    "value", ["1767225600", "2026-01-01T00:00", "2026-01-01 00:00:00", "20260101", "2026-1-1"]
+)
+def test_holidays_refuse_epoch_and_datetime(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("RENO_HOLIDAYS", value)
+    with pytest.raises(ValidationError, match="YYYY-MM-DD"):
+        Settings()
+
+
+def test_holidays_refuse_non_date_values_in_code() -> None:
+    with pytest.raises(ValidationError):
+        Settings(holidays=frozenset({1767225600}))  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        Settings(holidays=frozenset({datetime(2026, 1, 1)}))  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        Settings(holidays=(x for x in [1767225600]))  # type: ignore[arg-type]
+    assert Settings(holidays=frozenset({date(2026, 1, 1)})).holidays == {date(2026, 1, 1)}
+
+
+@pytest.mark.parametrize("field", ["smtp_port", "session_max_age_s", "outbox_max_attempts"])
+def test_phase3_numbers_refuse_non_ascii_digits(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.setenv(f"RENO_{field.upper()}", "６０")
+    with pytest.raises(ValidationError, match="ASCII digits"):
         Settings()

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('uploads.css') }}">{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+<nav class="job-filter" aria-label="Job status">
+  {% for st in statuses %}
+  <a href="/jobs?status={{ st }}"{% if st == status %} aria-current="page"{% endif %}>{{ st|capitalize }}</a>
+  {% endfor %}
+</nav>
+{% if jobs %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead><tr><th>Job</th><th>Unit</th><th class="num">Tries</th><th>Created</th><th>{% if status == "failed" %}Error{% else %}Status{% endif %}</th>{% if status == "failed" %}<th><span class="visually-hidden">Retry</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for job in jobs %}
+    <tr>
+      <td>{{ labels.get(job.kind, job.kind) }}</td>
+      <td>{% if job.unit_id %}<a href="/units/{{ job.unit_id }}">{{ codes.get(job.unit_id, "unit") }}</a>{% else %}All units{% endif %}</td>
+      <td class="num">{{ job.attempts }}/{{ job.max_attempts }}</td>
+      <td>{{ job.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+      <td>{% if status == "failed" %}<pre class="job-error">{{ job.error or "No error text" }}</pre>{% else %}{{ job.status }}{% endif %}</td>
+      {% if status == "failed" %}
+      <td>
+        <form method="post" action="/jobs/{{ job.id }}/retry">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn-ghost btn-sm" type="submit">Retry</button>
+        </form>
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="muted">No {{ status }} jobs.</p>
+{% endif %}
+{% endblock %}
