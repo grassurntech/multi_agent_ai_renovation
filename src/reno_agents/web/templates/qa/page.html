@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}QA review · {{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('qa.css') }}">{% endblock %}
+{% block content %}
+<div class="qa-head">
+  <div>
+    <p class="eyebrow">QA review</p>
+    <h1>{{ unit.code }}</h1>
+    <p class="qa-meta">{{ unit.label }} · <span class="badge stage-{{ unit.stage }}">{{ unit.stage_label }}</span></p>
+  </div>
+  <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}">Back to the unit</a></p>
+</div>
+
+{% if latest is none %}
+<p class="alert alert-warn">No QA report yet. One is made after the PM marks the work complete.</p>
+{% else %}
+{% set r = latest %}
+<section class="card stack" aria-labelledby="qa-latest">
+  <div class="qa-title">
+    <h2 id="qa-latest">Latest report <span class="qa-number">{{ r.number }}</span></h2>
+    <p class="qa-tags">
+      <span class="tag {{ r.result_tag }}">{{ r.result_label }}</span>
+      <span class="tag">{{ r.decision_label }}</span>
+    </p>
+  </div>
+  <p class="hint">{{ r.created }} · checked by {{ r.model }}{% if r.reviewer %} · reviewed by {{ r.reviewer }}{% endif %}</p>
+  <p class="qa-downloads">
+    <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ r.id }}/pdf">Open PDF</a>
+    <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ r.id }}/bundle.zip">Download bundle (zip)</a>
+  </p>
+
+  <dl class="qa-figures">
+    {% for f in r.figures %}
+    <div class="qa-figure{% if f.flagged %} is-flagged{% endif %}">
+      <dt>{{ f.name }}</dt>
+      <dd>{{ f.value }}</dd>
+      {% if f.flagged %}<dd><span class="tag danger">Over {{ r.threshold }}%</span></dd>{% endif %}
+    </div>
+    {% endfor %}
+  </dl>
+  <p class="hint">Each figure is a deviation from the approved plan. Over {{ r.threshold }}% is flagged. Spent {{ r.budget_spent }} of {{ r.budget_approved }} approved. Planned finish {{ r.planned_finish }}, actual finish {{ r.actual_finish }}.</p>
+  <p class="hint">Scope is worked out from the line verdicts below. It is the larger of the cost-weighted share of lines that deviate and the share of zero-cost lines that deviate.</p>
+  {% if r.zero_cost_deviation %}
+  <p class="alert alert-warn">At least one line that deviates has no cost on file (for example parts still to be sourced). Zero-cost lines are counted by number, not by money, so a single one can make the scope figure 100% and flag the report.</p>
+  {% endif %}
+
+  {% if r.summary %}
+  <h3>Summary</h3>
+  <p class="qa-text">{{ r.summary }}</p>
+  {% endif %}
+  {% if r.review_note %}
+  <h3>Reviewer's note</h3>
+  <p class="qa-text">{{ r.review_note }}</p>
+  {% endif %}
+</section>
+
+<h2 class="qa-h2">Line verdicts</h2>
+<div class="qa-lines">
+  {% for line in r.lines %}
+  <article class="qa-line{% if line.deviates %} is-deviation{% endif %}">
+    <div class="qa-line-top">
+      <p class="qa-line-room">{{ line.room }}</p>
+      <span class="tag{% if line.deviates %} danger{% elif line.verdict == 'not_verifiable' %} warn{% else %} teal{% endif %}">{{ line.verdict_label }}</span>
+    </div>
+    <h3 class="qa-line-title">{{ line.description }}</h3>
+    {% if line.note %}<p class="qa-text">{{ line.note }}</p>{% endif %}
+    <div class="qa-evidence">
+      <div>
+        <p class="qa-evidence-title">Before</p>
+        <ul class="qa-links">
+          {% for m in line.before %}<li><a href="/units/{{ unit.id }}/media/{{ m.media_id }}{{ m.fragment }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
+        </ul>
+      </div>
+      <div>
+        <p class="qa-evidence-title">After</p>
+        <ul class="qa-links">
+          {% for m in line.after %}<li><a href="/units/{{ unit.id }}/media/{{ m.media_id }}{{ m.fragment }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
+        </ul>
+      </div>
+    </div>
+  </article>
+  {% else %}
+  <p class="muted">The report lists no lines.</p>
+  {% endfor %}
+</div>
+
+{% if r.not_verifiable or r.photos_not_verifiable %}
+<h2 class="qa-h2">Not verifiable</h2>
+<ul class="qa-list">
+  {% for line in r.not_verifiable %}<li><strong>{{ line.room }}</strong>: {{ line.description }}</li>{% endfor %}
+  {% if r.photos_not_verifiable %}<li>{{ r.photos_not_verifiable }} photo comparison(s) could not be verified.</li>{% endif %}
+</ul>
+{% endif %}
+
+{% if r.photos %}
+<h2 class="qa-h2">Photo comparisons</h2>
+<ul class="qa-list">
+  {% for p in r.photos %}<li><strong>{{ p.room }}</strong>: {{ p.description }} · {{ p.outcome }}{% if p.note %} · {{ p.note }}{% endif %}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<h2 class="qa-h2">Recommended rework</h2>
+{% if r.rework %}
+<ul class="qa-list">
+  {% for line in r.rework %}<li><strong>{{ line.room }}</strong>: {{ line.description }} <span class="tag danger">{{ line.verdict_label }}</span></li>{% endfor %}
+</ul>
+{% else %}
+<p class="muted">No line was judged partial, missing or a mismatch.</p>
+{% endif %}
+
+{% if can_decide %}
+<form class="card stack qa-form" method="post" action="/units/{{ unit.id }}/qa/decide">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="report_id" value="{{ r.id }}">
+  <h2>Decide this report</h2>
+  <div class="field">
+    <label for="qa-note">Note</label>
+    <textarea class="input" id="qa-note" name="note" rows="4" maxlength="2000"></textarea>
+    <p class="hint">Needed to pass a report that is not a clean pass. A failed report sends the unit back to work with a rework task for each line listed above.</p>
+  </div>
+  <div class="qa-actions">
+    <button class="btn btn-teal" type="submit" name="decision" value="pass">Pass: ready to lease</button>
+    <button class="btn btn-primary" type="submit" name="decision" value="fail">Fail: send back for rework</button>
+  </div>
+</form>
+{% endif %}
+
+{% if can_rerun %}
+<form class="card stack qa-form" method="post" action="/units/{{ unit.id }}/qa/rerun">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2>Run QA again</h2>
+  <p class="hint">Use this after adding after-photos. The new report replaces this one, and a decision on this one is then refused.</p>
+  <button class="btn btn-ghost" type="submit">Queue a QA re-run</button>
+</form>
+{% endif %}
+{% endif %}
+
+{% if earlier %}
+<h2 class="qa-h2">Earlier reports</h2>
+{% for e in earlier %}
+<details class="card qa-earlier">
+  <summary>{{ e.number }} · {{ e.created }} · <span class="tag {{ e.result_tag }}">{{ e.result_label }}</span> <span class="tag">{{ "Superseded" if e.decision == "superseded" else e.decision_label }}</span></summary>
+  <dl class="qa-figures">
+    {% for f in e.figures %}
+    <div class="qa-figure{% if f.flagged %} is-flagged{% endif %}">
+      <dt>{{ f.name }}</dt>
+      <dd>{{ f.value }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% if e.summary %}<p class="qa-text">{{ e.summary }}</p>{% endif %}
+  {% if e.review_note %}<p class="qa-text">Reviewer's note: {{ e.review_note }}</p>{% endif %}
+  <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ e.id }}/pdf">Open PDF</a>
+  <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ e.id }}/bundle.zip">Download bundle (zip)</a></p>
+</details>
+{% endfor %}
+{% if earlier_total > earlier|length %}<p class="muted">Showing the {{ earlier|length }} most recent of {{ earlier_total }} earlier reports.</p>{% endif %}
+{% endif %}
+{% endblock %}
