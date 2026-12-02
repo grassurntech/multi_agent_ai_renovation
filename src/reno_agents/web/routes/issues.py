@@ -27,6 +27,7 @@ from reno_agents.services.assessment import (
     QUANTITY_UNITS,
     IssueEditBlocked,
     add_issue,
+    check_run_size,
     edit_issue,
     remove_issue,
 )
@@ -281,11 +282,10 @@ def assess(
 ) -> Response:
     """Queue the assessor (also "re-run assessor"). Allowed in ``draft`` and ``assessed``."""
     transition(Stage(unit.stage), Event.ASSESSOR_RUN)  # InvalidTransition → 409
-    has_media = s.scalar(
-        select(Media.id).where(Media.unit_id == unit.id, Media.phase == "before").limit(1)
-    )
-    if has_media is None:
+    before = list(s.scalars(select(Media).where(Media.unit_id == unit.id, Media.phase == "before")))
+    if not before:
         raise ValueError("Upload at least one 'before' photo or video first.")
+    check_run_size(before, request.app.state.settings)  # too much for one run → 422 now
     _enqueue_once(s, "assess_unit", unit, user)
     return _after_enqueue(request, s, unit, user)
 

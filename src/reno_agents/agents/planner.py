@@ -18,8 +18,11 @@ from reno_agents.agents.runtime import SAFETY_PREAMBLE, build_model
 from reno_agents.calc.costing import MAX_MEASURED_QTY
 from reno_agents.db.models import Issue
 from reno_agents.domain.enums import Grade, Tier, grade_rank
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.tiers import rules_as_prompt_text
 from reno_agents.reference import Reference
+
+PLANNER_MAX_CHARS = 200_000  # the whole request: a unit's issues are capped well below this
 
 
 class PlannerLineOut(BaseModel):
@@ -125,4 +128,10 @@ def planner_message(issues: Sequence[Issue], ref: Reference, today: date) -> lis
         "ISSUES (id | room | category | severity | quantity | description)\n"
         + ("\n".join(issue_lines) if issue_lines else "none"),
     ]
+    size = sum(len(section) for section in sections)
+    if size > PLANNER_MAX_CHARS:
+        raise RunTooLarge(
+            f"the unit's issues make a {size:,}-character planner request, over the "
+            f"{PLANNER_MAX_CHARS:,}-character limit: remove issues that no longer apply first"
+        )
     return [types.Part(text=section) for section in sections]

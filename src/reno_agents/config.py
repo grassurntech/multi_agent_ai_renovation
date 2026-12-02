@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     model_image_max_px: int = Field(default=1600, gt=0)
     batch_max_items: int = Field(default=20, gt=0)
     batch_max_mb: int = Field(default=15, gt=0)
+    # Cost limits (a run's model calls and memory grow with what a unit holds): media per phase of
+    # one unit, and model batches in one assessment or QA run.
+    max_media_per_unit_phase: int = Field(default=200, gt=0)
+    max_batches_per_run: int = Field(default=25, gt=0)
     job_max_attempts: int = Field(default=3, gt=0)
     job_stale_after_s: int = Field(default=900, gt=0)
     daily_run_hour: int = Field(default=7, ge=0, le=23)
@@ -159,6 +163,8 @@ class Settings(BaseSettings):
         "model_image_max_px",
         "batch_max_items",
         "batch_max_mb",
+        "max_media_per_unit_phase",
+        "max_batches_per_run",
         "job_max_attempts",
         "job_stale_after_s",
         "daily_run_hour",

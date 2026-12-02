@@ -78,6 +78,7 @@ from reno_agents.db.models import (
     User,
 )
 from reno_agents.domain.enums import Event, LineVerdict, QaResult, Stage
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import InvalidTransition, transition
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.jobs.queue import enqueue
@@ -285,7 +286,7 @@ def _batch_message(
         ("before", "BEFORE media: photos and videos taken before the work."),
         ("after", "AFTER media: photos and videos taken after the work."),
     ):
-        chunks = [parts[m.id] for m in batch.media if m.phase == phase]
+        chunks = [parts[m.id] for m in batch.media if m.phase == phase and m.id in parts]
         message.append(types.Part.from_text(text=heading if chunks else f"{heading} None."))
         message.extend(p for chunk in chunks for p in chunk)
     return message
@@ -480,17 +481,26 @@ def run_qa(
     )
 
     model = settings.qa_model
-    parts = _media(s, store, [*rec.before, *rec.after], model=model, settings=settings)
-    if not any(m.id in parts for m in rec.after):
+    # First pass: how big is each readable item as model parts? One item is held at a time and
+    # released, so memory does not grow with the unit's media; the parts are built again, a batch
+    # at a time, when that batch is sent.
+    sizes: dict[str, int] = {}
+    for m in (*rec.before, *rec.after):
+        built = _media(s, store, [m], model=model, settings=settings)
+        if m.id in built:
+            sizes[m.id] = _inline_bytes(built[m.id])
+        del built
+    if not any(m.id in sizes for m in rec.after):
         raise ValueError("no usable after media")
-    usable = [m for m in (*rec.before, *rec.after) if m.id in parts]
-    sizes = {m.id: _inline_bytes(parts[m.id]) for m in usable}
+    usable = [m for m in (*rec.before, *rec.after) if m.id in sizes]
     batches = _plan_batches(rec, usable, sizes, settings)
-    requests = [
-        _batch_message(rec, b, parts, ref=ref, number=n, total=len(batches))
-        for n, b in enumerate(batches, start=1)
-    ]
-    answers = asyncio.run(_ask(model, requests))
+    if len(batches) > settings.max_batches_per_run:  # a cost limit, checked before any model call
+        raise RunTooLarge(
+            f"this unit's media needs {len(batches)} QA model batches, over the limit of "
+            f"{settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN); remove files "
+            "that are not needed first"
+        )
+    answers = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
 
     # --- reconcile: concrete collections only (TD-003), every id from the records ---
     line_ids = [line.id for line in rec.lines]
@@ -584,12 +594,24 @@ def run_qa(
     return report
 
 
-async def _ask(model: str, requests: list[list[types.Part]]) -> list[QaAgentOutput]:
-    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit.
-    return [
-        await run_with_retry(lambda: build_qa_agent(model), parts, QaAgentOutput)
-        for parts in requests
-    ]
+async def _ask(
+    s: Session,
+    store: MediaStore,
+    model: str,
+    settings: Settings,
+    rec: _Records,
+    batches: list[_Batch],
+    ref: Reference,
+) -> list[QaAgentOutput]:
+    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit, and only
+    # one batch of media is held as model parts at a time.
+    out: list[QaAgentOutput] = []
+    for n, batch in enumerate(batches, start=1):
+        parts = _media(s, store, batch.media, model=model, settings=settings)
+        message = _batch_message(rec, batch, parts, ref=ref, number=n, total=len(batches))
+        del parts
+        out.append(await run_with_retry(lambda: build_qa_agent(model), message, QaAgentOutput))
+    return out
 
 
 def _photo_rank(value: bool | None) -> int:

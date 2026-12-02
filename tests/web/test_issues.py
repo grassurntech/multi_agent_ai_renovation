@@ -388,3 +388,51 @@ def test_two_edits_in_a_row_from_the_returned_card_both_succeed(
         url, data={**data, "description": "Two", "seen": again.group(1), "csrf_token": csrf(client)}
     )
     assert second.status_code == 303  # not a false "changed by someone else"
+
+
+# --- cost limits (H2/M4): a unit too large for one run is refused with a plain 422 ---------------
+
+
+def test_assess_is_refused_when_the_unit_needs_too_many_model_batches(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    no_model: None,
+    web_settings: object,
+) -> None:
+
+    unit_id = _make_unit(factory, "draft")
+    _before_media(factory, unit_id)
+    login_as("pm")
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    settings.batch_max_items = 1  # one file per batch ...
+    settings.max_batches_per_run = 0  # ... and no batch allowed
+    resp = _post(client, f"/units/{unit_id}/assess", {})
+    assert resp.status_code == 422  # type: ignore[attr-defined]
+    assert "RENO_MAX_BATCHES_PER_RUN" in resp.text  # type: ignore[attr-defined]
+    with factory() as s:
+        assert s.scalars(select(Job)).all() == []
+
+
+def test_the_201st_issue_is_refused_with_a_422(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    assessed: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reno_agents.services import assessment
+
+    monkeypatch.setattr(assessment, "MAX_ISSUES_PER_UNIT", 2)
+    _issue(factory, assessed)
+    _issue(factory, assessed, description="Chipped sink")
+    login_as("pm")
+    resp = _post(
+        client,
+        f"/units/{assessed}/issues/add",
+        {"room": "Kitchen", "category": "paint", "description": "one more", "severity": "minor"},
+    )
+    assert resp.status_code == 422  # type: ignore[attr-defined]
+    assert "limit" in resp.text  # type: ignore[attr-defined]
+    with factory() as s:
+        assert len(s.scalars(select(Issue).where(Issue.unit_id == assessed)).all()) == 2

@@ -25,7 +25,7 @@ from typing import Final, NamedTuple
 
 import pillow_heif
 from PIL import Image, ImageCms, ImageOps
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -309,11 +309,12 @@ def _ingest_bytes(
             src.write_bytes(data)
             clean = _clean_video_file(src, mime, Path(tmp))
             return _persist(
-                s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
-            )
+                s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+                settings=settings,
+            )  # fmt: skip
     return _persist(
         s, store, _clean_photo(data, mime),
-        unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+        unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id, settings=settings,
     )  # fmt: skip
 
 
@@ -362,8 +363,9 @@ def ingest_path(
             shutil.copyfile(path, src)
         clean = _clean_video_file(src, mime, Path(tmp))
         return _persist(
-            s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
-        )
+            s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+            settings=settings,
+        )  # fmt: skip
 
 
 def _persist(
@@ -375,12 +377,29 @@ def _persist(
     phase: str,
     room: str | None,
     uploader_id: str | None,
+    settings: Settings,
 ) -> Ingested:
-    """Store the cleaned file and add its row (or return the row of the same bytes and phase)."""
+    """Store the cleaned file and add its row (or return the row of the same bytes and phase).
+
+    A new file is refused once the unit holds ``max_media_per_unit_phase`` files in this phase (a
+    cost limit: every model run reads all of a phase's media). A re-sent file is not new, so it
+    is never refused. The count is read without a lock, so a few simultaneous uploads can pass
+    it together; the limit is a soft one.
+    """
     sha = clean.sha256
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return Ingested(existing, False)
+    held = s.scalar(
+        select(func.count())
+        .select_from(Media)
+        .where(Media.unit_id == unit_id, Media.phase == phase)
+    )
+    if (held or 0) >= settings.max_media_per_unit_phase:
+        raise MediaRejected(
+            f"this unit already has {held} {phase} files, the limit "
+            f"(RENO_MAX_MEDIA_PER_UNIT_PHASE={settings.max_media_per_unit_phase})"
+        )
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)

@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.config import Settings, get_settings
 from reno_agents.db.base import make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.jobs.heartbeat import RUNTIME_FACTOR, heartbeat
 from reno_agents.jobs.queue import ClaimLost, claim_next, complete, fail, requeue_stale
 from reno_agents.jobs.schedule import maybe_enqueue_daily
@@ -237,7 +238,14 @@ def run_once(
             except Exception as exc:
                 s.rollback()
                 log.warning("job id=%s kind=%s raised %s", job_id, kind, type(exc).__name__)
-                _record_failure(s, job, f"{type(exc).__name__}: {exc}", now(), retry=True)
+                # A unit over a cost limit is refused the same way every time: fail it at once.
+                _record_failure(
+                    s,
+                    job,
+                    f"{type(exc).__name__}: {exc}",
+                    now(),
+                    retry=not isinstance(exc, RunTooLarge),
+                )
                 return True
 
         log.info("job id=%s kind=%s status=done", job_id, kind)
