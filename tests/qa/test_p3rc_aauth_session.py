@@ -146,7 +146,7 @@ HOSTILE = [
     "pm@exa mple.com",
     "=?utf-8?q?a=40evil.example=2C?=pm@example.com",
     "evil.example:pm@example.com",
-    "a@b.example, c@d.example",
+    "a@example.com, c@example.com",
     '"x"@example.com',
     "pm@example.com;evil@example.com",
     "<pm@example.com>",
