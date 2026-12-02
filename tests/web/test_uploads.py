@@ -591,7 +591,7 @@ def test_a_unit_phase_stops_taking_new_files_at_the_limit(
     )
     assert resp.status_code == 200  # two stored, one refused: the batch continues
     assert resp.text.count('data-state="stored"') == 2
-    assert "RENO_MAX_MEDIA_PER_UNIT_PHASE=2" in resp.text
+    assert "the most it can hold" in resp.text
     assert _count(factory) == 2
     again = post_upload(client, unit_id, [("p0.jpg", jpeg(10))], csrf=csrf(client))
     assert 'data-state="duplicate"' in again.text  # a retry of a stored file is not "new"

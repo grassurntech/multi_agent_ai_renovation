@@ -499,8 +499,8 @@ def run_qa(
     if len(batches) > settings.max_batches_per_run:  # a cost limit, checked before any model call
         raise RunTooLarge(
             f"this unit's media needs {len(batches)} QA model batches, over the limit of "
-            f"{settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN); remove files "
-            "that are not needed first"
+            f"{settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN): "
+            "use fewer or smaller files"
         )
     answers = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
 
@@ -857,6 +857,13 @@ def _acted_as_pm(s: Session, unit_id: str) -> set[str]:
     )
     actors |= set(
         s.scalars(select(PurchaseOrder.signed_by).where(PurchaseOrder.unit_id == unit_id))
+    )
+    actors |= set(  # record_cost / record_invoice are PM-only
+        s.scalars(
+            select(CostEntry.entered_by)
+            .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
+            .where(ScopeLine.unit_id == unit_id)
+        )
     )
     actors |= set(
         s.scalars(

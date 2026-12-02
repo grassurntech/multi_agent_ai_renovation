@@ -131,7 +131,8 @@ def planner_message(issues: Sequence[Issue], ref: Reference, today: date) -> lis
     size = sum(len(section) for section in sections)
     if size > PLANNER_MAX_CHARS:
         raise RunTooLarge(
-            f"the unit's issues make a {size:,}-character planner request, over the "
-            f"{PLANNER_MAX_CHARS:,}-character limit: remove issues that no longer apply first"
+            f"the planner request would be {size:,} characters, over the {PLANNER_MAX_CHARS:,} "
+            "limit (the unit's issues and the reference lists together): remove issues that no "
+            "longer apply, or ask an admin about the reference size"
         )
     return [types.Part(text=section) for section in sections]

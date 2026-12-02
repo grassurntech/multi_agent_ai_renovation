@@ -61,6 +61,7 @@ MAX_DESCRIPTION_CHARS = 500
 MAX_QUANTITY = Decimal("1000000")
 MAX_ISSUES_PER_BATCH = 100
 MAX_ISSUES_PER_UNIT = 200  # live issues; keeps the Planner request far below PLANNER_MAX_CHARS
+MAX_ISSUE_ROWS_PER_UNIT = 800  # live and removed: removed rows are listed to the consolidator
 MAX_EVIDENCE_PER_ISSUE = 20
 QUANTITY_UNITS = frozenset({"sq_ft", "linear_ft", "each"})
 _UNIT_ALIASES = {
@@ -154,7 +155,7 @@ def run_assessment(
         found.extend(_reconcile(answer, batch, n))
 
     kept = _kept_issues(s, unit_id)
-    found = _within_issue_limit(found, len(kept))
+    found = _within_issue_limit(found, sum(1 for k in kept if not k.removed))
     if found and (kept or len({f.batch for f in found}) > 1):
         listing = asyncio.run(
             run_with_retry(
@@ -200,8 +201,8 @@ def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Medi
     if len(groups) > settings.max_batches_per_run:
         raise RunTooLarge(
             f"this unit's {len(media)} before files need {len(groups)} model batches, over the "
-            f"limit of {settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN); remove "
-            "files that are not needed first"
+            f"limit of {settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN): "
+            "use fewer or smaller files"
         )
     return groups
 
@@ -376,6 +377,7 @@ class _Kept:
     category: str
     description: str
     media_ids: frozenset[str] = frozenset()
+    removed: bool = False  # a removed issue is listed (so a re-run can't revive it) but not counted
 
 
 def _matches(f: "_Found", k: _Kept) -> bool:
@@ -407,6 +409,7 @@ def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
             category=i.category,
             description=_clean(i.description, MAX_DESCRIPTION_CHARS),
             media_ids=frozenset(media[i.id]),
+            removed=i.removed,
         )
         for n, i in enumerate(ordered, start=1)
     ]
@@ -619,6 +622,11 @@ def add_issue(
         .select_from(Issue)
         .where(Issue.unit_id == unit_id, Issue.removed.is_(False))
     )
+    total = s.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit_id))
+    if (total or 0) >= MAX_ISSUE_ROWS_PER_UNIT:  # removed rows stay, and every run reads them
+        raise RunTooLarge(
+            "this unit holds too many issue records (removed ones count); ask an admin"
+        )
     if (held or 0) >= MAX_ISSUES_PER_UNIT:
         raise RunTooLarge(
             f"this unit already has {held} issues, the limit: remove issues that no longer apply "

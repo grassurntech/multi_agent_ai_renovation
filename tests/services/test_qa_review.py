@@ -1695,3 +1695,27 @@ def test_two_decimal_prices_are_masked_even_before_short_words(
     joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
     row = next(r for r in joined.splitlines() if r.startswith(f"LINE {w.lines['paint'].id} "))
     assert "[amount]" in row and ".00" not in row
+
+
+def test_reviewer_who_recorded_a_cost_on_a_unit_with_no_pm_is_excluded(
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
+) -> None:
+    """M6 follow-up: record_cost / record_invoice are PM-only, so their author acted as PM."""
+    from reno_agents.db.models import CostEntry
+
+    w = world
+    w.unit.pm_user_id = None
+    colleague = _user(session, "pm4@example.com", ["pm", "qa_reviewer"])
+    session.flush()
+    session.add(
+        CostEntry(
+            scope_line_id=w.lines["paint"].id, kind="materials", amount=Decimal("1"),
+            entered_by=colleague.id,
+        )
+    )  # fmt: skip
+    session.flush()
+    with pytest.raises(PermissionError):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip

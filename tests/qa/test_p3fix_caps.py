@@ -115,7 +115,7 @@ def test_a_phase_stops_taking_new_files_at_the_limit(
     )  # fmt: skip
     assert len(result.stored) == 3
     assert [name for name, _ in result.rejected] == ["p3.jpg", "p4.jpg"]
-    assert "RENO_MAX_MEDIA_PER_UNIT_PHASE=3" in result.rejected[0][1]
+    assert "the most it can hold" in result.rejected[0][1]
     # A phase has its own count, and a re-sent file that is already stored is never refused.
     after = ingest_many(
         session, store, unit_id=unit.id, files=files[:2], phase="after", uploader_id=None,
@@ -399,3 +399,95 @@ def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expec
     from reno_agents.services.daily import vet_highlights
 
     assert vet_highlights(text, _FACTS) == expected
+
+
+# --- review follow-ups: a unit must stay runnable; removed issues; stage gate in intake ----------
+
+
+def test_a_file_that_would_make_the_unit_unrunnable_is_refused_at_upload(
+    session: Session, store: LocalMediaStore
+) -> None:
+    """Batches are by stored size, so a few large files can need more batches than one run may
+    use. The file that crosses the line is refused while it can still be chosen."""
+    unit = Unit(code="U-CAP-6", label="a")
+    session.add(unit)
+    session.flush()
+    settings = _settings(max_batches_per_run=2, batch_max_mb=1)
+    for i in range(2):  # two "big" photos in one room: one batch each at 1 MB
+        _big_media(session, unit, i, size=2 * 1024 * 1024)
+    result = ingest_many(
+        session, store, unit_id=unit.id, files=[("p.jpg", _tinted(7), "Kitchen")],
+        phase="before", uploader_id=None, settings=settings,
+    )  # fmt: skip
+    # The small photo fits into a third batch? It joins no existing batch (both are over 1 MB), so
+    # it would be batch 3 > 2.
+    assert result.stored == []
+    assert "model batches" in result.rejected[0][1]
+    # A phase no model reads is not held to it.
+    progress = ingest_many(
+        session, store, unit_id=unit.id, files=[("p.jpg", _tinted(7), "Kitchen")],
+        phase="progress", uploader_id=None, settings=settings,
+    )  # fmt: skip
+    assert len(progress.stored) == 1
+
+
+def _big_media(session: Session, unit: Unit, i: int, *, size: int) -> None:
+    session.add(
+        Media(
+            unit_id=unit.id, phase="before", room="Kitchen", kind="photo", mime="image/jpeg",
+            storage_key=f"{unit.id}/big{i}.jpg", sha256=f"{i:064d}", bytes=size,
+        )
+    )  # fmt: skip
+    session.flush()
+
+
+def test_nothing_is_ingested_into_a_unit_that_passed_qa(
+    session: Session, store: LocalMediaStore
+) -> None:
+    unit = Unit(code="U-CAP-7", label="a", stage="ready_to_lease")
+    session.add(unit)
+    session.flush()
+    result = ingest_many(
+        session, store, unit_id=unit.id, files=[("p.jpg", _tinted(1), "Kitchen")],
+        phase="after", uploader_id=None, settings=_settings(),
+    )  # fmt: skip
+    assert result.stored == [] and "QA has already passed" in result.rejected[0][1]
+
+
+def test_removed_issues_do_not_use_up_the_assessors_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    from reno_agents.services.assessment import _Kept
+
+    monkeypatch.setattr(assessment, "MAX_ISSUES_PER_UNIT", 3)
+    kept = [
+        _Kept(ref=f"k{i}", room="Kitchen", category="paint", description="x", removed=i < 5)
+        for i in range(6)
+    ]  # five removed, one live
+    live = sum(1 for k in kept if not k.removed)
+    found = [_found(i, Severity.MINOR, 0.9) for i in range(5)]
+    assert len(_within_issue_limit(found, live)) == 2
+
+
+def test_removed_issue_rows_are_capped_too(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reno_agents.db.models import User
+    from reno_agents.domain.enums import Stage
+
+    monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 3)
+    inspector = User(email="fi2@example.com", display_name="fi", roles=["field_inspector"])
+    unit = Unit(code="U-CAP-8", label="a", stage=Stage.ASSESSED.value)
+    session.add_all([inspector, unit])
+    session.flush()
+    for i in range(3):
+        issue = assessment.add_issue(
+            session, unit.id, actor_id=inspector.id, room="Kitchen", category="paint",
+            description=f"d{i}", severity=Severity.MINOR, confirmed_quantity=None,
+            quantity_unit=None, evidence=[],
+        )  # fmt: skip
+        assessment.remove_issue(session, issue.id, actor_id=inspector.id)
+    with pytest.raises(RunTooLarge, match="issue records"):
+        assessment.add_issue(
+            session, unit.id, actor_id=inspector.id, room="Kitchen", category="paint",
+            description="again", severity=Severity.MINOR, confirmed_quantity=None,
+            quantity_unit=None, evidence=[],
+        )  # fmt: skip

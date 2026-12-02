@@ -25,13 +25,14 @@ from typing import Final, NamedTuple
 
 import pillow_heif
 from PIL import Image, ImageCms, ImageOps
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id
-from reno_agents.db.models import Media
+from reno_agents.db.models import Media, Unit
+from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.store import MediaStore
 from reno_agents.media.video import probe, strip_video_metadata
@@ -85,6 +86,7 @@ _PIL_FORMATS = {
     "image/heic": {"HEIF"},
     "image/heif": {"HEIF"},
 }
+MODEL_PHASES = ("before", "after")  # the phases a model reads; "progress" is never sent
 _EXT = {"image/jpeg": "jpg", "image/png": "png", "video/mp4": "mp4", "video/quicktime": "mov"}
 
 
@@ -390,16 +392,35 @@ def _persist(
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return Ingested(existing, False)
-    held = s.scalar(
-        select(func.count())
-        .select_from(Media)
-        .where(Media.unit_id == unit_id, Media.phase == phase)
-    )
-    if (held or 0) >= settings.max_media_per_unit_phase:
+    unit = s.get(Unit, unit_id)
+    if unit is not None and unit.stage == Stage.READY_TO_LEASE.value:
+        # QA has passed: the record is closed (the web route says so earlier; this also covers an
+        # upload that started before the pass and finished after it, and the CLI).
+        raise MediaRejected("QA has already passed for this unit, so no more media can be added")
+    rows = list(s.scalars(select(Media).where(Media.unit_id == unit_id)))
+    held = sum(1 for m in rows if m.phase == phase)
+    if held >= settings.max_media_per_unit_phase:
         raise MediaRejected(
-            f"this unit already has {held} {phase} files, the limit "
-            f"(RENO_MAX_MEDIA_PER_UNIT_PHASE={settings.max_media_per_unit_phase})"
+            f"this unit already has {held} {phase} files, the most it can hold; ask an admin "
+            "if more are needed"
         )
+    if phase in MODEL_PHASES:
+        # A unit must stay runnable: the assessor and QA read before and after media in batches
+        # of at most ``batch_max_items`` files and ``batch_max_mb``, and one run may use only
+        # ``max_batches_per_run``. Refuse the file that would make the unit unrunnable now, while
+        # it can still be chosen, rather than leave a unit no run will accept.
+        from reno_agents.media.adapter import batches  # adapter imports this module
+
+        sent = [m for m in rows if m.phase in MODEL_PHASES]
+        sent.append(Media(room=normalize_room(room), bytes=clean.size, phase=phase))
+        needed = len(
+            batches(sent, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * MB)
+        )
+        if needed > settings.max_batches_per_run:
+            raise MediaRejected(
+                f"this unit's photos and videos would need {needed} model batches, over the "
+                f"limit of {settings.max_batches_per_run} per run: use fewer or smaller files"
+            )
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
