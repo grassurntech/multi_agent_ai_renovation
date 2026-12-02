@@ -49,7 +49,7 @@ def normalize_email(email: str) -> str:
     """Trimmed and lowercased; ``ValueError`` unless it is one plain address (``strict_address``:
     the same rule the outbox applies before it sends)."""
     try:
-        return strict_address(email.strip()).lower()
+        return strict_address(email.strip().lower())  # lowercase first: look-alikes fold as before
     except ValueError:
         raise ValueError("enter a valid email address") from None
 

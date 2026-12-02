@@ -22,7 +22,8 @@ _TLD = re.compile(r"[A-Za-z]{2,63}")
 
 
 def strict_address(raw: str) -> str:
-    """``raw`` stripped, if it is one plain ``local@domain.tld`` address; else ``ValueError``."""
+    """``raw`` stripped, if it is one plain address (local part, ``@``, dotted domain whose last
+    label is letters only); else ``ValueError``."""
     if not isinstance(raw, str):
         raise TypeError("an address must be a string")
     addr = raw.strip()
