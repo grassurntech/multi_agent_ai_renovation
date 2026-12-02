@@ -36,7 +36,7 @@ from reno_agents.media.intake import normalize_room
 from reno_agents.services.qa_review import REWORK_VERDICTS
 from reno_agents.web.bundle import MediaCsvRow, PoCsvRow, ScopeCsvRow
 from reno_agents.web.pdf import QaPdfLine, QaPdfReport
-from reno_agents.web.unit_view import label, money, number, room_rank, user_names
+from reno_agents.web.unit_view import label, money, number, room_rank, stamp, user_names
 
 EARLIER_LIMIT = 20  # earlier reports listed under the latest one
 MEDIA_LINKS_PER_SIDE = 6
@@ -84,6 +84,7 @@ class LineView:
     verdict: str  # the stored value
     verdict_label: str
     deviates: bool
+    rework: bool  # deviates, and ``decide_qa`` would make a rework task for it
     zero_cost: bool
     note: str
     before: list[MediaLink]
@@ -96,6 +97,22 @@ class PhotoView:
     description: str
     outcome: str
     note: str
+
+
+@dataclass(frozen=True)
+class ReportSummary:
+    """An earlier report as the collapsed list shows it: figures, summary and note only."""
+
+    id: str
+    number: str
+    result_label: str
+    result_tag: str
+    decision: str
+    decision_label: str
+    created: str
+    figures: list[Figure]
+    summary: str
+    review_note: str
 
 
 @dataclass(frozen=True)
@@ -175,12 +192,46 @@ def _decimal(value: Any) -> Decimal:
     return value if isinstance(value, Decimal) else Decimal(0)
 
 
+def _list(value: object) -> list[Any]:
+    """A stored JSON list, or an empty one if the column holds anything else."""
+    return value if isinstance(value, list) else []
+
+
+def _dicts(value: object) -> list[dict[str, Any]]:
+    return [row for row in _list(value) if isinstance(row, dict)]
+
+
+def _str(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _figures(report: QaReport) -> list[Figure]:
+    flags = {f for f in _list(report.flags) if isinstance(f, str)}
+    return [
+        Figure(key, name, f"{_decimal(getattr(report, f'{key}_pct')):.2f}%", key in flags)
+        for key, name in FIGURES
+    ]
+
+
+def report_summary(report: QaReport, settings: Settings) -> ReportSummary:
+    return ReportSummary(
+        id=report.id,
+        number=report_number(report.id),
+        result_label=label(report.result).capitalize(),
+        result_tag=RESULT_TAGS.get(report.result, ""),
+        decision=report.decision,
+        decision_label=label(report.decision).capitalize(),
+        created=stamp(report.created_at, settings),
+        figures=_figures(report),
+        summary=report.summary,
+        review_note=report.review_note or "",
+    )
+
+
 def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) -> ReportView:
     """Everything the page and the PDF show for one report of ``unit``."""
-    verdict_rows = [
-        r for r in (report.line_verdicts or []) if isinstance(r, dict) and r.get("line_id")
-    ]
-    line_ids = [str(r["line_id"]) for r in verdict_rows]
+    verdict_rows = [r for r in _dicts(report.line_verdicts) if isinstance(r.get("line_id"), str)]
+    line_ids = [r["line_id"] for r in verdict_rows]
     lines = {
         line.id: line
         for line in s.scalars(
@@ -188,10 +239,8 @@ def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) ->
         )
     }
     issue_ids = {line.issue_id for line in lines.values() if line.issue_id}
-    photo_rows = [
-        r for r in (report.photo_results or []) if isinstance(r, dict) and r.get("issue_id")
-    ]
-    issue_ids |= {str(r["issue_id"]) for r in photo_rows}
+    photo_rows = [r for r in _dicts(report.photo_results) if isinstance(r.get("issue_id"), str)]
+    issue_ids |= {r["issue_id"] for r in photo_rows}
     issues = (
         {
             i.id: i
@@ -215,10 +264,10 @@ def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) ->
 
     views: list[LineView] = []
     for row in verdict_rows:
-        line = lines.get(str(row["line_id"]))
+        line = lines.get(row["line_id"])
         if line is None:  # a line that is gone (or never was this unit's) is not shown
             continue
-        verdict = str(row.get("verdict", ""))
+        verdict = _str(row.get("verdict"))
         room = _room(line, issues)
         key = _room_key(room)
         before_items: list[tuple[Media, str]] = [
@@ -236,50 +285,51 @@ def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) ->
                 verdict=verdict,
                 verdict_label=VERDICT_LABELS.get(verdict, label(verdict) or "Unknown"),
                 deviates=verdict in _REWORK,
+                # the service makes no task for a line that is no longer approved or done
+                rework=verdict in _REWORK and line.status in LIVE_LINE,
                 zero_cost=line.total == 0,
-                note=str(row.get("note") or ""),
+                note=_str(row.get("note")),
                 before=_links(before_items),
                 after=_links(after_items),
             )
         )
     views.sort(key=lambda v: (room_rank(v.room), v.description, v.line_id))
     by_id = {v.line_id: v for v in views}
-    not_verifiable = [by_id[i] for i in report.not_verifiable_line_ids or [] if i in by_id]
-    rework = [v for v in views if v.deviates]
+    not_verifiable = [
+        by_id[i] for i in _list(report.not_verifiable_line_ids) if isinstance(i, str) and i in by_id
+    ]
+    rework = [v for v in views if v.rework]
 
     photos = []
     for row in photo_rows:
-        issue = issues.get(str(row["issue_id"]))
+        issue = issues.get(row["issue_id"])
         if issue is None:
             continue
         result = row.get("resolved_as_planned")
         outcome = (
-            "Not verifiable"
-            if result is None
-            else "Resolved as planned"
-            if result
+            "Resolved as planned"
+            if result is True  # only a real boolean counts; 1 or "yes" are not verdicts
             else "Not resolved as planned"
+            if result is False
+            else "Not verifiable"
         )
-        photos.append(PhotoView(issue.room, issue.description, outcome, str(row.get("note") or "")))
+        photos.append(PhotoView(issue.room, issue.description, outcome, _str(row.get("note"))))
     photos.sort(key=lambda p: (room_rank(p.room), p.description))
 
     names = user_names(s, [report.reviewer_id])
-    figures = [
-        Figure(key, name, f"{_decimal(getattr(report, f'{key}_pct')):.2f}%", key in report.flags)
-        for key, name in FIGURES
-    ]
+    figures = _figures(report)
     zero_cost_deviation = any(v.deviates and v.zero_cost for v in views)
     reviewer = names.get(report.reviewer_id or "", "")
     pdf = QaPdfReport(
         number=report_number(report.id),
         result=report.result,
         decision=report.decision,
-        created=report.created_at.date().isoformat(),
+        created=stamp(report.created_at, settings),
         scope=report.scope_pct,
         photo=report.photo_pct,
         budget=report.budget_pct,
         timeline=report.timeline_pct,
-        flags=tuple(str(f) for f in report.flags or []),
+        flags=tuple(f for f in _list(report.flags) if isinstance(f, str)),
         threshold=settings.qa_deviation_pct,
         budget_spent=report.budget_spent,
         budget_approved=report.budget_approved,
@@ -331,9 +381,9 @@ def bundle_rows(
 ) -> tuple[list[ScopeCsvRow], list[PoCsvRow], list[MediaCsvRow]]:
     """The rows of the three CSV files in the bundle: the unit's own records, as strings."""
     verdicts = {
-        str(r["line_id"]): str(r.get("verdict", ""))
-        for r in (report.line_verdicts or [])
-        if isinstance(r, dict) and r.get("line_id")
+        r["line_id"]: _str(r.get("verdict"))
+        for r in _dicts(report.line_verdicts)
+        if isinstance(r.get("line_id"), str)
     }
     lines = sorted(
         s.scalars(
@@ -357,9 +407,9 @@ def bundle_rows(
             installed_sku=ln.installed_sku or "",
             quantity=number(ln.measured_qty),
             unit=ln.qty_unit,
-            materials=str(ln.materials),
-            labor=str(ln.labor),
-            total=str(ln.total),
+            materials=money(ln.materials),
+            labor=money(ln.labor),
+            total=money(ln.total),
             status=ln.status,
             qa_verdict=verdicts.get(ln.id, ""),
         )
@@ -387,8 +437,8 @@ def bundle_rows(
                     delivery,
                     pl.sku,
                     str(pl.qty),
-                    str(pl.unit_cost),
-                    str(pl.amount),
+                    money(pl.unit_cost),
+                    money(pl.amount),
                 )  # fmt: skip
             )
 

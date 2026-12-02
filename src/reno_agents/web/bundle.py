@@ -81,7 +81,7 @@ class ScopeCsvRow:
 
 @dataclass(frozen=True)
 class PoCsvRow:
-    """One purchase order line (a PO with no lines is not listed)."""
+    """One purchase order line. A PO with no lines is one row with the line columns empty."""
 
     po_id: str
     supplier: str

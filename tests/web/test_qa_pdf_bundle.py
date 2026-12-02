@@ -16,7 +16,7 @@ from qa_support import FORMULA, HOSTILE, QaWorld, make_qa_unit
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings
-from reno_agents.db.models import Media, PurchaseOrder, ScopeLine, Unit, User
+from reno_agents.db.models import Media, PoLine, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.web.bundle import (
     BUNDLE_FILES,
     MediaCsvRow,
@@ -87,7 +87,29 @@ def test_qa_pdf_shows_four_figures_and_result(web_settings: Settings) -> None:
     ):
         assert label in text and value in text
     assert "U-100" in text and "Sample unit" in text
-    assert "Over 10%" in text  # scope and timeline are flagged
+
+
+def _figure_rows(data: bytes) -> dict[str, bool]:
+    """``figure name -> flagged``: a flagged figure's value is followed by a "Flagged" string."""
+    drawn = pdf_text(data).splitlines()
+    names = ("Scope deviation", "Photo deviation", "Budget deviation", "Timeline deviation")
+    return {n: drawn[drawn.index(n) + 2] == "Flagged" for n in names}
+
+
+def test_qa_pdf_flags_only_the_flagged_figures(web_settings: Settings) -> None:
+    assert _figure_rows(_pdf(web_settings)) == {
+        "Scope deviation": True,
+        "Photo deviation": False,
+        "Budget deviation": False,
+        "Timeline deviation": True,
+    }
+    assert not any(_figure_rows(_pdf(web_settings, flags=())).values())
+
+
+def test_qa_pdf_names_the_current_threshold_not_a_historical_one(web_settings: Settings) -> None:
+    text = " ".join(pdf_text(_pdf(web_settings)).split())
+    assert "Flag threshold now: 10%" in text
+    assert "Over 10%" not in text
 
 
 def test_qa_pdf_lists_verdicts_not_verifiable_rework_and_summary(web_settings: Settings) -> None:
@@ -209,7 +231,13 @@ def test_bundle_media_index_rows_are_ids_and_rooms_only() -> None:
     ]  # fmt: skip
 
 
-@pytest.mark.parametrize("trigger", ["=", "+", "-", "@", "\t", "\r", "−"])
+_TRIGGERS_UNDER_TEST = [
+    "=", "+", "-", "@", "\t", "\r", "\u2212", "\uff1d", "\uff0b", "\uff20", " =", "  +",
+    "\u200b=", "\u00a0@", "\u2060-",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("trigger", _TRIGGERS_UNDER_TEST)
 def test_bundle_csv_cells_neutralised(trigger: str) -> None:
     evil = f"{trigger}cmd|' /C calc'!A0"
     data = qa_bundle_zip(
@@ -218,11 +246,16 @@ def test_bundle_csv_cells_neutralised(trigger: str) -> None:
         purchase_orders=[PoCsvRow("P1", evil, "issued", "", evil, "1", "1.00", "1.00")],
         media=[MediaCsvRow(evil, evil, evil, evil, evil)],
     )
+    carrying = 0
     for name in ("approved-scope.csv", "purchase-orders.csv", "media-index.csv"):
-        for row in _rows(data, name)[1:]:
+        for row in _rows(data, name):  # the header row too
             for cell in row:
-                assert cell == "" or cell[0] not in TRIGGERS + ("−",), (name, cell)
-    assert _rows(data, "approved-scope.csv")[1][2] == "'" + evil
+                if "cmd|" in cell:
+                    carrying += 1
+                    assert cell == "'" + evil  # prefixed once, the text itself unchanged
+                else:
+                    assert cell == "" or safe_csv_cell(cell) == cell, (name, cell)
+    assert carrying == 4 + 2 + 5
 
 
 def test_bundle_plain_numbers_and_empty_cells_are_kept() -> None:
@@ -389,3 +422,29 @@ def test_bundle_has_only_this_units_rows(
     ).decode()
     for ident in [*other.lines.values(), *other.media.values(), other.po_id]:
         assert ident not in text
+
+
+def test_bundle_money_and_quantities_are_exported_to_the_cent(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    with factory() as s:
+        line = s.get(ScopeLine, world.lines["paint"])
+        assert line is not None
+        line.materials = Decimal("800.000000")
+        line.labor = Decimal("12.5")
+        line.total = Decimal("812.500000")
+        line.measured_qty = Decimal("10.500000")
+        po_line = s.query(PoLine).filter(PoLine.po_id == world.po_id).one()
+        po_line.unit_cost = Decimal("38")
+        po_line.amount = Decimal("152.0000")
+        s.commit()
+    login_as("qa_reviewer")
+    resp = client.get(f"/units/{world.unit_id}/qa/{world.report_id}/bundle.zip")
+    scope = _rows(resp.content, "approved-scope.csv")
+    row = next(r for r in scope[1:] if r[0] == world.lines["paint"])
+    named = dict(zip(scope[0], row, strict=True))
+    assert (named["materials"], named["labor"], named["total"]) == ("800.00", "12.50", "812.50")
+    assert named["quantity"] == "10.5"
+    pos = _rows(resp.content, "purchase-orders.csv")
+    named_po = dict(zip(pos[0], pos[1], strict=True))
+    assert (named_po["unit_cost"], named_po["amount"]) == ("38.00", "152.00")

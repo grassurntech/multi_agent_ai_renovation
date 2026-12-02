@@ -63,6 +63,10 @@ def seed_qa(
     result: str = "flagged",
     verdicts: dict[str, str] | None = None,
     scope_pct: str = "100.00",
+    photo_pct: str = "0.00",
+    budget_pct: str = "5.00",
+    timeline_pct: str = "12.50",
+    with_mismatch: bool = False,
     summary: str = "Kitchen paint done; the dishwasher is missing.",
     description_of_trim: str = "Replace trim",
     report_flags: tuple[str, ...] = ("scope",),
@@ -72,10 +76,14 @@ def seed_qa(
 
     ``verdicts`` maps ``paint``/``trim``/``dish`` to a ``LineVerdict`` value (defaults: paint done,
     trim partial, dish missing). ``dish`` has no cost, so a miss on it is the zero-cost case.
+    ``with_mismatch`` adds a fourth line, ``mismatch`` (verdict ``installed_mismatch``).
     """
-    verdicts = {"paint": "done_as_specified", "trim": "partial", "dish": "missing"} | (
-        verdicts or {}
-    )
+    verdicts = {
+        "paint": "done_as_specified",
+        "trim": "partial",
+        "dish": "missing",
+        "mismatch": "installed_mismatch",
+    } | (verdicts or {})
     with factory() as s:
         unit = s.get(Unit, unit_id)
         assert unit is not None
@@ -136,6 +144,11 @@ def seed_qa(
         paint = line("paint", issues["Kitchen"], "Paint the walls", "600.00")
         trim = line("trim", issues["Living"], description_of_trim, "200.00")
         dish = line("dish", issues["Kitchen"], "Install the dishwasher", "0.00")
+        mismatch = (
+            line("mismatch", issues["Living"], "Swap the faucet", "100.00")
+            if with_mismatch
+            else None
+        )
 
         media = {
             "before_kitchen": _media(unit_id, "before", "Kitchen"),
@@ -178,9 +191,9 @@ def seed_qa(
         base = {
             "unit_id": unit_id,
             "scope_pct": Decimal(scope_pct),
-            "photo_pct": Decimal("0.00"),
-            "budget_pct": Decimal("5.00"),
-            "timeline_pct": Decimal("12.50"),
+            "photo_pct": Decimal(photo_pct),
+            "budget_pct": Decimal(budget_pct),
+            "timeline_pct": Decimal(timeline_pct),
             "not_verifiable": 0,
             "photos_not_verifiable": 0,
             "not_verifiable_line_ids": [],
@@ -202,6 +215,8 @@ def seed_qa(
         )
         s.add(old)
         names = {"paint": paint, "trim": trim, "dish": dish}
+        if mismatch is not None:
+            names["mismatch"] = mismatch
         new = QaReport(
             **base | {"photo_results": [
                 {"issue_id": issues["Kitchen"].id, "resolved_as_planned": True, "note": "ok"},
@@ -216,7 +231,7 @@ def seed_qa(
                     "model_verdict": verdicts[n],
                     "note": f"note about {n}" if n != "trim" else HOSTILE,
                 }
-                for n in ("paint", "trim", "dish")
+                for n in names
             ],
             summary=summary,
             decision="pending",

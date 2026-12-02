@@ -1,16 +1,20 @@
 """The QA review screen: what it shows, who may decide, re-runs and stale decisions (Task 13)."""
 
+import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from conftest import LoginAs, csrf, login
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pdf_text import pdf_text
 from qa_support import HOSTILE, QaWorld, make_qa_unit
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.db.models import Job, Media, QaReport, Task, Unit, User
+from reno_agents.db.models import Job, Media, QaReport, ScopeLine, StageEvent, Task, Unit, User
 
 
 @pytest.fixture
@@ -35,6 +39,28 @@ def _decide(client: TestClient, world: QaWorld, **data: str) -> object:
     return client.post(
         f"/units/{world.unit_id}/qa/decide", data={**form, "csrf_token": csrf(client)}
     )
+
+
+_CARD = re.compile(
+    r'<div class="qa-figure( is-flagged)?">\s*<dt>([^<]+)</dt>\s*<dd>([^<]+)</dd>(.*?)</div>', re.S
+)
+_REWORK_ITEM = re.compile(r"<li><strong>([^<]*)</strong>: ([^<]*?) <span")
+
+
+def _figures(html: str) -> dict[str, tuple[bool, str, bool]]:
+    """The latest report's figure cards: ``name -> (is-flagged class, value, has a danger tag)``."""
+    latest = html.split('<h2 class="qa-h2">Earlier reports')[0]
+    return {
+        name: (bool(flagged), value, 'class="tag danger"' in rest)
+        for flagged, name, value, rest in _CARD.findall(latest)
+    }
+
+
+def _rework_items(html: str) -> set[str]:
+    """The descriptions listed under "Recommended rework"."""
+    body = html[html.index(">Recommended rework<") :]
+    body = body.split("<form")[0].split('<h2 class="qa-h2">Earlier')[0]
+    return {m.group(2) for m in _REWORK_ITEM.finditer(body)}
 
 
 # --- who sees it ------------------------------------------------------------------------------
@@ -85,18 +111,85 @@ def test_reviewer_who_is_also_the_units_pm_is_refused_by_the_service(
 # --- what the page shows ----------------------------------------------------------------------
 
 
-def test_page_shows_result_four_figures_and_flags(
+def test_page_shows_result_and_the_four_figures(
     client: TestClient, login_as: LoginAs, world: QaWorld
 ) -> None:
     login_as("qa_reviewer")
     html = client.get(f"/units/{world.unit_id}/qa").text
     assert "Flagged" in html
-    for figure in ("100.00%", "0.00%", "5.00%", "12.50%"):
-        assert figure in html
-    for name in ("Scope", "Photos", "Budget", "Timeline"):
-        assert name in html
-    assert "Over 10%" in html  # the flagged figure(s)
+    assert {name: value for name, (_f, value, _t) in _figures(html).items()} == {
+        "Scope": "100.00%",
+        "Photos": "0.00%",
+        "Budget": "5.00%",
+        "Timeline": "12.50%",
+    }
     assert "Kitchen paint done; the dishwasher is missing." in html
+
+
+def test_only_stored_flags_mark_a_figure_exactly_at_and_over_the_limit(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, pm: User
+) -> None:
+    """10.00 is not over the 10% limit, 10.01 is: the flag comes from the stored report."""
+    world = make_qa_unit(
+        factory, pm_user_id=pm.id, code="U-LIMIT", scope_pct="10.00", photo_pct="0.00",
+        budget_pct="10.01", timeline_pct="9.99", report_flags=("budget",),
+    )  # fmt: skip
+    login_as("qa_reviewer")
+    cards = _figures(client.get(f"/units/{world.unit_id}/qa").text)
+    assert cards == {
+        "Scope": (False, "10.00%", False),
+        "Photos": (False, "0.00%", False),
+        "Budget": (True, "10.01%", True),
+        "Timeline": (False, "9.99%", False),
+    }
+
+
+def test_page_names_the_current_threshold_and_does_not_claim_a_historical_one(
+    client: TestClient, app: FastAPI, login_as: LoginAs, world: QaWorld
+) -> None:
+    """The setting may have changed since the report: say so, and keep the stored flags."""
+    app.state.settings = app.state.settings.model_copy(update={"qa_deviation_pct": Decimal("50")})
+    login_as("qa_reviewer")
+    html = client.get(f"/units/{world.unit_id}/qa").text
+    assert "Flag threshold now: 50%" in html
+    assert "Over 50%" not in html and "Over 10%" not in html
+    assert _figures(html)["Scope"][:3:2] == (True, True)  # still flagged by what was stored
+
+
+def test_rework_section_lists_deviating_lines_and_matches_what_a_fail_creates(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, pm: User
+) -> None:
+    world = make_qa_unit(factory, pm_user_id=pm.id, code="U-REWORK", with_mismatch=True)
+    login_as("qa_reviewer")
+    listed = _rework_items(client.get(f"/units/{world.unit_id}/qa").text)
+    assert listed == {"Replace trim", "Install the dishwasher", "Swap the faucet"}
+    assert "Paint the walls" not in listed  # done as specified
+    assert _decide(client, world, decision="fail", note="Redo the three").status_code == 303  # type: ignore[attr-defined]
+    with factory() as s:
+        created = {
+            s.get(ScopeLine, t.scope_line_id).description  # type: ignore[union-attr]
+            for t in s.scalars(select(Task).where(Task.unit_id == world.unit_id, Task.rework))
+        }
+    assert created == listed
+
+
+def test_rework_skips_lines_the_service_would_skip(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    """``decide_qa`` makes no task for a line that is no longer approved or done."""
+    with factory() as s:
+        line = s.get(ScopeLine, world.lines["dish"])
+        assert line is not None
+        line.status = "proposed"
+        s.commit()
+    login_as("qa_reviewer")
+    html = client.get(f"/units/{world.unit_id}/qa").text
+    listed = _rework_items(html)
+    assert listed == {"Replace trim"}
+    assert _decide(client, world, decision="fail", note="Redo the trim").status_code == 303  # type: ignore[attr-defined]
+    with factory() as s:
+        tasks = s.scalars(select(Task).where(Task.unit_id == world.unit_id, Task.rework)).all()
+        assert {t.scope_line_id for t in tasks} == {world.lines["trim"]}
 
 
 def test_page_shows_money_to_the_cent_whatever_the_stored_scale(
@@ -320,6 +413,114 @@ def test_decide_with_no_csrf_token_is_403(
         data={"report_id": world.report_id, "decision": "pass", "note": "fine"},
     )
     assert resp.status_code == 403
+
+
+def test_form_is_hidden_from_the_reviewer_who_marked_the_work_complete(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    reviewer = login_as("qa_reviewer")
+    with factory() as s:
+        s.add(
+            StageEvent(
+                unit_id=world.unit_id, event="work_completed", from_stage="in_progress",
+                to_stage="complete", actor_user_id=reviewer.id,
+            )
+        )  # fmt: skip
+        s.commit()
+    html = client.get(f"/units/{world.unit_id}/qa").text
+    assert "Decide this report" not in html
+    assert "You marked this work complete, so another reviewer must decide" in html
+    assert _decide(client, world, note="my own work, fine").status_code == 403  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "note", ["ok\x00bad", "accepted\x07note", "fine\x1b[31m", "accepted\x7fnote", "line\u0085break"]
+)
+def test_review_note_with_control_characters_is_refused(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld,
+    note: str,
+) -> None:  # fmt: skip
+    login_as("qa_reviewer")
+    assert _decide(client, world, note=note).status_code == 422  # type: ignore[attr-defined]
+    assert _stage(factory, world.unit_id) == "qa_review"
+
+
+def test_review_note_keeps_newlines_and_tabs(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    login_as("qa_reviewer")
+    resp = _decide(client, world, note="Accepted.\r\n\tPunch list attached.")
+    assert resp.status_code == 303  # type: ignore[attr-defined]
+    with factory() as s:
+        report = s.get(QaReport, world.report_id)
+        assert report is not None and "Punch list attached." in (report.review_note or "")
+
+
+def test_malformed_stored_json_does_not_break_the_page_or_downloads(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    kitchen, living = world.issues["Kitchen"], world.issues["Living"]
+    with factory() as s:
+        report = s.get(QaReport, world.report_id)
+        assert report is not None
+        report.line_verdicts = [
+            None, "x", 5, {"line_id": ["a"], "verdict": 7},
+            {"line_id": world.lines["trim"], "verdict": "partial", "note": 12},
+            {"line_id": world.lines["paint"], "verdict": "done_as_specified", "note": None},
+        ]  # fmt: skip
+        report.not_verifiable_line_ids = [1, None, {"a": 1}, world.lines["paint"]]
+        report.photo_results = [
+            {"issue_id": kitchen, "resolved_as_planned": "yes", "note": ["x"]},
+            {"issue_id": living, "resolved_as_planned": 1},
+            "junk", None,
+        ]  # fmt: skip
+        report.flags = [1, None, "scope"]
+        s.commit()
+    login_as("qa_reviewer")
+    base = f"/units/{world.unit_id}/qa"
+    page = client.get(base)
+    assert page.status_code == 200
+    assert "Resolved as planned" not in page.text  # "yes" and 1 are not real booleans
+    assert "Paint the walls" in page.text
+    assert client.get(f"{base}/{world.report_id}/pdf").status_code == 200
+    assert client.get(f"{base}/{world.report_id}/bundle.zip").status_code == 200
+
+
+@pytest.mark.parametrize("field", ["line_verdicts", "photo_results", "not_verifiable_line_ids",
+                                   "flags"])  # fmt: skip
+@pytest.mark.parametrize("junk", ["garbage", 7, {"a": 1}])
+def test_stored_json_of_the_wrong_type_does_not_break_the_page(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld,
+    field: str, junk: object,
+) -> None:  # fmt: skip
+    with factory() as s:
+        report = s.get(QaReport, world.report_id)
+        assert report is not None
+        setattr(report, field, junk)
+        s.commit()
+    login_as("qa_reviewer")
+    base = f"/units/{world.unit_id}/qa"
+    assert client.get(base).status_code == 200
+    assert client.get(f"{base}/{world.report_id}/pdf").status_code == 200
+    assert client.get(f"{base}/{world.report_id}/bundle.zip").status_code == 200
+
+
+def test_report_date_is_in_the_company_time_zone(
+    client: TestClient, app: FastAPI, factory: sessionmaker[Session], login_as: LoginAs,
+    world: QaWorld,
+) -> None:  # fmt: skip
+    with factory() as s:
+        report = s.get(QaReport, world.report_id)
+        assert report is not None
+        report.created_at = datetime(2026, 11, 22, 23, 30, tzinfo=UTC)
+        s.commit()
+    app.state.settings = app.state.settings.model_copy(update={"timezone": "Asia/Tokyo"})
+    login_as("qa_reviewer")
+    html = client.get(f"/units/{world.unit_id}/qa").text
+    assert "2026-11-23 08:30" in html
+    assert "2026-11-22 23:30" not in html
+    pdf = client.get(f"/units/{world.unit_id}/qa/{world.report_id}/pdf")
+    assert "2026-11-23 08:30" in pdf_text(pdf.content)
 
 
 # --- re-run -----------------------------------------------------------------------------------

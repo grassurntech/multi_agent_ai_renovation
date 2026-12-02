@@ -13,13 +13,16 @@ A report id is always looked up through the unit in the path (404 otherwise). Th
 zip are built inside the handler, while the session is open; file names come from ids only.
 """
 
+import unicodedata
+
 from fastapi import APIRouter, Depends, Form, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
 from reno_agents.config import Settings
-from reno_agents.db.models import QaReport, Unit, User
-from reno_agents.domain.enums import Stage
+from reno_agents.db.models import QaReport, StageEvent, Unit, User
+from reno_agents.domain.enums import Event, Stage
 from reno_agents.services.qa_review import decide_qa, request_qa_rerun
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
@@ -30,6 +33,7 @@ from reno_agents.web.qa_view import (
     EARLIER_LIMIT,
     bundle_rows,
     file_stem,
+    report_summary,
     report_view,
     reports_of,
 )
@@ -41,6 +45,30 @@ router = APIRouter()
 # Admin is not listed: the plan names the QA reviewer, the PM and the asset manager.
 VIEWERS = ("qa_reviewer", "pm", "asset_manager")
 NOTE_MAX = 2000  # the service's REVIEW_NOTE_MAX; a longer note is refused before the service
+
+
+def _completed_by(s: Session, unit_id: str, user_id: str) -> bool:
+    """Whether ``user_id`` marked the work complete (``decide_qa`` refuses them as reviewer)."""
+    return (
+        s.scalars(
+            select(StageEvent.id)
+            .where(
+                StageEvent.unit_id == unit_id,
+                StageEvent.event == Event.WORK_COMPLETED.value,
+                StageEvent.actor_user_id == user_id,
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
+
+
+def _clean_note(note: str) -> str:
+    """The review note, refused if it holds control characters (newlines and tabs are fine)."""
+    for ch in note:
+        if unicodedata.category(ch) == "Cc" and ch not in "\n\r\t":
+            raise ValueError("the note can't contain control characters")
+    return note
 
 
 def _unit_ref(unit: Unit) -> dict[str, str]:
@@ -62,13 +90,16 @@ def qa_page(
     in_review = unit.stage == Stage.QA_REVIEW.value
     is_reviewer = has_role(user, "qa_reviewer")
     pending = latest is not None and latest.decision == "pending"
+    reviewer_here = in_review and pending and is_reviewer and unit.pm_user_id != user.id
+    completed_by_you = reviewer_here and _completed_by(s, unit.id, user.id)
     context = {
         "unit": _unit_ref(unit),
         "latest": report_view(s, unit, latest, settings) if latest else None,
-        "earlier": [report_view(s, unit, r, settings) for r in earlier],
+        "earlier": [report_summary(r, settings) for r in earlier],
         "earlier_total": max(len(reports) - 1, 0),
         # The form is only offered to someone the service would accept as the reviewer.
-        "can_decide": in_review and pending and is_reviewer and unit.pm_user_id != user.id,
+        "can_decide": reviewer_here and not completed_by_you,
+        "completed_by_you": completed_by_you,
         "can_rerun": in_review
         and (is_reviewer or (has_role(user, "pm") and unit.pm_user_id == user.id)),
     }
@@ -95,7 +126,7 @@ def decide(
         report_id=report_id,
         reviewer_id=user.id,
         passed=decision == "pass",
-        note=note,
+        note=_clean_note(note),
         today=local_today(settings),
         settings=settings,
         ref=active_reference(s, settings),

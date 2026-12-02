@@ -470,7 +470,7 @@ def qa_report_pdf(report: QaPdfReport, unit: Unit, settings: Settings) -> bytes:
         c.drawString(MARGIN + 130, page.y, _pct(figure))
         if key in report.flags:
             c.setFont(_FONT, 9)
-            c.drawString(MARGIN + 200, page.y, f"Over {limit}%")
+            c.drawString(MARGIN + 200, page.y, "Flagged")
         page.y -= _LEADING + 2
     page.y -= 4
     currency = clean_text(settings.currency)
@@ -478,7 +478,8 @@ def qa_report_pdf(report: QaPdfReport, unit: Unit, settings: Settings) -> bytes:
         page,
         f"Spent {money(report.budget_spent)} of {money(report.budget_approved)} {currency} "
         f"approved. Planned finish {report.planned_finish.isoformat()}, "
-        f"actual finish {report.actual_finish.isoformat() if report.actual_finish else '—'}.",
+        f"actual finish {report.actual_finish.isoformat() if report.actual_finish else '—'}. "
+        f"Flag threshold now: {limit}%.",
         color=GRAY,
     )
     if report.zero_cost_deviation:
