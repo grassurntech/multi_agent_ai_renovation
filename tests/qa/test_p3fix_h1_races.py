@@ -74,7 +74,7 @@ def session(factory: sessionmaker[Session]) -> Iterator[Session]:
 
 
 def _together(monkeypatch: pytest.MonkeyPatch, module: str, name: str) -> threading.Barrier:
-    """Wrap ``module.name`` so each call waits until two calls have arrived (3 s at most)."""
+    """Wrap ``module.name`` so each call waits until two calls have arrived (1 s at most)."""
     target = importlib.import_module(module)
     real: Callable[..., Any] = getattr(target, name)
     barrier = threading.Barrier(2, timeout=1)

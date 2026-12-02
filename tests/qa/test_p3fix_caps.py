@@ -393,6 +393,16 @@ _FACTS = {
         ("Fine. Visit www.example-bad.net now", "Fine."),
         ("Fine. See ｅｖｉｌ.ｃｏｍ now.", "Fine."),  # full-width look-alike domain (NFKC)
         ("Costs rose 12%.", ""),  # nothing left: the caller falls back
+        ("Fine. See evil.ai now.", "Fine."),  # any top-level domain, not a list of them
+        ("Fine. See evil.shop now.", "Fine."),
+        ("Fine. Visit evil .com now", "Fine."),
+        ("Fine. Visit evil dot com now", "Fine."),
+        ("Fine. Visit evil[.]com now", "Fine."),
+        ("Fine. Visit evil\u3002com now", "Fine."),  # ideographic full stop
+        ("Fine. [here](evil) now", "Fine."),
+        ("Fine. <a href=x>y</a>", "Fine."),
+        ("Fine. See evil. com", ""),  # a link split over a sentence break: nothing is trusted
+        ("Fine, i.e. quiet. e.g. paint is done.", "Fine, i.e. quiet. e.g. paint is done."),
     ],
 )
 def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expected: str) -> None:

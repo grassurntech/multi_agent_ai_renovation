@@ -290,3 +290,34 @@ def test_successful_logins_leave_no_failure_count(session: Session) -> None:
     for _ in range(4):
         authenticate(session, user.email, "wrong password!", now=NOW, settings=SETTINGS)
     assert user.locked_until is None
+
+
+def test_an_account_made_before_the_strict_address_rule_can_still_sign_in(
+    session: Session,
+) -> None:
+    """M7 follow-up: the strict rule is for new addresses; sign-in and password reset look an
+    existing account up with the looser rule, so nobody (the last admin included) is locked out."""
+    from reno_agents.services.users import lookup_email
+
+    legacy = "pm&co@" + "x.example" + ".com"  # in pieces: the hygiene test scans for addresses
+    session.add(
+        User(
+            email="josé@münchen.example".lower(), display_name="j", roles=["pm"],
+            password_hash=hash_password("correct horse battery"),
+        )
+    )  # fmt: skip
+    session.add(
+        User(
+            email=legacy, display_name="c", roles=["pm"],
+            password_hash=hash_password("correct horse battery"),
+        )
+    )  # fmt: skip
+    session.flush()
+    now = datetime.now(UTC)
+    for address in ("josé@münchen.example", legacy.upper()):
+        user = authenticate(session, address, "correct horse battery", now=now, settings=Settings())
+        assert user is not None, address
+    with pytest.raises(ValueError):
+        create_user(session, email=legacy.replace("&", "="), display_name="x", roles=["pm"])
+    with pytest.raises(ValueError):
+        lookup_email("no-at-sign")

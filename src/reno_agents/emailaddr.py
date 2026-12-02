@@ -13,12 +13,14 @@ from email.utils import getaddresses
 
 LOCAL_MAX = 64
 ADDRESS_MAX = 254
-# Letters, digits and . _ % + - ' in the local part; no = ? : , ; < > ( ) [ ] " \ or spaces, which
-# is everything that gives the mail parser another reading. Labels are ASCII letters, digits and
-# hyphens; the last one is letters only (so no bare IP or number).
-_LOCAL = re.compile(r"[A-Za-z0-9_%+'-]+(?:\.[A-Za-z0-9_%+'-]+)*")
+# The local part takes letters, digits and ``. _ % + - ' ! # $ & * / ^ ` { | } ~``; it never takes
+# ``= ? : , ; < > ( ) [ ] " \`` or spaces, which is everything that gives the mail parser another
+# reading (encoded words, groups, lists, quoting). Labels are ASCII letters, digits and hyphens
+# (an international name must be written in its ``xn--`` form); the last one is letters only, or
+# a ``xn--`` label, so no bare IP or number.
+_LOCAL = re.compile(r"[A-Za-z0-9_%+'!#$&*/^`{|}~-]+(?:\.[A-Za-z0-9_%+'!#$&*/^`{|}~-]+)*")
 _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-_TLD = re.compile(r"[A-Za-z]{2,63}")
+_TLD = re.compile(r"[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59}")
 
 
 def strict_address(raw: str) -> str:

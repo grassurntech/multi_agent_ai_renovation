@@ -41,9 +41,9 @@ def _strong_secret(value: str, min_chars: int) -> bool:
 def _strict_date(value: Any) -> Any:
     """Accept only ``YYYY-MM-DD`` text or a ``date``: never an epoch number or a datetime."""
     if isinstance(value, datetime) or not isinstance(value, (str, date)):
-        raise ValueError(f"holidays must be dates written YYYY-MM-DD, got {value!r}")
+        raise ValueError("holidays must be dates written YYYY-MM-DD")
     if isinstance(value, str) and not _ISO_DATE.fullmatch(value):
-        raise ValueError(f"holidays must be dates written YYYY-MM-DD, got {value!r}")
+        raise ValueError("holidays must be dates written YYYY-MM-DD")
     return value
 
 
@@ -135,7 +135,11 @@ class Settings(BaseSettings):
         Every process (web, worker, migrations, CLI) connects through this, so they share one
         database whatever directory they start in. Other URLs are returned unchanged.
         """
-        url = make_url(self.database_url)
+        try:
+            url = make_url(self.database_url)
+        except Exception:
+            # The text may hold a password: say which variable, not what it says.
+            raise SettingsError("RENO_DATABASE_URL: not a valid database URL") from None
         if url.get_backend_name() != "sqlite" or not url.database:
             return self.database_url
         if url.database == ":memory:" or url.database.startswith("file:"):
@@ -204,7 +208,7 @@ class Settings(BaseSettings):
     @classmethod
     def _check_timezone(cls, value: str) -> str:
         if value not in _known_timezones():
-            raise ValueError(f"unknown time zone {value!r}; use an IANA name such as UTC")
+            raise ValueError("unknown time zone; use an IANA name such as UTC")
         return value
 
     @field_validator(
@@ -234,7 +238,9 @@ class Settings(BaseSettings):
     def _check_cross_fields(self) -> Self:
         if self.app_env == "prod":
             key = self.secret_key.get_secret_value()
-            if DEFAULT_SECRET_KEY in key or not _strong_secret(key, MIN_PROD_SECRET_CHARS):
+            if DEFAULT_SECRET_KEY in key.casefold() or not _strong_secret(
+                key, MIN_PROD_SECRET_CHARS
+            ):
                 raise ValueError(
                     "secret_key: RENO_SECRET_KEY must be set to a random value of at least "
                     f"{MIN_PROD_SECRET_CHARS} characters when RENO_APP_ENV=prod"
@@ -258,7 +264,7 @@ class Settings(BaseSettings):
             raise ValueError("at least one workday is required")
         bad = sorted(d for d in value if not 0 <= d <= 6)
         if bad:
-            raise ValueError(f"workdays must be 0 (Mon) to 6 (Sun), got {bad}")
+            raise ValueError("workdays must be 0 (Mon) to 6 (Sun)")
         return value
 
 
@@ -291,4 +297,5 @@ def get_settings() -> Settings:
     try:
         return Settings()
     except ValidationError as exc:
-        raise SettingsError(settings_problems(exc, "RENO_")) from None
+        problems = settings_problems(exc, "RENO_")
+    raise SettingsError(problems) from None  # outside the except: no chained error holds the input

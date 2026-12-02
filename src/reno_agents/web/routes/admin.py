@@ -317,7 +317,7 @@ def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
                 Setting(
                     "RENO_SECRET_KEY",
                     "not set: a random key per start, so sessions end on restart"
-                    if settings.secret_key.get_secret_value() == DEFAULT_SECRET_KEY
+                    if DEFAULT_SECRET_KEY in settings.secret_key.get_secret_value().casefold()
                     else "set (hidden)",
                     masked=True,
                 ),
@@ -421,6 +421,9 @@ async def _uploaded_file(request: Request, _: User = AdminUser) -> AsyncIterator
     Declaring ``File()`` on the route would make FastAPI parse (and spool) up to 5 MB before any
     dependency runs, so an anonymous caller could make the server do that work.
     """
+    # The role check has just read the database, which on SQLite starts a transaction that owns
+    # the write lock: let go before waiting on a body that a slow client may drip for seconds.
+    request.state.db_session.rollback()
     form = await request.form()
     try:
         part = form.get("file")

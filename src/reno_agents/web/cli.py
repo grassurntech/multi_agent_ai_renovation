@@ -20,7 +20,7 @@ from reno_agents.config import Settings, SettingsError, get_settings
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.db.models import User
 from reno_agents.passwords import check_password_rule
-from reno_agents.services.users import create_user, normalize_email, set_password
+from reno_agents.services.users import create_user, lookup_email, set_password
 
 
 class CliError(Exception):
@@ -57,7 +57,7 @@ def _read_password(from_stdin: bool) -> str:
 def _run(args: argparse.Namespace, settings: Settings) -> str:
     engine = make_engine(settings.effective_database_url)
     try:
-        if not inspect(engine).has_table("users"):
+        if not inspect(engine.execution_options(sqlite_begin="lazy")).has_table("users"):
             raise CliError("the database has no tables yet: run `uv run alembic upgrade head`")
         password = _read_password(args.password_stdin)
         with make_session_factory(engine)() as s:
@@ -72,7 +72,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> str:
                 s.commit()
                 return f"created admin {user.email}"
             try:
-                address = normalize_email(args.email)
+                address = lookup_email(args.email)
             except ValueError as exc:
                 raise CliError(str(exc)) from exc
             user_row = s.scalar(select(User).where(func.lower(User.email) == address))

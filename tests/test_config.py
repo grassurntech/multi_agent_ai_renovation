@@ -247,3 +247,31 @@ def test_get_settings_error_names_variables_and_never_a_value(
         for hidden in (secret, "db-secret-value", "too-short", "not-a-number"):
             assert hidden not in text
     assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__
+
+
+def test_a_bad_database_url_is_reported_without_its_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from reno_agents.config import SettingsError
+
+    monkeypatch.setenv("RENO_DATABASE_URL", "postgresql://user:db-secret-value@host:notaport/db")
+    with pytest.raises(SettingsError) as excinfo:
+        _ = Settings().effective_database_url
+    assert "RENO_DATABASE_URL" in str(excinfo.value)
+    assert "db-secret-value" not in str(excinfo.value) and "notaport" not in str(excinfo.value)
+
+
+def test_settings_messages_do_not_echo_the_offending_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    from reno_agents.config import SettingsError, get_settings
+
+    monkeypatch.setenv("RENO_TIMEZONE", "Mars/Olympus-secretish")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(SettingsError) as excinfo:
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+    assert "secretish" not in str(excinfo.value) and "RENO_TIMEZONE" in str(excinfo.value)
+
+
+def test_prod_refuses_the_placeholder_in_any_case() -> None:
+    with pytest.raises(ValueError):
+        Settings(app_env="prod", secret_key="ChangeMe-q7Zk3VbN9xLp2WmT5yHs8DfG1aRc4EuJ")  # type: ignore[arg-type]

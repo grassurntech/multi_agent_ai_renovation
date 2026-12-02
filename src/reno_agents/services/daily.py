@@ -466,9 +466,15 @@ def _highlights(
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _LINKISH = re.compile(
-    r"://|\bwww\.|@|\bmailto:|"
-    r"\b[a-z0-9][a-z0-9-]*\.(?:com|org|net|io|co|us|uk|info|biz|app|dev|xyz|ly|me|gov|edu|ru|cn|"
-    r"tk|top|site|online|link|click)\b",
+    r"://|\bwww\b|@|\bmailto:|"
+    r"[a-z][.\u3002\uff61\uff0e][a-z]{2,}|"  # letter, dot, letters: a domain, whatever the TLD
+    r"\s[.\u3002]\s*[a-z]{2,}|"  # " .com"
+    r"\bdot\b|\(dot\)|\[\.\]|\]\(|<\s*[a-z/!]",  # spelled-out dots, markdown links, tags
+    re.IGNORECASE,
+)
+_KNOWN_TLD = re.compile(
+    r"[a-z]\.(?:com|org|net|io|co|us|uk|info|biz|app|dev|xyz|ly|me|gov|edu|ru|cn|tk|top|site|"
+    r"online|link|click|ai|sh|shop|cc|to|gl|is|gd|tv|ws)\b",
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -493,8 +499,9 @@ def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
     from other words and are left to the prompt. Returns ``""`` when nothing is left."""
     # The run date is left out: its digits would let "12" or "2" through as if they were figures.
     allowed = _numbers(json.dumps({k: v for k, v in facts.items() if k != "run_date"}))
+    text = unicodedata.normalize("NFKC", text)
     kept: list[str] = []
-    for sentence in _SENTENCE_END.split(unicodedata.normalize("NFKC", text)):
+    for sentence in _SENTENCE_END.split(text):
         if _LINKISH.search(sentence) or _PERCENT.search(sentence):
             continue
         if not _numbers(sentence) <= allowed:
@@ -502,7 +509,13 @@ def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
         kept.append(sentence.strip())
     if len(kept) != len(_SENTENCE_END.split(text)):
         log.warning("daily summary highlights: dropped sentences with links or unknown figures")
-    return " ".join(k for k in kept if k)
+    result = " ".join(k for k in kept if k)
+    # A link split across a sentence break ("evil. com") passes sentence by sentence; read it as
+    # one once the breaks are closed up, and trust nothing of the paragraph if it shows.
+    if _KNOWN_TLD.search(re.sub(r"([.\u3002])\s+", r"\1", result)):
+        log.warning("daily summary highlights: dropped, a link spans sentences")
+        return ""
+    return result
 
 
 def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[str, Any]) -> str:

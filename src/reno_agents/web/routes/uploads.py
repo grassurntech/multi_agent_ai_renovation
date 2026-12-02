@@ -149,7 +149,8 @@ def _ingest(
     The transaction starts lazily on SQLite: storing a video (an ffmpeg run, a bucket upload) must
     not hold the write lock; it is taken when the media row is written.
     """
-    s.connection(execution_options={SQLITE_BEGIN: LAZY})
+    if not s.in_transaction():  # (a rejected file leaves its transaction open, already lazy)
+        s.connection(execution_options={SQLITE_BEGIN: LAZY})
     if received.reject is not None:
         status, reason = received.reject
         return UploadRow(

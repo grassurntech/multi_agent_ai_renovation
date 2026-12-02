@@ -210,3 +210,105 @@ def test_user_without_password_warns_once(caplog: pytest.LogCaptureFixture) -> N
     caplog.set_level(logging.WARNING)
     SmtpNotifier(_settings(smtp_user="reno"), smtp_class=Recorder)
     assert "SMTP login is skipped" in caplog.text
+
+
+# --- the deadline covers the whole send (M8 follow-up) -----------------------------------------
+
+
+def _slow_server(script: Any) -> tuple[int, Any]:
+    """A local server that runs ``script(conn)`` for its one connection."""
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve() -> None:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return
+        with conn:
+            try:
+                script(conn)
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1], srv
+
+
+def test_a_server_that_drips_its_goodbye_cannot_hold_the_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import time
+
+    from reno_agents.notify import smtp as smtp_mod
+
+    def script(conn: Any) -> None:
+        f = conn.makefile("rwb")
+        f.write(b"220 hi\r\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            if not line:
+                return
+            cmd = line[:4].upper()
+            if cmd in (b"EHLO", b"HELO") or cmd in (b"MAIL", b"RCPT"):
+                f.write(b"250 ok\r\n")
+            elif cmd == b"DATA":
+                f.write(b"354 go\r\n")
+                f.flush()
+                while f.readline().rstrip() != b".":
+                    pass
+                f.write(b"250 queued\r\n")
+            elif cmd == b"QUIT":
+                f.flush()
+                for _ in range(200):  # one byte at a time, never finishing the line
+                    conn.sendall(b"2")
+                    time.sleep(0.1)
+                return
+            f.flush()
+
+    port, srv = _slow_server(script)
+    monkeypatch.setattr(smtp_mod, "SMTP_TIMEOUT_S", 0.5)
+    notifier = SmtpNotifier(_settings(smtp_host="127.0.0.1", smtp_port=port, smtp_starttls=False))
+    done = threading.Event()
+
+    def send() -> None:
+        notifier.send(["a@example.com"], "[Reno] Hi", "Body")  # the message was accepted: no error
+        done.set()
+
+    threading.Thread(target=send, daemon=True).start()
+    assert done.wait(5.0)  # four timeouts of 0.5 s at most, not the 20 s of dripping
+    srv.close()
+
+
+def test_a_slow_name_lookup_does_not_defeat_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from reno_agents.notify import smtp as smtp_mod
+
+    def script(conn: Any) -> None:
+        for _ in range(200):  # a banner that never ends
+            conn.sendall(b"2")
+            time.sleep(0.1)
+
+    port, srv = _slow_server(script)
+    real = socket_getaddrinfo = __import__("socket").getaddrinfo
+
+    def slow(*a: Any, **k: Any) -> Any:
+        time.sleep(1.2)  # longer than the 1 s deadline
+        return real(*a, **k)
+
+    monkeypatch.setattr("socket.getaddrinfo", slow)
+    monkeypatch.setattr(smtp_mod, "SMTP_TIMEOUT_S", 0.25)
+    notifier = SmtpNotifier(_settings(smtp_host="127.0.0.1", smtp_port=port, smtp_starttls=False))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        notifier.send(["a@example.com"], "[Reno] Hi", "Body")
+    assert time.monotonic() - started < 4.0
+    srv.close()
+    assert socket_getaddrinfo is real

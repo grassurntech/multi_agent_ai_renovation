@@ -52,25 +52,33 @@ class _Deadline:
 
     def __init__(self, smtp: Any, seconds: float) -> None:
         self.fired = threading.Event()
+        self._done = threading.Event()
         self._smtp = smtp
-        self._timer = threading.Timer(seconds, self._cut)
-        self._timer.daemon = True
+        self._seconds = seconds
+        self._thread = threading.Thread(target=self._watch, daemon=True)
 
     def __enter__(self) -> _Deadline:
-        self._timer.start()
+        self._thread.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._timer.cancel()
+        self._done.set()
 
-    def _cut(self) -> None:
+    def _watch(self) -> None:
+        if self._done.wait(self._seconds):
+            return  # finished in time
         self.fired.set()
-        sock = getattr(self._smtp, "sock", None)
-        if sock is not None:
-            with contextlib.suppress(Exception):
-                sock.shutdown(socket.SHUT_RDWR)
-            with contextlib.suppress(Exception):
-                sock.close()
+        # The socket does not exist while the name is still being resolved; once it does (the
+        # banner read follows), cut it. Keep trying until the send ends.
+        while not self._done.is_set():
+            sock = getattr(self._smtp, "sock", None)
+            if sock is not None:
+                with contextlib.suppress(Exception):
+                    sock.shutdown(socket.SHUT_RDWR)
+                with contextlib.suppress(Exception):
+                    sock.close()
+                return
+            self._done.wait(0.05)
 
 
 class SmtpNotifier:
@@ -112,6 +120,8 @@ class SmtpNotifier:
             try:
                 if self._smtp_class is None:
                     smtp.connect(self._host, self._port)  # inside the deadline: banner included
+                    if deadline.fired.is_set():
+                        raise TimeoutError("past the time limit")  # a slow name lookup used it up
                 if self._starttls and self._port != IMPLICIT_TLS_PORT:
                     smtp.starttls(context=ssl.create_default_context())
                 if self._user and self._password:
@@ -125,9 +135,11 @@ class SmtpNotifier:
                 if deadline.fired.is_set() and isinstance(exc, Exception):
                     raise TimeoutError("the SMTP send ran past its time limit") from None
                 raise
-        with contextlib.suppress(Exception):  # accepted already: a bad goodbye must not re-send
-            smtp.quit()
-        _close(smtp)
+            # Still inside the deadline: a server that drips its goodbye must not hold the send.
+            # Accepted already, so a bad goodbye is ignored (it must not make the outbox re-send).
+            with contextlib.suppress(Exception):
+                smtp.quit()
+            _close(smtp)
 
     def _new(self) -> Any:
         """A connection object. Real ones are created unconnected, so ``send`` can connect inside

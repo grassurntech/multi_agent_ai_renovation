@@ -207,6 +207,10 @@ def acquire_write_lock(session: Session) -> None:
     it starts ``BEGIN IMMEDIATE`` now, so what the caller reads next is current and stays so
     until commit. Called automatically for every ``SELECT ... FOR UPDATE`` (ORM or Core
     select run through a ``Session``).
+
+    Limit: inside an open SAVEPOINT of a lazy session that has not written yet, SQLite already
+    counts a transaction as started, so this cannot upgrade it. Nothing runs a guard inside a
+    SAVEPOINT today (they only wrap an ``add``); keep it that way.
     """
     conn = session.connection()
     if conn.dialect.name != "sqlite":

@@ -288,7 +288,7 @@ def _migrate(url: str) -> str | None:
 
 
 def _check_schema(engine: Engine, url: str) -> None:
-    with engine.connect() as conn:
+    with engine.execution_options(sqlite_begin="lazy").connect() as conn:  # read only: no lock
         current = MigrationContext.configure(conn).get_current_revision()
     if current is None:
         raise CliError("the database has no tables yet: run `reno init` first")
@@ -667,7 +667,7 @@ def _cmd_init(args: argparse.Namespace, settings: Settings) -> int:
         media_root.mkdir(parents=True, exist_ok=True)
     engine = make_engine(url)
     try:
-        with make_session_factory(engine)() as s:
+        with make_session_factory(engine, lazy=True)() as s:
             ref = active_reference(s, settings)
     finally:
         engine.dispose()

@@ -4,6 +4,7 @@ Roles are the six from the design doc (§2); ``admin`` doesn't imply any other r
 always at least one active admin: the last one can't remove their own role or deactivate.
 """
 
+import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
@@ -37,12 +38,28 @@ __all__ = [
     "authenticate",
     "create_user",
     "deactivate",
+    "lookup_email",
     "normalize_email",
     "reactivate",
     "set_password",
     "set_roles",
     "verify_password",
 ]
+
+
+_LOOKUP = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def lookup_email(email: str) -> str:
+    """Trimmed and lowercased, for finding an existing account (sign-in, password reset).
+
+    Looser than ``normalize_email`` on purpose: an account created before the strict rule keeps
+    working, so a user or the last admin is never locked out by a rule about new addresses.
+    """
+    address = email.strip().lower()
+    if len(address) > EMAIL_MAX or not _LOOKUP.fullmatch(address):
+        raise ValueError("enter a valid email address")
+    return address
 
 
 def normalize_email(email: str) -> str:
@@ -179,7 +196,7 @@ def authenticate(
     ``login_max_failures`` wrong passwords the account locks for ``login_lockout_s``.
     """
     try:
-        address = normalize_email(email)
+        address = lookup_email(email)
     except ValueError:
         verify_password(password, None)
         return None
