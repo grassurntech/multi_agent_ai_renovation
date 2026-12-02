@@ -1,0 +1,184 @@
+/* Dashboard, unit page, leasing view (Phase 3 Task 8). Uses only the app.css tokens. */
+
+.small { font-size: var(--text-small); }
+.num { font-variant-numeric: tabular-nums; }
+.crumbs { margin: 0 0 var(--space-3); font-size: var(--text-small); }
+
+/* ---- Dashboard ----------------------------------------------------------------------- */
+
+.stat-grid {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 76px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--gray-50);
+  color: var(--black);
+  text-decoration: none;
+  transition: background-color var(--motion), box-shadow var(--motion);
+}
+.stat:hover { background: var(--gray-100); box-shadow: var(--shadow-md); color: var(--black); }
+.stat.is-active { background: var(--ok-bg); box-shadow: inset 0 0 0 2px var(--teal-dark); }
+.stat-n {
+  font-family: var(--font-heading);
+  font-size: var(--text-h2);
+  font-weight: 300;
+  letter-spacing: var(--tracking-heading);
+  line-height: 1.1;
+}
+.stat-label { font-size: var(--text-small); color: var(--gray-600); }
+
+.dash-grid { display: grid; grid-template-columns: 1fr; gap: var(--space-4); margin-bottom: var(--space-4); }
+.dash-grid .card, .units-list { min-width: 0; }
+.card + .card, .card + .units-list { margin-top: var(--space-4); }
+.dash-grid .card + .card { margin-top: 0; }
+
+.figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-3); margin: 0 0 var(--space-3); }
+.figures div { min-width: 0; }
+.figures dt { font-size: var(--text-small); color: var(--gray-600); }
+.figures dd {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: var(--text-h3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary { margin: 0; max-height: 28em; overflow: auto; }
+
+.units-list { margin-top: var(--space-5); }
+.filters {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+  align-items: end;
+  margin-bottom: var(--space-4);
+}
+.field-check label { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; font-weight: 400; }
+.field-check input { width: 20px; height: 20px; margin: 0; }
+.filter-actions { display: flex; gap: var(--space-2); }
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+/* Tables turn into stacked cards on a phone: the page never scrolls sideways. */
+@media (max-width: 640px) {
+  .stack-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .stack-table, .stack-table tbody, .stack-table tfoot, .stack-table tr, .stack-table td, .stack-table th { display: block; width: 100%; }
+  .stack-table tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--gray-200); }
+  .stack-table td, .stack-table th { border: 0; padding: var(--space-1) 0; text-align: left; }
+  .stack-table td.num, .stack-table th.num { text-align: left; }
+  .stack-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--text-small);
+    font-weight: 500;
+    color: var(--gray-600);
+  }
+}
+
+@media (min-width: 640px) {
+  .stat-grid { grid-template-columns: repeat(3, 1fr); }
+  .filters { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+}
+@media (min-width: 900px) {
+  .stat-grid { grid-template-columns: repeat(9, 1fr); }
+  .dash-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* ---- Unit page ----------------------------------------------------------------------- */
+
+.unit-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.unit-head h1 { margin-bottom: var(--space-2); }
+.unit-label { color: var(--gray-600); margin: 0; }
+.unit-meta { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+.unit-links { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+@media (min-width: 768px) {
+  .unit-head { flex-direction: row; justify-content: space-between; align-items: flex-start; }
+  .unit-meta { align-items: flex-end; }
+}
+
+.facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0; }
+.facts div { min-width: 0; }
+.facts dt { font-size: var(--text-small); color: var(--gray-600); }
+.facts dd { margin: 0; font-weight: 500; }
+
+.section-nav { margin-bottom: var(--space-4); }
+.section-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.section-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--gray-100);
+  color: var(--gray-700);
+  font-size: var(--text-small);
+  text-decoration: none;
+}
+.section-nav a:hover { background: var(--gray-200); color: var(--black); }
+
+.unit-sections > .unit-section + .unit-section { margin-top: var(--space-4); }
+.unit-section { scroll-margin-top: var(--space-4); }
+.unit-section h2 { font-size: var(--text-h3); font-weight: 500; }
+.unit-section h3 { font-size: var(--text-body); font-weight: 600; margin-bottom: var(--space-2); }
+.roadmap-table { table-layout: fixed; }
+@media (min-width: 641px) {
+  .roadmap-table th:nth-child(1) { width: 32%; }
+  .roadmap-table th:nth-child(2) { width: 16%; }
+  .roadmap-table th:nth-child(3) { width: 14%; }
+  .roadmap-table th:nth-child(4), .roadmap-table th:nth-child(5) { width: 19%; }
+}
+.unit-section h4 { font-size: var(--text-small); color: var(--gray-600); margin: var(--space-3) 0 var(--space-2); }
+
+.gallery { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--space-2); }
+.media-tile { position: relative; display: block; border-radius: var(--radius); overflow: hidden; background: var(--gray-100); aspect-ratio: 4 / 3; }
+.media-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.media-tile .tag { position: absolute; left: var(--space-1); bottom: var(--space-1); background: var(--black); color: var(--white); }
+.media-ph { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--gray-600); font-size: var(--text-small); }
+.phase + .phase { margin-top: var(--space-4); }
+
+.plain-list { list-style: none; margin: 0 0 var(--space-4); padding: 0; }
+.plain-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) 0; border-bottom: 1px solid var(--gray-200); }
+.plain-list li > span:first-child { flex: 1 1 14em; min-width: 0; }
+
+.data-table tfoot th, .data-table tfoot td { border-top: 2px solid var(--gray-200); font-weight: 600; }
+.data-table td.over { color: var(--danger); }
+
+.timeline, .audit { list-style: none; margin: 0; padding: 0; }
+.timeline li, .audit li { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--gray-200); }
+.when { font-variant-numeric: tabular-nums; color: var(--gray-600); min-width: 9.5em; }
+.audit .what { font-weight: 500; }
+
+/* ---- Leasing ------------------------------------------------------------------------- */
+
+.lease-grid { list-style: none; margin: 0 0 var(--space-4); padding: 0; display: grid; grid-template-columns: 1fr; gap: var(--space-4); }
+.lease-grid .card + .card { margin-top: 0; }
+.lease-grid h2 { font-size: var(--text-h3); font-weight: 500; margin-bottom: var(--space-2); }
+.thumbs { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-2); }
+.thumbs img { display: block; width: 100%; height: auto; border-radius: var(--radius); aspect-ratio: 4 / 3; object-fit: cover; background: var(--gray-100); }
+@media (min-width: 640px) {
+  .lease-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (min-width: 1024px) {
+  .lease-grid { grid-template-columns: repeat(3, 1fr); }
+}

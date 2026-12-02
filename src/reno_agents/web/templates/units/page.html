@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Portfolio</a></p>
+{% include "units/_header.html" %}
+<nav class="section-nav" aria-label="Sections">
+  <ul>
+    {% for sec in sections %}
+    <li><a href="#sec-{{ sec.name }}">{{ sec.title }}</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+<div class="unit-sections">
+  {% for sec in sections %}
+  {% include "units/_" ~ sec.name ~ ".html" %}
+  {% endfor %}
+</div>
+{% endblock %}

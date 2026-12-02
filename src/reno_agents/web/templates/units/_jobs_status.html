@@ -1,0 +1,27 @@
+{# The jobs block. It polls itself while a job is unfinished and swaps itself out, the same contract
+   as the upload task's jobs partial (id "job-status"), so either one can serve GET /units/{id}/_jobs
+   and the card around it stays. #}
+<div id="job-status" class="job-status" aria-live="polite"{% if jobs_unfinished %} hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  {% if job_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Tries</th><th scope="col">Started</th><th scope="col">Finished</th></tr>
+      </thead>
+      <tbody>
+        {% for j in job_rows %}
+        <tr>
+          <td data-label="Job">{{ j.kind }}</td>
+          <td data-label="Status"><span class="tag{% if j.status == "failed" %} danger{% elif j.status in ("queued", "running") %} warn{% else %} teal{% endif %}">{{ j.status }}</span>{% if j.error %}<br><span class="small">{{ j.error }}</span>{% endif %}</td>
+          <td data-label="Tries">{{ j.attempts }}</td>
+          <td data-label="Started">{{ j.created }}</td>
+          <td data-label="Finished">{{ j.finished }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No jobs yet.</p>
+  {% endif %}
+</div>

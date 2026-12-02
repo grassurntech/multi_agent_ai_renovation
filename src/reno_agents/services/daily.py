@@ -234,6 +234,22 @@ def daily_run(
     return summary
 
 
+def portfolio_facts(s: Session, today: date, settings: Settings) -> dict[str, Any]:
+    """The summary's figures for ``today`` without writing anything or calling a model.
+
+    The same computation ``daily_run`` feeds the summary with (``_facts``): units by stage, the
+    in-progress budget, at-risk units, yesterday's completions and pending decisions. The web
+    dashboard shows it live. Reads only; money is rendered as cent strings.
+    """
+    units = sorted(s.scalars(select(Unit)), key=lambda u: (u.code, u.id))
+    days = [
+        _evaluate(s, u, today=today, settings=settings)
+        for u in units
+        if u.stage == Stage.IN_PROGRESS
+    ]
+    return _facts(s, units, days, today)
+
+
 def _escalation_key(day: _UnitDay, e: Escalation) -> str:
     """``esc:<unit>:<kind>:<key>:<magnitude>``. Slip and overspend name the baseline in ``<key>``
     (``unit@v2``): a re-baselined plan starts their dedup over, even at the same magnitude."""
