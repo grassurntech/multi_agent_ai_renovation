@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Plan · {{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('plan.css') }}">{% endblock %}
+{% block content %}
+<div class="plan-head">
+  <div>
+    <p class="eyebrow">Plan</p>
+    <h1>{{ unit.code }}</h1>
+    <p class="plan-meta">{{ unit.label }} · <span class="badge stage-{{ stage }}">{{ stage.replace("_", " ") }}</span></p>
+  </div>
+  <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}">Back to the unit</a></p>
+</div>
+
+{% if approval %}
+  {% if approval.decision == "pending" %}
+  <p class="alert alert-warn" role="status">Waiting for the asset manager: the scope total is {{ total.currency }} {{ approval.total }}.
+    {% if is_asset_manager %}<a href="/approvals">Decide in the approvals inbox.</a>{% endif %}</p>
+  {% elif approval.decision == "rejected" %}
+  <p class="alert alert-error" role="status">The asset manager sent this plan back{% if approval.decided %} on {{ approval.decided }}{% endif %}.
+    {% if approval.note %}Note: {{ approval.note }}{% endif %}</p>
+  {% elif approval.decision in ("approved", "auto") %}
+  <p class="alert alert-ok" role="status">Approved{% if approval.decision == "auto" %} automatically{% endif %}{% if approval.decided %} on {{ approval.decided }}{% endif %}: {{ total.currency }} {{ approval.total }}.</p>
+  {% endif %}
+{% endif %}
+
+{% if not has_lines %}
+<div class="card">
+  <p>This unit has no plan yet (stage: {{ stage.replace("_", " ") }}). The plan appears here once the Planner has run.</p>
+</div>
+{% else %}
+
+{% if stage == "planned" and not editable %}
+<p class="alert">Only this unit's PM can change and submit the plan. You can read it here.</p>
+{% endif %}
+
+{% if editable %}
+<form class="plan-form" method="post" action="/units/{{ unit.id }}/plan/submit"
+      hx-post="/units/{{ unit.id }}/plan/_total" hx-trigger="change, input delay:500ms"
+      hx-target="#plan-total" hx-swap="innerHTML">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="stage_seen" value="{{ stage_seen }}">
+  <input type="hidden" name="lines_seen" value="{{ lines_seen }}">
+{% endif %}
+
+  <div class="tier-grid">
+    {% for col in columns %}
+    <section class="tier-col" aria-labelledby="tier-{{ col.key }}">
+      <h2 class="tier-title" id="tier-{{ col.key }}">{{ col.label }}</h2>
+      <p class="tier-sub">{{ col.included }} of {{ col.lines|length }} included · {{ col.subtotal }}</p>
+      {% for line in col.lines %}
+      <article class="plan-line{% if not line.included %} is-out{% endif %}">
+        <div class="plan-line-top">
+          {% if editable %}
+          <div class="check-row">
+            <input type="checkbox" id="inc-{{ line.id }}" name="include" value="{{ line.id }}"{% if line.included %} checked{% endif %}>
+            <label for="inc-{{ line.id }}">Include in scope</label>
+          </div>
+          {% else %}
+          <span class="tag {{ 'teal' if line.included else '' }}">{{ "Included" if line.included else "Not included" }}</span>
+          {% endif %}
+          <span class="plan-money">{{ line.total }}</span>
+        </div>
+        <h3 class="plan-line-title">{{ line.room }}</h3>
+        <p class="plan-line-desc">{{ line.description }}</p>
+        <p class="plan-line-meta muted">{{ line.quantity }} · materials {{ line.materials }} · labor {{ line.labor }}</p>
+
+        {% if line.procurement_needed %}
+          <p class="tag warn">Procurement needed</p>
+          {% if line.procurement_note %}<p class="plan-line-meta muted">{{ line.procurement_note }}</p>{% endif %}
+          {% if editable %}
+          <div class="field">
+            <label for="est-{{ line.id }}">Your materials estimate</label>
+            <input class="input" type="text" inputmode="decimal" autocomplete="off" id="est-{{ line.id }}"
+                   name="estimate_{{ line.id }}" value="{{ line.estimate }}" placeholder="e.g. 500.00">
+          </div>
+          {% endif %}
+        {% elif editable and line.options|length > 1 %}
+          <div class="field">
+            <label for="swap-{{ line.id }}">Item</label>
+            <select id="swap-{{ line.id }}" name="swap_{{ line.id }}">
+              {% for opt in line.options %}
+              <option value="{{ opt.sku }}"{% if opt.selected %} selected{% endif %}{% if opt.disabled %} disabled{% endif %}>{{ opt.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        {% elif line.item %}
+          <p class="plan-line-meta">{{ line.item }}</p>
+        {% endif %}
+
+        {% if line.flags %}
+        <p class="plan-flags">{% for flag in line.flags %}<span class="tag warn">{{ flag }}</span> {% endfor %}</p>
+        {% endif %}
+      </article>
+      {% else %}
+      <p class="muted">No lines in this tier.</p>
+      {% endfor %}
+    </section>
+    {% endfor %}
+  </div>
+
+  <div class="plan-summary">
+    <div id="plan-total" aria-live="polite">
+      {% include "plan/_total.html" %}
+    </div>
+    {% if editable %}
+    <button class="btn btn-primary" type="submit">Submit scope</button>
+    {% endif %}
+  </div>
+{% if editable %}
+</form>
+{% endif %}
+
+{% if pos %}
+<h2 class="plan-section">Purchase orders</h2>
+<ul class="plain-list">
+  {% for po in pos %}
+  <li><a href="/units/{{ unit.id }}/pos/{{ po.id }}">{{ po.supplier }}</a> · {{ po.total }} · <span class="tag{% if po.status == 'issued' %} teal{% endif %}">{{ po.status }}</span></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% endif %}
+{% endblock %}

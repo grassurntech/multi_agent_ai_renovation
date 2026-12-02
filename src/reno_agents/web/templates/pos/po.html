@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ po.number }} · {{ unit.code }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('plan.css') }}">{% endblock %}
+{% block content %}
+<div class="plan-head">
+  <div>
+    <p class="eyebrow">Purchase order</p>
+    <h1>{{ po.supplier }}</h1>
+    <p class="plan-meta">{{ po.number }} · <a href="/units/{{ unit.id }}/plan">{{ unit.code }}</a> · {{ unit.label }}
+      · <span class="tag{% if po.status == 'issued' %} teal{% endif %}">{{ "Issued" if po.status == "issued" else "Draft" }}</span></p>
+  </div>
+  <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/pos/{{ po.id }}/pdf">Open PDF</a></p>
+</div>
+
+{% if po.status == "draft" %}
+<p class="alert alert-warn">Draft: not issued to the supplier until the unit's PM signs it.</p>
+{% endif %}
+
+<dl class="po-facts">
+  <div><dt>Total</dt><dd>{{ currency }} {{ po.total }}</dd></div>
+  <div><dt>Created</dt><dd>{{ po.created }}</dd></div>
+  <div><dt>Signed</dt><dd>{{ po.signed or "Not signed" }}</dd></div>
+  <div><dt>Expected delivery</dt><dd>{{ po.expected_delivery or "Not set" }}</dd></div>
+</dl>
+
+<div class="table-wrap">
+  <table class="data-table po-table">
+    <caption class="visually-hidden">Lines on this purchase order</caption>
+    <thead>
+      <tr><th scope="col">SKU</th><th scope="col">For</th><th scope="col" class="num">Qty</th><th scope="col" class="num">Unit cost</th><th scope="col" class="num">Amount</th></tr>
+    </thead>
+    <tbody>
+      {% for line in lines %}
+      <tr><td>{{ line.sku }}</td><td>{{ line.description }}</td><td class="num">{{ line.qty }}</td><td class="num">{{ line.unit_cost }}</td><td class="num">{{ line.amount }}</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><th scope="row" colspan="4" class="num">Total ({{ currency }})</th><td class="num"><strong>{{ po.total }}</strong></td></tr>
+    </tfoot>
+  </table>
+</div>
+
+{% if can_sign %}
+<form class="card stack po-form" method="post" action="/units/{{ unit.id }}/pos/{{ po.id }}/sign">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2>Sign this PO</h2>
+  <div class="field">
+    <label for="sign-delivery">Expected delivery (optional)</label>
+    <input class="input" type="date" id="sign-delivery" name="expected_delivery">
+  </div>
+  <p class="hint">The first signed PO starts the work on the unit.</p>
+  <button class="btn btn-primary" type="submit">Sign and issue</button>
+</form>
+{% endif %}
+
+{% if can_set_delivery %}
+<form class="card stack po-form" method="post" action="/units/{{ unit.id }}/pos/{{ po.id }}/delivery">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2>Expected delivery</h2>
+  <div class="field">
+    <label for="delivery-date">Date the materials arrive</label>
+    <input class="input" type="date" id="delivery-date" name="expected_delivery" value="{{ po.expected_delivery }}" required>
+  </div>
+  <button class="btn btn-teal" type="submit">Save date</button>
+</form>
+{% endif %}
+{% endblock %}
