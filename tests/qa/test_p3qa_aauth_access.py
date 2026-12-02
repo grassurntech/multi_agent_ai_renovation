@@ -83,11 +83,6 @@ def test_reviewer_who_marked_the_work_complete_cannot_decide(env: Env) -> None:
         assert snapshot(env.engine) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AAUTH-2: on a unit with no assigned PM, a pm+qa_reviewer who ran the work as its "
-    "PM (signed the PO) can QA-pass it, as long as another PM clicked 'complete'",
-)
 def test_reviewer_who_acted_as_pm_on_a_pm_less_unit_cannot_decide(env: Env) -> None:
     with env.client() as client:
         me = sign_in(env, client, "pm", "qa_reviewer")

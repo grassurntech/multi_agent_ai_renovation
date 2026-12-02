@@ -937,6 +937,59 @@ def test_reviewer_cannot_be_who_marked_the_work_complete(
         )  # fmt: skip
 
 
+@pytest.mark.parametrize("how", ["signed_po", "requested_change", "submitted_scope"])
+def test_reviewer_who_acted_as_pm_on_a_unit_with_no_pm_is_excluded(
+    session: Session,
+    world: World,
+    flagged: QaReport,
+    settings: Settings,
+    ref: Reference,
+    how: str,
+) -> None:
+    """M6: with no assigned PM, anyone who ran the work as its PM is excluded, not only whoever
+    pressed "complete"."""
+    from reno_agents.db.models import Approval, PurchaseOrder
+
+    w = world
+    w.unit.pm_user_id = None
+    colleague = _user(session, "pm3@example.com", ["pm", "qa_reviewer"])
+    session.flush()
+    if how == "signed_po":
+        session.add(
+            PurchaseOrder(
+                unit_id=w.unit.id, supplier="S", status="issued", signed_by=colleague.id,
+                total=Decimal("1"),
+            )
+        )  # fmt: skip
+    elif how == "requested_change":
+        session.add(
+            Approval(
+                unit_id=w.unit.id, kind="change_request", total=Decimal("1"),
+                requested_by=colleague.id, decision="auto",
+            )
+        )  # fmt: skip
+    else:
+        session.add(
+            StageEvent(
+                unit_id=w.unit.id, event=Event.SCOPE_SUBMITTED.value, from_stage="planned",
+                to_stage="approved", actor_user_id=colleague.id,
+            )
+        )  # fmt: skip
+    session.flush()
+    with pytest.raises(PermissionError):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
+    # A reviewer who took no part in the work can still decide.
+    clean = _user(session, "qa9@example.com", ["qa_reviewer"])
+    session.flush()
+    decide_qa(
+        session, w.unit.id, report_id=flagged.id, reviewer_id=clean.id, passed=False,
+        note="rework", today=TODAY, settings=settings, ref=ref,
+    )  # fmt: skip
+
+
 def test_passing_flagged_report_requires_note(
     session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
 ) -> None:

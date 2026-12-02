@@ -65,11 +65,13 @@ from reno_agents.calc.schedule import ScheduleTask, WorkCalendar, build_schedule
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id
 from reno_agents.db.models import (
+    Approval,
     Baseline,
     CostEntry,
     Issue,
     Job,
     Media,
+    PurchaseOrder,
     QaReport,
     ScopeLine,
     StageEvent,
@@ -832,17 +834,38 @@ def _require_reviewer(s: Session, unit: Unit, reviewer_id: str) -> User:
         or QA_REVIEWER_ROLE not in user.roles
     ):
         raise PermissionError("only an active QA reviewer can decide QA")
-    completed_by = {
-        e.actor_user_id
-        for e in s.scalars(
-            select(StageEvent).where(
-                StageEvent.unit_id == unit.id, StageEvent.event == Event.WORK_COMPLETED.value
-            )
-        )
-    }
-    if user.id == unit.pm_user_id or user.id in completed_by:
+    if user.id == unit.pm_user_id or user.id in _acted_as_pm(s, unit.id):
         raise PermissionError("the unit's PM cannot review its QA")
     return user
+
+
+# The stage events only a unit's PM causes: submitting the scope, signing the first PO, completing.
+_PM_EVENTS = (Event.SCOPE_SUBMITTED, Event.FIRST_PO_SIGNED, Event.WORK_COMPLETED)
+
+
+def _acted_as_pm(s: Session, unit_id: str) -> set[str]:
+    """Who ran this unit's work as its PM, whoever the unit names as PM (it may name none): the
+    people behind the PM-only stage events, signed POs and change requests. QA must be someone
+    else (separation of duties)."""
+    actors: set[str | None] = set(
+        s.scalars(
+            select(StageEvent.actor_user_id).where(
+                StageEvent.unit_id == unit_id,
+                StageEvent.event.in_([e.value for e in _PM_EVENTS]),
+            )
+        )
+    )
+    actors |= set(
+        s.scalars(select(PurchaseOrder.signed_by).where(PurchaseOrder.unit_id == unit_id))
+    )
+    actors |= set(
+        s.scalars(
+            select(Approval.requested_by).where(
+                Approval.unit_id == unit_id, Approval.kind == "change_request"
+            )
+        )
+    )
+    return {a for a in actors if a is not None}
 
 
 def _plan_rework(
