@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id, utcnow
 from reno_agents.db.models import Outbox
+from reno_agents.emailaddr import strict_address
 from reno_agents.notify.base import Notifier
 
 log = logging.getLogger(__name__)
@@ -83,25 +84,18 @@ def one_line(text: str) -> str:
 
 
 def check_address(raw: str) -> str:
-    """One bare address (``name@domain``), stripped. Raises ``ValueError`` for anything else.
+    """One plain address (``name@domain``), stripped. Raises ``ValueError`` for anything else.
 
-    Display names, lists and any whitespace or control character are refused, so an address can
-    never smuggle in a header or a second recipient.
+    Display names, lists, encoded words, group syntax and any whitespace or control character are
+    refused (``emailaddr.strict_address``), so an address can never smuggle in a header or a
+    second recipient, and the mail library reads back exactly the address that was validated.
     """
     if not isinstance(raw, str):
         raise TypeError("a recipient address must be a string")
-    addr = raw.strip()
-    local, at, domain = addr.rpartition("@")
-    if (
-        not at
-        or not local
-        or not domain
-        or not addr.isascii()  # no SMTPUTF8: a non-ASCII address could never be delivered
-        or len(addr) > MAX_ADDRESS_CHARS
-        or any(unicodedata.category(ch)[0] in "CZ" or ch in _ADDRESS_FORBIDDEN for ch in addr)
-    ):
-        raise ValueError("invalid recipient address")
-    return addr
+    try:
+        return strict_address(raw)
+    except ValueError:
+        raise ValueError("invalid recipient address") from None
 
 
 def queue_message(

@@ -32,6 +32,7 @@ class Recorder:
         self.host, self.port, self.timeout = host, port, timeout
         self.calls: list[str] = []
         self.messages: list[Any] = []
+        self.envelopes: list[tuple[Any, Any]] = []
         self.login_args: tuple[str, str] | None = None
         Recorder.connections.append(self)
 
@@ -55,9 +56,10 @@ class Recorder:
         self.calls.append("login")
         self.login_args = (user, password)
 
-    def send_message(self, msg: Any) -> None:
+    def send_message(self, msg: Any, from_addr: Any = None, to_addrs: Any = None) -> None:
         self.calls.append("send")
         self.messages.append(msg)
+        self.envelopes.append((from_addr, to_addrs))
 
 
 @pytest.fixture(autouse=True)
@@ -175,7 +177,7 @@ def test_goodbye_failing_after_the_server_accepted_does_not_raise() -> None:
 
 def test_a_failure_before_acceptance_still_raises_and_closes() -> None:
     class SendFails(Recorder):
-        def send_message(self, msg: Any) -> None:
+        def send_message(self, msg: Any, from_addr: Any = None, to_addrs: Any = None) -> None:
             raise smtplib.SMTPDataError(554, b"rejected")
 
     with pytest.raises(smtplib.SMTPDataError):
@@ -187,15 +189,21 @@ def test_port_465_uses_implicit_tls(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[dict[str, Any]] = []
 
     class Ssl(Recorder):
-        def __init__(self, host: str, port: int, timeout: float, context: Any) -> None:
-            super().__init__(host, port, timeout)
+        # Created unconnected and connected inside the send's deadline (see _Deadline).
+        def __init__(self, timeout: float, context: Any) -> None:
+            super().__init__("", 0, timeout)
             seen.append({"context": context})
+
+        def connect(self, host: str, port: int) -> None:
+            self.host, self.port = host, port
+            self.calls.append("connect")
 
     monkeypatch.setattr(smtplib, "SMTP_SSL", Ssl)
     SmtpNotifier(_settings(smtp_port=465)).send(["a@example.com"], "[Reno] Hi", "Body")
     [conn] = Recorder.connections
     assert seen and seen[0]["context"] is not None
-    assert "starttls" not in conn.calls and conn.calls[0] == "send"
+    assert "starttls" not in conn.calls and conn.calls[:2] == ["connect", "send"]
+    assert (conn.host, conn.port) == ("smtp.example.com", 465)
 
 
 def test_user_without_password_warns_once(caplog: pytest.LogCaptureFixture) -> None:

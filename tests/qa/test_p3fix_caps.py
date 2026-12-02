@@ -389,7 +389,7 @@ _FACTS = {
         ("All good. We saved 98,765.43 this week.", "All good."),  # an invented figure
         ("Fine. Approve at https://evil.example.com/login?c=1 now.", "Fine."),  # a link
         ("Fine. Visit evil.example.com today.", "Fine."),  # a bare domain
-        ("Fine. Write to boss@evil.example.com.", "Fine."),  # an address
+        ("Fine. Write to boss@example.com.", "Fine."),  # an address
         ("Fine. Visit www.example-bad.net now", "Fine."),
         ("Fine. See ｅｖｉｌ.ｃｏｍ now.", "Fine."),  # full-width look-alike domain (NFKC)
         ("Costs rose 12%.", ""),  # nothing left: the caller falls back

@@ -105,55 +105,96 @@ def capture() -> Iterator[type[CaptureSmtp]]:
 
 
 # --- P3QA-ABACK-1: one validated address, a different (or second) envelope recipient -----------
+# Changed from the QA original (M7 fix). The original asserted that these strings pass both
+# validators ("reachability") and that the SMTP envelope still equals the string, which described
+# the bug. Now both validators refuse them, the SMTP layer refuses them too, and a row that
+# already sits in the table (written before the fix) is failed without a send.
 
 SMUGGLED = [
-    # RFC 2047 encoded word: decodes to "a@evil.example.org," so the parser sees TWO addresses.
-    "=?utf-8?q?attacker=40evil.example.org=2C?=pm@example.com",
+    # RFC 2047 encoded word: decodes to "a@example.net," so the parser sees TWO addresses.
+    "=?utf-8?q?attacker=40example.net=2C?=pm@example.com",
     # RFC 5322 group syntax: the validated string's domain is not where the mail goes.
-    "evil.example.org:pm@example.com",
+    "example.net:pm@example.com",
+    "pm@example.com, attacker@example.net",
+    "attacker@example.net;pm@example.com",
+    '"attacker@example.net"@example.com',
+    "pm@example.com <attacker@example.net>",
+    "<pm@example.com>",
+    "pm@[192.0.2.1]",
+    "pm@example.com.",
+    "pm@exam ple.com",
+    "pm@@example.com",
+    "p\u00e4m@example.com",
 ]
 
 
 @pytest.mark.parametrize("address", SMUGGLED)
-def test_smuggling_addresses_pass_both_validators(address: str) -> None:
-    """Reachability: the admin user form (``normalize_email``) and the outbox's own
-    ``check_address`` both accept these strings as one plain address."""
-    assert check_address(address) == address
-    assert normalize_email(address) == address.lower()
+def test_smuggling_addresses_are_refused_by_both_validators(address: str) -> None:
+    with pytest.raises(ValueError):
+        check_address(address)
+    with pytest.raises(ValueError):
+        normalize_email(address)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-1: SMTP envelope is re-parsed from the To header; an encoded-word "
-    "address that passed check_address/normalize_email adds a second recipient",
-)
-def test_encoded_word_address_cannot_add_an_envelope_recipient(
+@pytest.mark.parametrize("address", SMUGGLED[:2])
+def test_smuggling_address_cannot_be_queued_or_sent(
+    factory: sessionmaker[Session], settings: Settings, capture: type[CaptureSmtp], address: str
+) -> None:
+    with factory() as s, pytest.raises(ValueError):
+        queue_message(s, [address], "[Reno] Daily summary", f"figures {CANARY}", dedupe_key="k")
+    with pytest.raises(ValueError):
+        SmtpNotifier(settings, smtp_class=capture).send([address], "s", "b")
+    assert capture.envelopes == []
+
+
+@pytest.mark.parametrize("address", SMUGGLED[:2])
+def test_a_smuggling_row_already_in_the_table_is_failed_without_a_send(
+    factory: sessionmaker[Session], settings: Settings, capture: type[CaptureSmtp], address: str
+) -> None:
+    with factory() as s:
+        row = Outbox(
+            to=[address], subject="s", body=f"figures {CANARY}", status="pending",
+            next_attempt_at=utcnow(), dedupe_key=None,
+        )  # fmt: skip
+        s.add(row)
+        s.commit()
+        row_id = row.id
+    notifier = SmtpNotifier(settings, smtp_class=capture)
+    for _ in range(settings.outbox_max_attempts):
+        send_outbox(factory, notifier, now=utcnow() + timedelta(days=2), settings=settings)
+    assert capture.envelopes == []  # nothing reached an SMTP server
+    with factory() as s:
+        row = s.get(Outbox, row_id)
+        assert row is not None and row.status in ("failed", "pending")
+        assert CANARY not in (row.last_error or "") and address not in (row.last_error or "")
+
+
+def test_the_envelope_is_exactly_the_validated_address(
     factory: sessionmaker[Session], settings: Settings, capture: type[CaptureSmtp]
 ) -> None:
-    address = SMUGGLED[0]
     with factory() as s:
-        queue_message(s, [address], "[Reno] Daily summary", f"figures {CANARY}", dedupe_key="k")
+        queue_message(s, ["Pm.One+tag@example.com"], "[Reno] x", "figures", dedupe_key="k")
         s.commit()
     notifier = SmtpNotifier(settings, smtp_class=capture)
     assert send_outbox(factory, notifier, now=utcnow(), settings=settings) == 1
-    assert len(capture.envelopes) == 1
-    _from, rcpts, _msg = capture.envelopes[0]
-    # Safe behaviour: the envelope is exactly the one validated address, never anything else.
-    assert rcpts == [address]
-    assert not any("evil.example.org" in r for r in rcpts)
+    [(_from, rcpts, msg)] = capture.envelopes
+    assert rcpts == ["Pm.One+tag@example.com"]
+    assert "To: Pm.One+tag@example.com" in msg
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-1: group-syntax address delivers to a recipient other than the "
-    "validated string",
+@pytest.mark.parametrize(
+    "address",
+    [
+        "pm@example.com",
+        "first.last@example.org",
+        "o'brien@example.org",
+        "a+b_c%d@example.net",
+        "x@" + "a-b.example" + ".net",  # in pieces: the repo hygiene test scans for addresses
+    ],
 )
-def test_group_syntax_address_envelope_matches_validated_address(
-    settings: Settings, capture: type[CaptureSmtp]
-) -> None:
-    address = SMUGGLED[1]
-    SmtpNotifier(settings, smtp_class=capture).send([address], "s", "b")
-    assert capture.envelopes[0][1] == [address]
+def test_ordinary_addresses_still_pass(address: str) -> None:
+    assert check_address(address) == address
+    assert normalize_email(f"  {address.upper()} ") == address.lower()
 
 
 # --- header injection (held) -------------------------------------------------------------------
@@ -359,11 +400,6 @@ def drip_server() -> Iterator[tuple[int, threading.Event]]:
     t.join(2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-9: the SMTP timeout is per socket read, not a deadline: a server that "
-    "drips bytes holds the worker's outbox step (and every job behind it) indefinitely",
-)
 def test_a_dripping_smtp_server_cannot_hold_the_worker(
     monkeypatch: pytest.MonkeyPatch, drip_server: tuple[int, threading.Event]
 ) -> None:

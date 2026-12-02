@@ -319,7 +319,7 @@ def test_email_subject_and_recipient_cannot_inject_headers(
     class FakeSmtp:
         def __init__(self, *_: object, **__: object) -> None: ...
 
-        def send_message(self, msg: Any) -> None:
+        def send_message(self, msg: Any, from_addr: Any = None, to_addrs: Any = None) -> None:
             sent.append(msg)
 
         def starttls(self, **_: object) -> None: ...

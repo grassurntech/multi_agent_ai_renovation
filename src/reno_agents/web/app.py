@@ -123,7 +123,8 @@ def create_app(settings: Settings, factory: sessionmaker[Session], store: MediaS
 
 
 def web_host(settings: Settings) -> str:
-    """Where ``reno-web`` listens: ``RENO_WEB_HOST``, else all interfaces in prod, loopback in dev."""
+    """Where ``reno-web`` listens: ``RENO_WEB_HOST``, else all interfaces in prod and loopback in
+    dev."""
     if settings.web_host:
         return settings.web_host
     return "0.0.0.0" if settings.app_env == "prod" else "127.0.0.1"  # noqa: S104

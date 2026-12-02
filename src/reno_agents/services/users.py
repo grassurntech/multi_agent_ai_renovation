@@ -4,7 +4,6 @@ Roles are the six from the design doc (§2); ``admin`` doesn't imply any other r
 always at least one active admin: the last one can't remove their own role or deactivate.
 """
 
-import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
@@ -13,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
 from reno_agents.db.models import User
+from reno_agents.emailaddr import strict_address
 from reno_agents.passwords import (
     check_password_rule,
     hash_password,
@@ -31,7 +31,6 @@ ROLES: tuple[str, ...] = (
 ADMIN = "admin"
 EMAIL_MAX = 254
 NAME_MAX = 200
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 __all__ = [
     "ROLES",
@@ -47,11 +46,12 @@ __all__ = [
 
 
 def normalize_email(email: str) -> str:
-    """Trimmed and lowercased; ``ValueError`` if it doesn't look like one address."""
-    address = email.strip().lower()
-    if len(address) > EMAIL_MAX or not _EMAIL.fullmatch(address):
-        raise ValueError("enter a valid email address")
-    return address
+    """Trimmed and lowercased; ``ValueError`` unless it is one plain address (``strict_address``:
+    the same rule the outbox applies before it sends)."""
+    try:
+        return strict_address(email.strip()).lower()
+    except ValueError:
+        raise ValueError("enter a valid email address") from None
 
 
 def _check_roles(roles: Sequence[str]) -> list[str]:

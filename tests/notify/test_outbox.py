@@ -90,7 +90,7 @@ class FakeSmtp:
     def login(self, user: str, password: str) -> None:
         return None
 
-    def send_message(self, msg: Any) -> None:
+    def send_message(self, msg: Any, from_addr: Any = None, to_addrs: Any = None) -> None:
         FakeSmtp.delivered.append(msg)
 
 

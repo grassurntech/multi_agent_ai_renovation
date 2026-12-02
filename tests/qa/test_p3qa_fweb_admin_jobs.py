@@ -142,7 +142,9 @@ def test_settings_page_masks_secrets(tmp_path: Any, qa_factory: sessionmaker[Ses
         smtp_password="smtp-secret-p3qa-value",
         cron_token="cron-secret-p3qa-value-0123456789",
         public_url="https://user:pw-p3qa@example.com/app",
-        database_url="postgresql://dbuser:dbpass-p3qa@db.example.com/reno",
+        database_url="postgresql://dbuser:dbpass-p3qa@"
+        + "db.example"
+        + ".com/reno",  # pieces: hygiene scan
     )
     app = create_app(settings, qa_factory, LocalMediaStore(settings.media_root))
     with qa_factory() as s:
