@@ -448,3 +448,23 @@ def test_bundle_money_and_quantities_are_exported_to_the_cent(
     pos = _rows(resp.content, "purchase-orders.csv")
     named_po = dict(zip(pos[0], pos[1], strict=True))
     assert (named_po["unit_cost"], named_po["amount"]) == ("38.00", "152.00")
+
+
+def test_bundle_money_has_no_thousands_separator(
+    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+) -> None:
+    """A CSV is for machines and other locales: ``1234.50``, never ``1,234.50`` (review)."""
+    with factory() as s:
+        line = s.get(ScopeLine, world.lines["paint"])
+        assert line is not None
+        line.total = Decimal("1234567.5")
+        po_line = s.query(PoLine).filter(PoLine.po_id == world.po_id).one()
+        po_line.amount = Decimal("9876.5")
+        s.commit()
+    login_as("qa_reviewer")
+    resp = client.get(f"/units/{world.unit_id}/qa/{world.report_id}/bundle.zip")
+    scope = _rows(resp.content, "approved-scope.csv")
+    row = next(r for r in scope[1:] if r[0] == world.lines["paint"])
+    assert dict(zip(scope[0], row, strict=True))["total"] == "1234567.50"
+    pos = _rows(resp.content, "purchase-orders.csv")
+    assert dict(zip(pos[0], pos[1], strict=True))["amount"] == "9876.50"

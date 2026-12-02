@@ -144,6 +144,11 @@ class ReportView:
     pdf_report: QaPdfReport
 
 
+def csv_money(value: Decimal) -> str:
+    """``1234.50``: plain digits to the cent, for a CSV (no thousands separator)."""
+    return f"{value.quantize(Decimal('0.01')):f}"
+
+
 def report_number(report_id: str) -> str:
     """The short number printed on the report: the first 8 characters of its id."""
     return "QA " + "".join(ch for ch in report_id if ch.isalnum())[:8].upper()
@@ -407,9 +412,9 @@ def bundle_rows(
             installed_sku=ln.installed_sku or "",
             quantity=number(ln.measured_qty),
             unit=ln.qty_unit,
-            materials=money(ln.materials),
-            labor=money(ln.labor),
-            total=money(ln.total),
+            materials=csv_money(ln.materials),
+            labor=csv_money(ln.labor),
+            total=csv_money(ln.total),
             status=ln.status,
             qa_verdict=verdicts.get(ln.id, ""),
         )
@@ -437,8 +442,8 @@ def bundle_rows(
                     delivery,
                     pl.sku,
                     str(pl.qty),
-                    money(pl.unit_cost),
-                    money(pl.amount),
+                    csv_money(pl.unit_cost),
+                    csv_money(pl.amount),
                 )  # fmt: skip
             )
 
