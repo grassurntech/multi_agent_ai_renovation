@@ -1,0 +1,89 @@
+{% extends "admin/_layout.html" %}
+{% block title %}Reference data{% endblock %}
+{% block admin_content %}
+<h1>Reference data</h1>
+<p class="muted">The inventory and labor-rate files the Planner prices from. The active upload of each kind replaces the CSV named in the environment, and takes effect on the next request or job: no restart. An upload is checked row by row; if any row fails, nothing is stored and the current data stays in use.</p>
+
+<section class="card" aria-labelledby="help">
+  <h2 id="help">Before you upload</h2>
+  <ul class="plain-list">
+    <li>UTF-8 CSV, at most {{ max_mb }} MB, with the header row from the sample files in <code>data/sample/</code>.</li>
+    <li>The app doesn't repair a file. These are refused on purpose, so fix the file and upload it again:
+      <ul>
+        <li>a date with a time of day (use <code>2027-12-31</code>);</li>
+        <li>a <code>$</code> sign in a money cell when the currency is not a dollar currency;</li>
+        <li>a thousands separator in a plain number (<code>1,000</code>; write <code>1000</code>);</li>
+        <li>a line break inside a cell (Alt+Enter in a spreadsheet);</li>
+        <li>a cell that starts like a formula: <code>=</code>, or <code>+</code>/<code>-</code> followed by a function call such as <code>-SUM(A1)</code>. Text such as <code>-20F rated</code> is fine.</li>
+      </ul>
+    </li>
+  </ul>
+</section>
+
+{% if error_kind %}
+<section class="alert alert-error" aria-labelledby="upload-failed">
+  <h2 id="upload-failed">{{ error_labels[error_kind] }} file not uploaded</h2>
+  {% if error_message %}<p role="alert">{{ error_message }}</p>{% endif %}
+  {% if errors %}
+  <p role="alert">{{ errors|length }} problem{{ "s" if errors|length != 1 }} found. Nothing was stored; the data in use has not changed. Fix the file and upload it again.</p>
+  <div class="table-wrap">
+    <table class="data-table admin-table error-table">
+      <caption class="visually-hidden">Row errors</caption>
+      <thead><tr><th scope="col" class="num">Row</th><th scope="col">Column</th><th scope="col">Problem</th></tr></thead>
+      <tbody>
+        {% for e in errors %}
+        <tr><td class="num">{{ e.row }}</td><td>{{ e.field or "" }}</td><td>{{ e.message }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% for sec in sections %}
+<section class="card ref-section" aria-labelledby="k-{{ sec.kind }}">
+  <h2 id="k-{{ sec.kind }}">{{ sec.label }}</h2>
+  {% if sec.active %}
+  <p>In use: upload of {{ sec.active.created_at.strftime("%Y-%m-%d %H:%M") }} UTC, {{ sec.active.row_count }} rows, by {{ sec.active.uploaded_by }}.</p>
+  {% else %}
+  <p>No upload yet: the CSV named in the environment is in use.</p>
+  {% endif %}
+  <form class="stack" method="post" action="/admin/reference/{{ sec.kind }}?csrf_token={{ csrf_token|urlencode }}" enctype="multipart/form-data">
+    <div class="field">
+      <label for="file-{{ sec.kind }}">New {{ sec.label|lower }} CSV</label>
+      <input class="input" id="file-{{ sec.kind }}" name="file" type="file" accept=".csv,text/csv" required>
+    </div>
+    <button class="btn btn-primary" type="submit">Upload {{ sec.label|lower }}</button>
+  </form>
+  {% if sec.history %}
+  <h3>History</h3>
+  <div class="table-wrap">
+    <table class="data-table admin-table">
+      <caption class="visually-hidden">{{ sec.label }} upload history, newest first</caption>
+      <thead><tr><th scope="col">Uploaded</th><th scope="col">By</th><th scope="col" class="num">Rows</th><th scope="col">Fingerprint</th><th scope="col">Status</th></tr></thead>
+      <tbody>
+        {% for u in sec.history %}
+        <tr>
+          <td>{{ u.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+          <td>{{ u.uploaded_by }}</td>
+          <td class="num">{{ u.row_count }}</td>
+          <td><code>{{ u.sha_short }}</code></td>
+          <td>
+            {% if u.active %}<span class="tag teal">Active</span>
+            {% else %}
+            <form class="inline-form" method="post" action="/admin/reference/uploads/{{ u.id }}/activate">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn btn-ghost btn-sm" type="submit" aria-label="Activate the {{ sec.label|lower }} upload of {{ u.created_at.strftime('%Y-%m-%d %H:%M') }}">Activate</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,51 @@
+{% extends "admin/_layout.html" %}
+{% block title %}Outbox{% endblock %}
+{% block admin_content %}
+<h1>Outbox</h1>
+<p class="muted">Emails the worker sends after each change. A failed message was tried again and again, then given up on. Fix the cause (for example the mail server), then retry.</p>
+<nav class="filter-tabs" aria-label="Filter by status">
+  <ul>
+    {% for name, count in statuses %}
+    <li><a href="/admin/outbox?status={{ name }}"{% if name == status %} aria-current="page"{% endif %}>{{ name|capitalize }} ({{ count }})</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+{% if status == "failed" and messages %}
+<form class="inline-form" method="post" action="/admin/outbox/retry-all">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button class="btn btn-teal btn-sm" type="submit">Retry all {{ failed_count }} failed</button>
+</form>
+{% endif %}
+{% if messages %}
+<div class="table-wrap">
+  <table class="data-table admin-table">
+    <caption class="visually-hidden">{{ status|capitalize }} messages, newest first</caption>
+    <thead>
+      <tr><th scope="col">Created</th><th scope="col">To</th><th scope="col">Subject</th><th scope="col" class="num">Attempts</th><th scope="col">Last error</th>{% if status == "failed" %}<th scope="col"><span class="visually-hidden">Action</span></th>{% endif %}</tr>
+    </thead>
+    <tbody>
+      {% for m in messages %}
+      <tr>
+        <td>{{ m.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+        <td>{{ m.to }}</td>
+        <td>{{ m.subject }}</td>
+        <td class="num">{{ m.attempts }}</td>
+        <td>{% if m.last_error %}<code>{{ m.last_error }}</code>{% else %}<span class="muted">none</span>{% endif %}</td>
+        {% if status == "failed" %}
+        <td>
+          <form class="inline-form" method="post" action="/admin/outbox/{{ m.id }}/retry">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-ghost btn-sm" type="submit" aria-label="Retry: {{ m.subject }}">Retry</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="hint">Showing the newest {{ limit }} at most.</p>
+{% else %}
+<p class="alert">No {{ status }} messages.</p>
+{% endif %}
+{% endblock %}
