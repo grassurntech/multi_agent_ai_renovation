@@ -11,6 +11,7 @@ there. The service stays authoritative for pricing, the threshold and the schedu
 """
 
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -32,7 +33,7 @@ from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, require_roles, unit_for
 from reno_agents.web.forms import parse_money
 from reno_agents.web.routes.plan import require_unit_pm
-from reno_agents.web.routes.tracking import done, problem
+from reno_agents.web.routes.tracking import done, lock_unit, problem
 from reno_agents.web.templating import render
 from reno_agents.web.unit_view import label
 
@@ -63,9 +64,7 @@ class Values:
 
 
 def _units_of_measure(ref: Reference) -> list[str]:
-    from datetime import date
-
-    units = {norm_unit(i.coverage_unit) for i in ref.catalog.active(date.max)}
+    units = {norm_unit(i.coverage_unit) for i in ref.catalog.active(date.min)}
     units |= {norm_unit(rate.unit) for rate in ref.labor.values()}
     units |= {"each", "sq_ft", "linear_ft", "hours"}
     return sorted(u for u in units if u)
@@ -108,6 +107,8 @@ def _check(
     description = " ".join(values.description.split())
     if not description:
         errors["description"] = "Describe the extra work."
+    elif len(description) > DESCRIPTION_MAX:
+        errors["description"] = f"Keep it to {DESCRIPTION_MAX} characters or fewer."
     group = values.group.strip()
     canonical_group = today_groups.get(group.casefold()) if group else None
     if group and canonical_group is None:
@@ -142,7 +143,7 @@ def _check(
         return None
     return ChangeLine(
         issue_id=issue_id or None,
-        description=description[:DESCRIPTION_MAX],
+        description=description,
         substitution_group=canonical_group,
         task_code=task_code or None,
         measured_qty=qty,
@@ -180,7 +181,7 @@ def create_change(
     unit_id: str,
     issue_id: str = Form(default="", max_length=64),
     room: str = Form(default="", max_length=60),
-    description: str = Form(default="", max_length=DESCRIPTION_MAX),
+    description: str = Form(default="", max_length=2000),
     group: str = Form(default="", max_length=80),
     task_code: str = Form(default="", max_length=80),
     qty: str = Form(default="", max_length=30),
@@ -202,6 +203,7 @@ def create_change(
         s.scalars(select(Issue.id).where(Issue.unit_id == unit.id, Issue.removed.is_(False)))
     )
     groups = {name.casefold(): name for name in ref.catalog.groups(today)}
+    lock_unit(s, unit)  # two tabs submitting at once: one waits, then sees the pending request
     line = _check(values, ref, issue_ids, groups)
     if line is not None:
         try:

@@ -10,7 +10,7 @@
   </div>
   <p class="trk-head-links">
     <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}">Back to the unit</a>
-    {% if unit.stage in ("complete", "qa_review", "ready_to_lease") %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa">QA review</a>{% endif %}
+    {% if unit.stage in ("complete", "qa_review", "ready_to_lease") and ("qa_reviewer" in user.roles or "pm" in user.roles or "asset_manager" in user.roles) %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa">QA review</a>{% endif %}
   </p>
 </div>
 
@@ -68,9 +68,9 @@
       </div>
       <div class="field">
         <label for="rh-{{ t.id }}">Hours left</label>
-        <input class="input" id="rh-{{ t.id }}" name="remaining_hours" type="text" inputmode="decimal" autocomplete="off" value="{{ t.remaining }}">
+        <input class="input" id="rh-{{ t.id }}" name="remaining_hours" type="text" inputmode="decimal" autocomplete="off" value="{{ '' if t.status == 'done' else t.remaining }}">
       </div>
-      <button class="btn btn-teal btn-sm" type="submit">Save</button>
+      <button class="btn btn-teal btn-sm" type="submit" aria-label="Save task: {{ t.description }}">Save</button>
     </form>
     {% endif %}
   </article>
@@ -108,7 +108,7 @@
         <label for="ci-{{ line.id }}">Invoice reference (optional)</label>
         <input class="input" id="ci-{{ line.id }}" name="invoice_ref" type="text" maxlength="64" autocomplete="off">
       </div>
-      <button class="btn btn-teal btn-sm" type="submit">Record cost</button>
+      <button class="btn btn-teal btn-sm" type="submit" aria-label="Record cost: {{ line.room }} {{ line.description }}">Record cost</button>
     </form>
     {% endif %}
 
@@ -122,7 +122,7 @@
           {% for sku, text in line.installed_options %}<option value="{{ sku }}"{% if sku == line.installed_sku %} selected{% endif %}>{{ text }}</option>{% endfor %}
         </select>
       </div>
-      <button class="btn btn-teal btn-sm" type="submit">Save installed item</button>
+      <button class="btn btn-teal btn-sm" type="submit" aria-label="Save installed item: {{ line.room }} {{ line.description }}">Save installed item</button>
       <p class="hint">Only approved items in this line's group (<code>{{ line.group }}</code>) are listed. Something else needs a change request.</p>
     </form>
     {% endif %}
@@ -137,7 +137,7 @@
           {% for sku, text in line.link_options %}<option value="{{ sku }}">{{ text }}</option>{% endfor %}
         </select>
       </div>
-      <button class="btn btn-ghost btn-sm" type="submit">Link item</button>
+      <button class="btn btn-ghost btn-sm" type="submit" aria-label="Link item: {{ line.room }} {{ line.description }}">Link item</button>
       <p class="hint">For when an admin has added the item this line was waiting for. The line is then priced from the inventory.</p>
     </form>
     {% endif %}

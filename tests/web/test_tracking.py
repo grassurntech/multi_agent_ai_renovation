@@ -697,3 +697,127 @@ def test_unit_page_links_to_progress_once_work_is_approved(
     _pm, planned = live
     page = client.get(f"/units/{planned.unit_id}").text
     assert f'href="/units/{planned.unit_id}/tracking"' in page
+
+
+# --- review round 1 -----------------------------------------------------------------------------
+
+
+def _prefilled_hours(client: TestClient, unit_id: str, task_id: str) -> str:
+    import re
+
+    html = client.get(f"/units/{unit_id}/tracking").text
+    match = re.search(rf'id="rh-{task_id}"[^>]*value="([^"]*)"', html)
+    assert match, "the task has no hours field"
+    return match.group(1)
+
+
+def test_the_hours_the_page_prefills_can_be_posted_back_unchanged(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    """Task hours are kept to 6 decimals; the form must accept what it shows (review H1)."""
+    _pm, planned = live
+    task = task_ids(factory, planned.unit_id)[0]
+    with factory() as s:
+        row = s.get(Task, task)
+        assert row is not None
+        row.remaining_hours = Decimal("1.1875")
+        s.commit()
+    shown = _prefilled_hours(client, planned.unit_id, task)
+    assert shown == "1.1875"
+    path = f"/units/{planned.unit_id}/tasks/{task}/status"
+    assert (
+        post_form(client, path, {"status": "in_progress", "remaining_hours": shown}).status_code
+        == 303
+    )
+    assert post_form(client, path, {"status": "done", "remaining_hours": shown}).status_code == 303
+
+
+@pytest.mark.parametrize("hours", ["1.1234567", "-1", "1e3", "x", "10000.5"])
+def test_task_hours_beyond_six_decimals_or_the_cap_are_422(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session], hours: str
+) -> None:
+    _pm, planned = live
+    task = task_ids(factory, planned.unit_id)[0]
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/tasks/{task}/status",
+        {"status": "in_progress", "remaining_hours": hours},
+    )
+    assert resp.status_code == 422
+
+
+def test_reopening_a_done_task_from_the_page_restores_its_full_hours(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    """A done task's page field is blank, so reopening it asks the service for the full task."""
+    _pm, planned = live
+    task = task_ids(factory, planned.unit_id)[0]
+    path = f"/units/{planned.unit_id}/tasks/{task}/status"
+    assert post_form(client, path, {"status": "done", "remaining_hours": ""}).status_code == 303
+    shown = _prefilled_hours(client, planned.unit_id, task)
+    assert shown == ""
+    assert (
+        post_form(client, path, {"status": "in_progress", "remaining_hours": shown}).status_code
+        == 303
+    )
+    row = _task(factory, task)
+    assert row.status == "in_progress" and row.remaining_hours == row.hours > 0
+
+
+def test_the_same_cost_posted_twice_in_a_row_is_a_double_click_409(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    _pm, planned = live
+    line = planned.lines["paint"]
+    form = {"kind": "materials", "amount": "50.00", "invoice_ref": "INV-DOUBLE"}
+    path = f"/units/{planned.unit_id}/lines/{line}/cost"
+    assert post_form(client, path, form).status_code == 303
+    again = post_form(client, path, form)
+    assert again.status_code == 409
+    assert len(_costs(factory, line)) == 1
+    other = post_form(client, path, form | {"amount": "51.00"})  # a different amount is real
+    assert other.status_code == 303
+    assert len(_costs(factory, line)) == 2
+
+
+def test_completing_twice_through_the_service_is_refused_and_queues_one_job(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    """Two requests that both pass the route's stage check: the service's lock decides (M4)."""
+    from datetime import date
+
+    from reno_agents.domain.lifecycle import InvalidTransition
+    from reno_agents.services.coordination import mark_work_complete
+
+    pm, planned = live
+    add_after_media(factory, planned.unit_id, "Kitchen", "Living")
+    with factory() as s:
+        mark_work_complete(s, planned.unit_id, pm_id=pm.id, today=date(2026, 12, 1))
+        s.commit()
+    with factory() as s, pytest.raises(InvalidTransition):
+        mark_work_complete(s, planned.unit_id, pm_id=pm.id, today=date(2026, 12, 1))
+    assert _qa_jobs(factory, planned.unit_id) == 1
+
+
+def test_complete_button_is_hidden_while_a_change_request_waits(
+    client: TestClient, live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    assert "Mark work complete" in client.get(f"/units/{planned.unit_id}/tracking").text
+    big = {
+        "issue_id": "", "room": "Kitchen", "description": "Big extra job", "group": "",
+        "task_code": "", "qty": "1", "qty_unit": "each", "tier": "high", "estimate": "9000",
+    }  # fmt: skip
+    assert post_form(client, f"/units/{planned.unit_id}/changes", big).status_code == 303
+    page = client.get(f"/units/{planned.unit_id}/tracking").text
+    assert "waiting for the asset manager" in page
+    assert "Mark work complete" not in page
+
+
+def test_page_buttons_name_what_they_act_on(
+    client: TestClient, live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    page = client.get(f"/units/{planned.unit_id}/tracking").text
+    assert 'aria-label="Save task:' in page
+    assert 'aria-label="Record cost:' in page

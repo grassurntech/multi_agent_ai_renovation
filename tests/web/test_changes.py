@@ -268,3 +268,44 @@ def test_change_request_when_unit_is_not_in_progress_is_409(
 def test_change_form_unknown_unit_is_404(client: TestClient, login_as: LoginAs) -> None:
     login_as("pm")
     assert client.get("/units/none/changes/new").status_code == 404
+
+
+# --- review round 1 -----------------------------------------------------------------------------
+
+
+def test_units_of_measure_come_from_the_catalog_and_labor_rates(web_settings: Settings) -> None:
+    from plan_support import reference
+
+    from reno_agents.inventory.catalog import Catalog
+    from reno_agents.reference import Reference
+    from reno_agents.web.routes.changes import _units_of_measure
+
+    ref = reference(web_settings)
+    item = ref.catalog.active(__import__("datetime").date(2026, 12, 1))[0]
+    odd = item.model_copy(update={"coverage_unit": "Sq Yd"})
+    shifted = Reference(catalog=Catalog([odd]), labor=ref.labor, tier_rules=ref.tier_rules)
+    assert "sq_yd" in _units_of_measure(shifted)
+
+
+def test_overlong_description_shows_the_form_again_with_what_was_typed(
+    client: TestClient, live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/changes",
+        _form(description="y" * 301, room="Bath 1"),
+    )
+    assert resp.status_code == 422
+    assert 'id="ch-desc-err"' in resp.text
+    assert "y" * 301 in resp.text  # what was typed is kept (escaped), not lost
+    assert 'option value="Bath 1" selected' in resp.text
+
+
+def test_missing_room_shows_the_field_error(
+    client: TestClient, live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    resp = post_form(client, f"/units/{planned.unit_id}/changes", _form(room="", issue_id=""))
+    assert resp.status_code == 422
+    assert 'id="ch-room-err"' in resp.text and "Choose a room" in resp.text

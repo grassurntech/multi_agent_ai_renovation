@@ -30,6 +30,7 @@
   justify-content: space-between;
   gap: var(--space-3);
 }
+.trk-item-head .tag { flex-shrink: 0; white-space: nowrap; }
 .trk-title { font-size: var(--text-body); font-weight: 600; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
 
 /* Forms lay out in one column on a phone and in a row once there is room. */

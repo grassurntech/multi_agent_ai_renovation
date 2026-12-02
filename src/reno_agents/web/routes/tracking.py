@@ -14,9 +14,10 @@ change request", with a link to the form) and completing with rooms that have no
 request never calls a model.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -30,7 +31,6 @@ from reno_agents.config import Settings
 from reno_agents.db.models import (
     Approval,
     CostEntry,
-    Issue,
     PurchaseOrder,
     ScopeLine,
     Task,
@@ -43,6 +43,7 @@ from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
 from reno_agents.services.coordination import (
     COST_KINDS,
+    MAX_REMAINING_HOURS,
     TASK_STATUSES,
     link_procurement_line,
     mark_work_complete,
@@ -112,6 +113,36 @@ def problem(
         "links": [*(links or []), ("Back to progress", tracking_url(unit.id))],
     }
     return render(request, "tracking/problem.html", context, status_code=status)
+
+
+def lock_unit(s: Session, unit: Unit) -> Unit:
+    """The unit row, locked (``SELECT … FOR UPDATE`` where supported) and re-read.
+
+    Taken before the checks and the service call of an action, so two requests on one unit (a
+    double click, two tabs) run one after the other and the second sees the first's result.
+    """
+    return s.scalars(
+        select(Unit)
+        .where(Unit.id == unit.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+
+
+_HOURS = re.compile(r"(\d{1,5})(\.\d{1,6})?")
+
+
+def parse_hours(raw: str, *, field: str = "hours left") -> Decimal:
+    """Hours as the page shows them: up to 6 decimals (task hours are stored to 6), 0 to the cap."""
+    text = raw.strip()
+    if not text.isascii() or not _HOURS.fullmatch(text):
+        raise ValueError(
+            f"{field} must be a number like 8 or 2.5 (no symbols, commas or minus sign)"
+        )
+    hours = Decimal(text)
+    if hours > MAX_REMAINING_HOURS:
+        raise ValueError(f"{field} can't be more than {MAX_REMAINING_HOURS}")
+    return hours
 
 
 def is_unit_pm(unit: Unit, user: User) -> bool:
@@ -211,6 +242,10 @@ def tasks_and_lines(
         )
 
     active = ref.catalog.active(today)
+    by_group = {
+        name.casefold(): sorted(items, key=lambda i: i.sku)
+        for name, items in ref.catalog.groups(today).items()
+    }
     line_rows = []
     for line in lines:
         link_options: list[tuple[str, str]] = []
@@ -233,7 +268,10 @@ def tasks_and_lines(
                 installed_sku=line.installed_sku,
                 group=line.substitution_group,
                 procurement_needed=line.procurement_needed,
-                installed_options=[(i.sku, _item_label(i)) for i in group_items(ref, line, today)],
+                installed_options=[
+                    (i.sku, _item_label(i))
+                    for i in by_group.get((line.substitution_group or "").casefold(), [])
+                ],
                 link_options=link_options,
             )
         )
@@ -255,9 +293,6 @@ def page_context(
             Approval.decision == "pending",
         )
     ).first()
-    open_issues = s.scalars(
-        select(Issue.id).where(Issue.unit_id == unit.id, Issue.removed.is_(False))
-    ).first()
     editor = is_unit_pm(unit, user)
     return {
         "unit": {
@@ -273,17 +308,16 @@ def page_context(
         "statuses": sorted(
             TASK_STATUSES, key=["not_started", "in_progress", "blocked", "done"].index
         ),
-        "cost_kinds": sorted(COST_KINDS),
+        "cost_kinds": sorted(COST_KINDS, reverse=True),  # materials first
         "currency": settings.currency,
         "editor": editor,
         "can_update_tasks": editor and stage is Stage.IN_PROGRESS,
         "can_cost": editor and stage in (Stage.IN_PROGRESS, Stage.COMPLETE),
         "can_install": editor and stage in (Stage.APPROVED, Stage.IN_PROGRESS),
         "can_start": editor and stage is Stage.APPROVED and has_po is None,
-        "can_complete": editor and stage is Stage.IN_PROGRESS,
+        "can_complete": editor and stage is Stage.IN_PROGRESS and pending_change is None,
         "can_change": editor and stage is Stage.IN_PROGRESS and pending_change is None,
         "change_pending": pending_change is not None,
-        "has_open_issues": open_issues is not None,
         "can_upload": has_role(user, "field_inspector") or has_role(user, "pm"),
     }
 
@@ -317,7 +351,8 @@ def task_status(
     unit = unit_for(unit_id, s)
     task = owned(s, Task, task_id, unit.id)
     require_unit_pm(unit, user)
-    hours = parse_money(remaining_hours, field="hours left") if remaining_hours.strip() else None
+    lock_unit(s, unit)
+    hours = parse_hours(remaining_hours) if remaining_hours.strip() else None
     set_task_status(
         s,
         task.id,
@@ -330,6 +365,28 @@ def task_status(
 
 
 # --- costs -------------------------------------------------------------------------------------
+
+
+DOUBLE_CLICK_SECONDS = 10
+
+
+def _just_recorded(
+    s: Session, line_id: str, kind: str, amount: Decimal, ref: str | None, user_id: str
+) -> bool:
+    """Whether this user recorded an identical cost on the line in the last few seconds."""
+    cutoff = datetime.now(UTC) - timedelta(seconds=DOUBLE_CLICK_SECONDS)
+    for entry in s.scalars(
+        select(CostEntry).where(
+            CostEntry.scope_line_id == line_id,
+            CostEntry.kind == kind,
+            CostEntry.amount == amount,
+            CostEntry.entered_by == user_id,
+        )
+    ):
+        at = entry.at if entry.at.tzinfo else entry.at.replace(tzinfo=UTC)
+        if at >= cutoff and (entry.invoice_ref or None) == ref:
+            return True
+    return False
 
 
 @router.post("/units/{unit_id}/lines/{line_id}/cost")
@@ -347,6 +404,15 @@ def line_cost(
     line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     cost = parse_money(amount, field="amount")
+    lock_unit(s, unit)
+    if _just_recorded(s, line.id, kind.strip(), cost, invoice_ref.strip() or None, user.id):
+        return problem(
+            request,
+            409,
+            "The same cost was recorded a moment ago, so this looks like a double click. "
+            "Nothing was added. Reload to see the line.",
+            unit=unit,
+        )
     record_cost(
         s,
         line.id,
@@ -370,6 +436,7 @@ def invoice(
 ) -> Response:
     unit = unit_for(unit_id, s)
     require_unit_pm(unit, user)
+    lock_unit(s, unit)  # the service's "already recorded" check is read-then-write
     invoice_total = parse_money(total, field="invoice total")
     rows = [
         (key.removeprefix("split_"), value)
@@ -479,6 +546,7 @@ def complete(
 ) -> Response:
     unit = unit_for(unit_id, s)
     require_unit_pm(unit, user)
+    unit = lock_unit(s, unit)
     if unit.stage != Stage.IN_PROGRESS.value:  # a second click, or a stale tab: no second job
         return problem(request, 409, _NOT_IN_PROGRESS, unit=unit)
     try:
