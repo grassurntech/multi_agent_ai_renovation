@@ -76,9 +76,11 @@ def _require_admin(s: Session, actor_id: str) -> User:
 
 
 def _other_active_admins(s: Session, user_id: str) -> int:
-    # FOR UPDATE on **every** active user, in id order (ignored by SQLite, which serialises
-    # writers): two admins removing each other at once queue on the same first row, so the second
-    # sees the first's change and the "never the last active admin" rule holds on PostgreSQL too.
+    # FOR UPDATE on **every** active user, in id order: two admins removing each other at once
+    # queue on the same first row, so the second sees the first's change and the "never the last
+    # active admin" rule holds on PostgreSQL. SQLite ignores FOR UPDATE; there ``make_engine``
+    # starts the transaction with BEGIN IMMEDIATE (or this select takes the write lock in a lazy
+    # session), so the second request waits for the first one's commit.
     # ``populate_existing`` refreshes rows already loaded (the actor) after a lock wait.
     users = s.scalars(
         select(User)

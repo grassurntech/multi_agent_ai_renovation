@@ -692,7 +692,7 @@ def file_factory(tmp_path: Path) -> Iterator[Any]:
 
     eng = make_engine(f"sqlite:///{tmp_path / 'daily.sqlite3'}")
     Base.metadata.create_all(eng)
-    yield make_session_factory(eng)
+    yield make_session_factory(eng, lazy=True)  # as reno-worker does
     eng.dispose()
 
 

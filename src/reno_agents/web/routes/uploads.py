@@ -29,6 +29,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 
 from reno_agents.config import Settings, get_settings
+from reno_agents.db.base import LAZY, SQLITE_BEGIN
 from reno_agents.db.models import Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
@@ -138,7 +139,12 @@ def _ingest(
     received: Received,
 ) -> UploadRow:
     """Store one spooled file (runs in a worker thread) and commit it, so later failures in this
-    request never undo it."""
+    request never undo it.
+
+    The transaction starts lazily on SQLite: storing a video (an ffmpeg run, a bucket upload) must
+    not hold the write lock; it is taken when the media row is written.
+    """
+    s.connection(execution_options={SQLITE_BEGIN: LAZY})
     if received.reject is not None:
         status, reason = received.reject
         return UploadRow(

@@ -117,7 +117,8 @@ def problem(
 
 
 def lock_unit(s: Session, unit: Unit) -> Unit:
-    """The unit row, locked (``SELECT … FOR UPDATE`` where supported) and re-read.
+    """The unit row, locked (``SELECT … FOR UPDATE``; on SQLite the request's transaction already
+    owns the write lock, see ``db.base.make_engine``) and re-read.
 
     Taken before the checks and the service call of an action, so two requests on one unit (a
     double click, two tabs) run one after the other and the second sees the first's result.

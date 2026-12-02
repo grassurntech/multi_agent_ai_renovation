@@ -168,7 +168,7 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     worker.load_handlers()
     assert {"assess_unit", "plan_unit", "daily_run", "qa_unit"} <= set(worker.HANDLERS)
 
-    factory = make_session_factory(engine)
+    factory = make_session_factory(engine, lazy=True)  # as reno-worker does
     store = LocalMediaStore(settings.media_root)
     ref: Reference = load_reference(settings)
     notifier = MemoryNotifier()

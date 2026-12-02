@@ -3,9 +3,10 @@
 Each attack runs two threads, each with its own session on one SQLite *file* database (the
 default deployment), and holds both at a barrier after their reads and before their first write.
 That makes the classic lost-update window deterministic. ``SELECT … FOR UPDATE`` is a no-op on
-SQLite and pysqlite opens a transaction only at the first write, so the read-side checks of both
-threads see the same stored state. On PostgreSQL the ``FOR UPDATE`` in ``apply_event`` /
-``_locked_unit`` would serialise these (not testable here: no PostgreSQL locally).
+SQLite, so ``make_engine`` starts each transaction with ``BEGIN IMMEDIATE`` (the second thread
+waits for the first one's write lock, so it never reaches the barrier and the barrier times out,
+which the wrappers tolerate). On PostgreSQL the ``FOR UPDATE`` in ``apply_event`` /
+``_locked_unit`` serialises these (not testable here: no PostgreSQL locally).
 """
 
 import contextlib
@@ -92,7 +93,7 @@ def _race(fn: Callable[[], Any], n: int = 2) -> list[Any]:
 @pytest.fixture
 def hold_before_write(monkeypatch: pytest.MonkeyPatch) -> threading.Barrier:
     """Both threads stop inside ``apply_event`` after re-reading the unit and before writing."""
-    barrier = threading.Barrier(2, timeout=3)
+    barrier = threading.Barrier(2, timeout=1)
     real = units_svc.transition
 
     def held(*a: Any, **kw: Any) -> Any:
@@ -121,35 +122,30 @@ def _events(factory: sessionmaker[Session], unit_id: str, event: Event) -> int:
 # --- P3QA-ABACK-2: the stage machine primitive ---------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-2: on SQLite two concurrent apply_event calls both pass the stage check "
-    "(FOR UPDATE is a no-op): one transition is applied and audited twice",
-)
 def test_concurrent_apply_event_one_wins(
     factory: sessionmaker[Session], hold_before_write: threading.Barrier
 ) -> None:
+    # Changed from the QA original (H1 fix): it raced ASSESSOR_RUN, which is legal from both
+    # ``draft`` and ``assessed`` (a re-assess), so two serial runs both succeed and "exactly one
+    # wins" was the wrong expectation. FIRST_PO_SIGNED (approved -> in_progress) can only apply
+    # once, so serial execution lets exactly one of the two through.
     with factory() as s:
-        unit = Unit(code="U-RACE-1", label="race", stage=Stage.DRAFT.value)
+        unit = Unit(code="U-RACE-1", label="race", stage=Stage.APPROVED.value)
         s.add(unit)
         s.commit()
         unit_id = unit.id
 
     def act() -> Stage:
         with factory() as s:
-            stage = units_svc.apply_event(s, unit_id, Event.ASSESSOR_RUN, actor_id=None)
+            stage = units_svc.apply_event(s, unit_id, Event.FIRST_PO_SIGNED, actor_id=None)
             s.commit()
             return stage
 
     results = _race(act)
     assert sum(isinstance(r, Stage) for r in results) == 1, results
-    assert _events(factory, unit_id, Event.ASSESSOR_RUN) == 1
+    assert _events(factory, unit_id, Event.FIRST_PO_SIGNED) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-2: double 'start work' (two tabs) on SQLite records FIRST_PO_SIGNED twice",
-)
 def test_double_start_work_one_wins(
     factory: sessionmaker[Session], hold_before_write: threading.Barrier
 ) -> None:
@@ -217,11 +213,6 @@ def _qa_world(factory: sessionmaker[Session]) -> tuple[str, str, str, str]:
         return unit.id, reviewer.id, report.id, line.id
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-2: two concurrent 'fail QA' decisions on SQLite both apply: duplicate "
-    "rework tasks and two QA_FAILED events",
-)
 def test_double_qa_fail_creates_rework_once(
     factory: sessionmaker[Session], settings: Settings, hold_before_write: threading.Barrier
 ) -> None:
@@ -249,11 +240,6 @@ def test_double_qa_fail_creates_rework_once(
     assert _events(factory, unit_id, Event.QA_FAILED) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-2: two admins deactivating each other at once on SQLite both pass the "
-    "'never the last active admin' check: no active admin is left",
-)
 def test_two_admins_removing_each_other_leave_one_admin(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -265,7 +251,7 @@ def test_two_admins_removing_each_other_leave_one_admin(
         s.add_all([a, b])
         s.commit()
         a_id, b_id = a.id, b.id
-    barrier = threading.Barrier(2, timeout=3)
+    barrier = threading.Barrier(2, timeout=1)
     real = users_svc._other_active_admins
 
     def counted(s: Session, user_id: str) -> int:
@@ -306,12 +292,15 @@ def test_concurrent_reference_uploads_leave_one_active(
         s.add(admin)
         s.commit()
         admin_id = admin.id
-    barrier = threading.Barrier(2, timeout=3)
+    barrier = threading.Barrier(2, timeout=1)
 
     def act() -> str:
         with factory() as s:
             s.get(User, admin_id)  # both read before either writes
-            barrier.wait()
+            # Since the H1 fix the second session waits for the first one's write lock at its
+            # first read, so it never reaches the barrier; the first one's wait times out.
+            with contextlib.suppress(threading.BrokenBarrierError):
+                barrier.wait()
             upload_reference(s, "labor", text, actor_id=admin_id, settings=settings)
             s.commit()
             return "ok"
@@ -336,7 +325,7 @@ def test_concurrent_enqueue_of_one_unit_job_gives_one_unfinished_job(
         s.add(unit)
         s.commit()
         unit_id = unit.id
-    barrier = threading.Barrier(2, timeout=3)
+    barrier = threading.Barrier(2, timeout=1)
 
     def act() -> str:
         with factory() as s:

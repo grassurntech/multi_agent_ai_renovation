@@ -30,7 +30,8 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     url = _url()
     engine = make_engine(url)
-    with engine.connect() as connection:
+    # Lazy: migrations run their own transaction control (and PRAGMA foreign_keys needs none open).
+    with engine.connect().execution_options(sqlite_begin="lazy") as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

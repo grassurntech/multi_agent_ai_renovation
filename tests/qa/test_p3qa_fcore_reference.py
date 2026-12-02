@@ -56,7 +56,7 @@ def db(tmp_path: Path) -> Iterator[tuple[sessionmaker[Session], sessionmaker[Ses
     url = f"sqlite:///{tmp_path / 'ref.sqlite3'}"
     web_engine, worker_engine = make_engine(url), make_engine(url)
     Base.metadata.create_all(web_engine)
-    yield make_session_factory(web_engine), make_session_factory(worker_engine)
+    yield make_session_factory(web_engine), make_session_factory(worker_engine, lazy=True)
     web_engine.dispose()
     worker_engine.dispose()
 

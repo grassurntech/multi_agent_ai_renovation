@@ -123,11 +123,6 @@ def qa_unit(factory: sessionmaker[Session]) -> dict[str, str]:
         return {"unit": unit.id, "report": report.id, "r1": r1.id, "r2": r2.id}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FCORE-7: on SQLite (the default database) two QA decisions on one report both "
-    "apply: decide_qa's 'unit row locked first' is a no-op, so the second decides on stale state",
-)
 def test_two_reviewers_deciding_at_once_one_wins(
     factory: sessionmaker[Session], qa_unit: dict[str, str]
 ) -> None:
@@ -162,11 +157,6 @@ def test_two_reviewers_deciding_at_once_one_wins(
     assert isinstance(errors[1], InvalidTransition), errors[1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FCORE-7: apply_event's locked re-read is a no-op on SQLite, so the same stage "
-    "change applied by two requests at once is recorded twice instead of refusing the second",
-)
 def test_same_stage_change_twice_at_once_is_refused_once(
     factory: sessionmaker[Session], qa_unit: dict[str, str]
 ) -> None:

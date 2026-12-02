@@ -328,7 +328,8 @@ def _database(settings: Settings) -> Iterator[sessionmaker[Session]]:
     engine = make_engine(url)
     try:
         _check_schema(engine, url)
-        yield make_session_factory(engine)
+        # Lazy: a command may sit in a model call; it must not hold SQLite's write lock meanwhile.
+        yield make_session_factory(engine, lazy=True)
     finally:
         engine.dispose()
 
@@ -902,7 +903,7 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
         fake_models() if args.fake else nullcontext()
     )
     try:
-        with make_session_factory(engine)() as s:
+        with make_session_factory(engine, lazy=True)() as s:
             unit = _create_unit(
                 s, DEMO_UNIT_CODE, "Demo unit 101", bedrooms=2, bathrooms=Decimal("1"), sq_ft=850
             )

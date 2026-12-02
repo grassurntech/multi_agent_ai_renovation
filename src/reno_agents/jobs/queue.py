@@ -83,7 +83,7 @@ def claim_next(s: Session, worker_id: str, now: datetime) -> Job | None:
     """Atomically claim the oldest due queued job, commit, and return it (or ``None``).
 
     One ``UPDATE … WHERE id = (SELECT … LIMIT 1) AND status='queued' RETURNING id`` statement: on
-    SQLite the write lock serialises it; on PostgreSQL the subquery adds
+    SQLite the write lock (one writer at a time) serialises it; on PostgreSQL the subquery adds
     ``FOR UPDATE SKIP LOCKED`` so concurrent workers skip each other's rows.
     """
     pick = (

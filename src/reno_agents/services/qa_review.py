@@ -774,7 +774,8 @@ def request_qa_rerun(s: Session, unit_id: str, *, actor_id: str) -> Job:
 
 
 def _locked_unit(s: Session, unit_id: str) -> Unit:
-    """The unit row, locked (``SELECT … FOR UPDATE`` where supported) and re-read."""
+    """The unit row, locked (``SELECT … FOR UPDATE``; SQLite takes its write lock instead, see
+    ``db.base.make_engine``) and re-read."""
     unit = (
         s.scalars(
             select(Unit)

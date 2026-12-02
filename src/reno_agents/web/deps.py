@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from reno_agents.db.base import lazy_session
 from reno_agents.db.models import (
     Issue,
     IssueEvidence,
@@ -63,7 +64,10 @@ def db(request: Request) -> Iterator[Session]:
     behind a "done" redirect. ``tests/web/test_deps.py`` checks every route.
     """
     factory = request.app.state.factory
-    with factory() as s:
+    # A GET or HEAD only reads: its transaction starts lazily on SQLite, so a slow page never holds
+    # the write lock (every other request starts with BEGIN IMMEDIATE, see db.base.make_engine).
+    session = lazy_session(factory) if request.method in ("GET", "HEAD") else factory()
+    with session as s:
         try:
             yield s
         except BaseException:

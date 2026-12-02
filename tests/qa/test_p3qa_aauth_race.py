@@ -39,7 +39,7 @@ from reno_agents.services import users as user_service
 from reno_agents.web.app import create_app
 
 qa_support = _load("qa_support")
-BARRIER_WAIT_S = 5.0  # generous on a loaded CI box; only waited out once locking works
+BARRIER_WAIT_S = 1.0
 
 
 @pytest.fixture(autouse=True)
@@ -104,11 +104,6 @@ def _both(calls: list[Callable[[], int]]) -> list[int]:
     return results
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AAUTH-3: on SQLite two QA reviewers deciding at once both succeed (pass AND "
-    "fail recorded, double stage events); FOR UPDATE is a no-op there",
-)
 def test_two_reviewers_deciding_at_once_one_wins(
     file_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -141,11 +136,6 @@ def test_two_reviewers_deciding_at_once_one_wins(
     assert decisions == 1, f"{decisions} QA decisions recorded for one report: {statuses}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AAUTH-4: on SQLite two admins deactivating each other at once both succeed, "
-    "leaving no active admin (the last-admin rule's FOR UPDATE is a no-op there)",
-)
 def test_two_admins_removing_each_other_leave_an_admin(
     file_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,12 +196,6 @@ def _plan_support() -> Any:
             del sys.modules["conftest"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AAUTH-5: on SQLite two simultaneous decisions on one change request both get "
-    "303: approve+approve applies it twice (2 new baselines, duplicate tasks); approve+reject "
-    "tells the rejecting asset manager 'done' while the change is applied",
-)
 @pytest.mark.parametrize("decisions", [("approve", "approve"), ("approve", "reject")])
 def test_two_asset_managers_deciding_one_change_request(
     file_env: Env, monkeypatch: pytest.MonkeyPatch, decisions: tuple[str, str]

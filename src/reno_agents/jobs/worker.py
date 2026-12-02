@@ -286,7 +286,9 @@ def main() -> None:
     load_handlers()
     ctx = default_context()
     engine = make_worker_engine(settings.effective_database_url)
-    factory = make_session_factory(engine)
+    # Lazy transactions: a job's session stays open across model calls, and must not hold
+    # SQLite's write lock (the web app's writes would time out) while it only reads.
+    factory = make_session_factory(engine, lazy=True)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()
 

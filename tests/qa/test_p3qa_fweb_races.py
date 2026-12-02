@@ -85,7 +85,7 @@ def _together(
 
     target = importlib.import_module(module)
     real: Callable[..., Any] = getattr(target, name)
-    barrier = threading.Barrier(parties, timeout=3)
+    barrier = threading.Barrier(parties, timeout=1)
 
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         with contextlib.suppress(threading.BrokenBarrierError):
@@ -171,10 +171,6 @@ def test_two_asset_managers_approve_at_once_has_no_double_effect(
     assert len(pos) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-3: losing concurrent decide is 422 'already has a roadmap', not 409",
-)
 def test_two_asset_managers_approve_at_once_loser_gets_409(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
@@ -314,10 +310,6 @@ def _in_progress(
     return world
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-5: the same invoice submitted twice at once is recorded twice on SQLite",
-)
 def test_same_invoice_twice_at_once_is_recorded_once(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
@@ -342,10 +334,6 @@ def test_same_invoice_twice_at_once_is_recorded_once(
     assert len(entries) == 1, (statuses, [e.amount for e in entries])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-4: two concurrent 'complete' clicks write two work_completed events",
-)
 def test_complete_twice_at_once_writes_one_stage_event(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
@@ -356,10 +344,6 @@ def test_complete_twice_at_once_writes_one_stage_event(
     assert len(events) == 1, statuses
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-4: two concurrent PO signs write two first_po_signed events on SQLite",
-)
 def test_sign_po_twice_at_once_writes_one_stage_event(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
@@ -386,10 +370,6 @@ def test_sign_po_twice_at_once_writes_one_stage_event(
     assert len(signed) == 1, statuses
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-5: the double-click cost guard lets two concurrent posts both record",
-)
 def test_same_cost_twice_at_once_is_recorded_once(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
@@ -413,10 +393,6 @@ def test_same_cost_twice_at_once_is_recorded_once(
     assert len(entries) == 1, statuses
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FWEB-4: two reviewers failing one report at once double the rework tasks",
-)
 def test_two_reviewers_fail_at_once_one_decision(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
