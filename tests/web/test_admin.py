@@ -790,7 +790,7 @@ def test_settings_flag_the_default_secret_key(
     with TestClient(app, follow_redirects=False) as c:
         assert login(c, admin.email) == 303
         html = c.get("/admin/settings").text
-    assert "default (insecure)" in html
+    assert "not set: a random key per start" in html
     assert f">{DEFAULT_SECRET_KEY}<" not in html
 
 

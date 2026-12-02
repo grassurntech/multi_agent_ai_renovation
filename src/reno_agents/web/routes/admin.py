@@ -316,7 +316,7 @@ def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
                 hidden("cron_token", settings.cron_token),
                 Setting(
                     "RENO_SECRET_KEY",
-                    "default (insecure): set your own"
+                    "not set: a random key per start, so sessions end on restart"
                     if settings.secret_key.get_secret_value() == DEFAULT_SECRET_KEY
                     else "set (hidden)",
                     masked=True,

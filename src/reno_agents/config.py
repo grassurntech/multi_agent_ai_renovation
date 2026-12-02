@@ -102,6 +102,7 @@ class Settings(BaseSettings):
     app_env: Literal["dev", "prod"] = "dev"
     secret_key: SecretStr = SecretStr(DEFAULT_SECRET_KEY)
     public_url: str = "http://localhost:8000"
+    web_host: str | None = None  # None: 0.0.0.0 in prod, 127.0.0.1 (loopback) in dev
     timezone: str = "UTC"
     session_max_age_s: int = Field(default=43200, gt=0)
     login_max_failures: int = Field(default=5, gt=0)
@@ -207,7 +208,13 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "smtp_host", "smtp_user", "smtp_password", "cron_token", "gcs_bucket", mode="before"
+        "smtp_host",
+        "smtp_user",
+        "smtp_password",
+        "cron_token",
+        "gcs_bucket",
+        "web_host",
+        mode="before",
     )
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:
@@ -216,7 +223,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("smtp_from", "smtp_host", "smtp_user", "public_url", "gcs_bucket")
+    @field_validator("smtp_from", "smtp_host", "smtp_user", "public_url", "gcs_bucket", "web_host")
     @classmethod
     def _one_line(cls, value: str | None) -> str | None:
         if value is not None and any(ord(c) < 32 or ord(c) == 127 for c in value):

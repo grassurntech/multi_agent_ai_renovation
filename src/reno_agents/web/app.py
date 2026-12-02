@@ -12,6 +12,7 @@ import importlib
 import logging
 import os
 import pkgutil
+import secrets
 
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRouter
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp
 
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import DEFAULT_SECRET_KEY, Settings, get_settings
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.media.factory import make_store
 from reno_agents.media.store import MediaStore
@@ -35,6 +36,26 @@ SESSION_COOKIE = "reno_session"
 # Request bodies are capped at 1 MiB unless a router sets its own ``max_body_size`` (an upload
 # route sets the media limit). Over the cap is 413, refused while reading.
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
+
+
+def session_secret(settings: Settings) -> str:
+    """The key that signs session cookies.
+
+    The placeholder key (``changeme``, the value in ``.env.example``) is public, so with it anyone
+    who learns a user id could forge that user's session. In dev it is replaced by a random key
+    made for this process: sessions work, but everyone is signed out whenever the app restarts
+    (and each process has its own key). Set ``RENO_SECRET_KEY`` to keep sessions. Prod refuses
+    the placeholder at start-up (``Settings``), so this never returns it there.
+    """
+    key = settings.secret_key.get_secret_value()
+    if settings.app_env != "prod" and DEFAULT_SECRET_KEY in key.casefold():
+        log.warning(
+            "RENO_SECRET_KEY is not set (or is the public placeholder): using a random session "
+            "key for this process. Everyone is signed out when the app restarts; set "
+            "RENO_SECRET_KEY to a long random value to keep sessions."
+        )
+        return secrets.token_urlsafe(48)
+    return key
 
 
 class RenoApp(FastAPI):
@@ -88,7 +109,7 @@ def create_app(settings: Settings, factory: sessionmaker[Session], store: MediaS
 
     app.add_middleware(
         SessionMiddleware,
-        secret_key=settings.secret_key.get_secret_value(),
+        secret_key=session_secret(settings),
         session_cookie=SESSION_COOKIE,
         max_age=settings.session_max_age_s,
         same_site="lax",
@@ -101,8 +122,20 @@ def create_app(settings: Settings, factory: sessionmaker[Session], store: MediaS
     return app
 
 
+def web_host(settings: Settings) -> str:
+    """Where ``reno-web`` listens: ``RENO_WEB_HOST``, else all interfaces in prod, loopback in dev."""
+    if settings.web_host:
+        return settings.web_host
+    return "0.0.0.0" if settings.app_env == "prod" else "127.0.0.1"  # noqa: S104
+
+
 def main() -> None:
-    """Entry point for ``reno-web``: serve on ``0.0.0.0:$PORT`` (default 8000)."""
+    """Entry point for ``reno-web``: serve on ``$PORT`` (default 8000).
+
+    The host is ``RENO_WEB_HOST`` when set; else all interfaces in prod (the key is checked there,
+    and a container needs it) and loopback only in dev, so a laptop running the placeholder
+    settings is not reachable from the network.
+    """
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -111,6 +144,6 @@ def main() -> None:
     app = create_app(settings, make_session_factory(engine), make_store(settings))
     port = int(os.environ.get("PORT", "8000"))
     try:
-        uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=True)  # noqa: S104
+        uvicorn.run(app, host=web_host(settings), port=port, proxy_headers=True)
     finally:
         engine.dispose()

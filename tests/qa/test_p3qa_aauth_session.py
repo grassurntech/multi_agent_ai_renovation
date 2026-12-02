@@ -98,12 +98,6 @@ def test_cookie_signed_with_another_key_is_anonymous(env: Env) -> None:
         assert resp.status_code == 303 and resp.headers["location"].startswith("/login")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-AAUTH-1: in the default dev mode the session key is the public 'changeme', so "
-    "anyone who learns a user id (shown to every signed-in user in the dashboard PM filter) can "
-    "forge that user's session; reno-web still binds 0.0.0.0",
-)
 def test_default_dev_secret_cannot_forge_a_session(tmp_path: Path) -> None:
     for env in make_env(tmp_path, secret_key=DEFAULT_SECRET_KEY):
         assert env.settings.app_env == "dev"
