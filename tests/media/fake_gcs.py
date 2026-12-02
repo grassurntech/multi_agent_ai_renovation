@@ -54,6 +54,9 @@ class FakeBlob:
     def upload_from_string(self, data: bytes, content_type: str | None = None) -> None:
         self.bucket.objects[self.name] = FakeObject(bytes(data), datetime.now(UTC))
 
+    def upload_from_filename(self, filename: str, content_type: str | None = None) -> None:
+        self.bucket.objects[self.name] = FakeObject(Path(filename).read_bytes(), datetime.now(UTC))
+
     def download_as_bytes(self) -> bytes:
         return self._obj().data
 

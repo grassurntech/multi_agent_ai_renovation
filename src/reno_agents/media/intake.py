@@ -12,6 +12,8 @@ alpha), plus the encoded output. Uploads beyond the first wait instead of stacki
 
 import hashlib
 import io
+import os
+import shutil
 import tempfile
 import threading
 import warnings
@@ -19,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import pillow_heif
 from PIL import Image, ImageCms, ImageOps
@@ -42,10 +44,12 @@ __all__ = [
     "DECODE_LOCK",
     "ROOMS",
     "IngestResult",
+    "Ingested",
     "MediaRejected",
     "detect_mime",
     "ingest_file",
     "ingest_many",
+    "ingest_path",
     "normalize_room",
 ]
 
@@ -125,13 +129,25 @@ def normalize_room(room: str | None) -> str | None:
     return "Other"
 
 
+class Ingested(NamedTuple):
+    """A stored file's row, and whether this call created it (False: the same file was there)."""
+
+    media: Media
+    created: bool
+
+
 @dataclass
 class _Clean:
-    data: bytes
+    """A cleaned file: a photo holds its bytes, a video lives in a work file (never in memory)."""
+
     mime: str
     kind: str
     width: int | None
     height: int | None
+    sha256: str
+    size: int
+    data: bytes | None = None  # photos
+    path: Path | None = None  # videos: valid only while the caller's work folder exists
     duration_s: Decimal | None = None
 
 
@@ -200,31 +216,44 @@ def _clean_photo_locked(data: bytes, mime: str) -> _Clean:
         clean.save(buf, format="PNG", **extra)
     else:
         clean.save(buf, format="JPEG", quality=JPEG_QUALITY, **extra)
+    out = buf.getvalue()
     return _Clean(
-        data=buf.getvalue(),
+        data=out,
         mime="image/png" if out_png else "image/jpeg",
         kind="photo",
         width=clean.width,
         height=clean.height,
+        sha256=hashlib.sha256(out).hexdigest(),
+        size=len(out),
     )
 
 
-def _clean_video(data: bytes, mime: str) -> _Clean:
-    ext = _EXT[mime]
-    with tempfile.TemporaryDirectory(prefix="reno-intake-") as tmp:
-        src = Path(tmp) / f"in.{ext}"
-        dst = Path(tmp) / f"out.{ext}"
-        src.write_bytes(data)
-        strip_video_metadata(src, dst)
-        info = probe(dst)
-        stripped = dst.read_bytes()
+def _sha256_file(path: Path) -> tuple[str, int]:
+    """SHA-256 and size of a file, read 1 MB at a time."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while chunk := fh.read(MB):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _clean_video_file(src: Path, mime: str, work: Path) -> _Clean:
+    """Strip ``src`` (named ``in.<ext>`` in ``work``) into ``work/out.<ext>``; nothing in memory."""
+    dst = work / f"out.{_EXT[mime]}"
+    strip_video_metadata(src, dst)
+    info = probe(dst)
+    sha, size = _sha256_file(dst)
     return _Clean(
-        data=stripped,
+        path=dst,
         mime=mime,
         kind="video",
         width=info.width,
         height=info.height,
         duration_s=info.duration_s,
+        sha256=sha,
+        size=size,
     )
 
 
@@ -247,6 +276,23 @@ def ingest_file(
     same bytes in another phase get a row of their own that shares the stored file, so a before
     photo re-sent as after evidence is recorded as after and the before row stays (F-4/ADV2-L3).
     """
+    return _ingest_bytes(
+        s, store, unit_id=unit_id, data=data, phase=phase, room=room, uploader_id=uploader_id,
+        settings=settings,
+    ).media  # fmt: skip
+
+
+def _ingest_bytes(
+    s: Session,
+    store: MediaStore,
+    *,
+    unit_id: str,
+    data: bytes,
+    phase: str,
+    room: str | None,
+    uploader_id: str | None,
+    settings: Settings,
+) -> Ingested:
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
     mime = detect_mime(data)
@@ -257,17 +303,94 @@ def ingest_file(
     if len(data) > limit_mb * MB:
         raise MediaRejected(f"file too large (limit {limit_mb} MB)")
 
-    clean = _clean_video(data, mime) if is_video else _clean_photo(data, mime)
-    sha = hashlib.sha256(clean.data).hexdigest()
+    if is_video:
+        with tempfile.TemporaryDirectory(prefix="reno-intake-") as tmp:
+            src = Path(tmp) / f"in.{_EXT[mime]}"
+            src.write_bytes(data)
+            clean = _clean_video_file(src, mime, Path(tmp))
+            return _persist(
+                s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
+            )
+    return _persist(
+        s, store, _clean_photo(data, mime),
+        unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+    )  # fmt: skip
+
+
+def ingest_path(
+    s: Session,
+    store: MediaStore,
+    *,
+    unit_id: str,
+    filename: str,
+    path: Path,
+    phase: str,
+    room: str | None,
+    uploader_id: str | None,
+    settings: Settings,
+) -> Ingested:
+    """``ingest_file`` for a file on disk, so a big video is never held in memory whole.
+
+    The type comes from the first bytes and the size from the file system, so an over-limit file
+    is refused before it is opened any further. A photo (at most ``max_photo_mb``) is read and
+    cleaned as in ``ingest_file``. A video is linked into a private work folder, cleaned by
+    ffmpeg into a second file, hashed in 1 MB chunks and stored with ``store.put_file``.
+    ``path`` is left as it was; the caller removes it. ``created`` is False when the same file
+    (same cleaned bytes, same phase) was already stored: that row is returned.
+    """
+    if phase not in PHASES:
+        raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
+    with Path(path).open("rb") as fh:
+        head = fh.read(16)
+    mime = detect_mime(head)
+    if mime is None:
+        raise MediaRejected("unsupported file type (allowed: JPEG, PNG, HEIC, MP4, MOV)")
+    is_video = mime.startswith("video/")
+    limit_mb = settings.max_video_mb if is_video else settings.max_photo_mb
+    if Path(path).stat().st_size > limit_mb * MB:
+        raise MediaRejected(f"file too large (limit {limit_mb} MB)")
+    if not is_video:
+        return _ingest_bytes(
+            s, store, unit_id=unit_id, data=Path(path).read_bytes(), phase=phase, room=room,
+            uploader_id=uploader_id, settings=settings,
+        )  # fmt: skip
+    with tempfile.TemporaryDirectory(prefix="reno-intake-") as tmp:
+        src = Path(tmp) / f"in.{_EXT[mime]}"
+        try:
+            os.link(path, src)  # same file system: no copy
+        except OSError:
+            shutil.copyfile(path, src)
+        clean = _clean_video_file(src, mime, Path(tmp))
+        return _persist(
+            s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
+        )
+
+
+def _persist(
+    s: Session,
+    store: MediaStore,
+    clean: _Clean,
+    *,
+    unit_id: str,
+    phase: str,
+    room: str | None,
+    uploader_id: str | None,
+) -> Ingested:
+    """Store the cleaned file and add its row (or return the row of the same bytes and phase)."""
+    sha = clean.sha256
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
-        return existing
+        return Ingested(existing, False)
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
     key = shared_key or f"{unit_id}/{media_id}.{_EXT[clean.mime]}"
     if shared_key is None:
-        store.put(key, clean.data)
+        if clean.path is not None:
+            store.put_file(key, clean.path)
+        else:
+            assert clean.data is not None
+            store.put(key, clean.data)
 
     def discard() -> None:
         # Only a file this call wrote: a shared one belongs to the other phase's row too.
@@ -285,7 +408,7 @@ def ingest_file(
             mime=clean.mime,
             storage_key=key,
             sha256=sha,
-            bytes=len(clean.data),
+            bytes=clean.size,
             width=clean.width,
             height=clean.height,
             duration_s=clean.duration_s,
@@ -299,11 +422,11 @@ def ingest_file(
         winner = _existing(s, unit_id, sha, phase)
         if winner is None:
             raise
-        return winner
+        return Ingested(winner, False)
     except BaseException:
         discard()
         raise
-    return media
+    return Ingested(media, True)
 
 
 def _existing(s: Session, unit_id: str, sha: str, phase: str) -> Media | None:

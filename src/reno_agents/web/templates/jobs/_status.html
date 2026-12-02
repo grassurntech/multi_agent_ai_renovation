@@ -1,0 +1,22 @@
+{# The job block of a unit: polls every 3 s while a job is unfinished, then stops. #}
+<div id="job-status" class="job-status" aria-live="polite"{% if active %} hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  {% for job in jobs %}
+  <div class="job-row" data-status="{{ job.status }}">
+    <strong>{{ labels.get(job.kind, job.kind) }}</strong>
+    {% if job.status == "queued" %}<span class="tag warn">Queued</span> Waiting for the worker
+    {% elif job.status == "running" %}<span class="tag teal">Running</span> Running now
+    {% elif job.status == "done" %}<span class="tag teal">Done</span> Finished{% if links.get(job.kind) %}: <a href="{{ links[job.kind] }}">see the result</a>{% endif %}
+    {% else %}<span class="tag danger">Failed</span> Failed after {{ job.attempts }} attempt{{ "" if job.attempts == 1 else "s" }}
+    {% endif %}
+    {% if job.status == "failed" and can_retry and job.id in newest %}
+    <form method="post" action="/jobs/{{ job.id }}/retry" hx-post="/jobs/{{ job.id }}/retry" hx-target="#job-status" hx-swap="outerHTML">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn-ghost btn-sm" type="submit">Retry</button>
+    </form>
+    {% endif %}
+    {% if job.status == "failed" and is_admin and job.error %}<pre class="job-error">{{ job.error }}</pre>{% endif %}
+  </div>
+  {% else %}
+  <p class="hint">No assessor or planner runs yet.</p>
+  {% endfor %}
+</div>

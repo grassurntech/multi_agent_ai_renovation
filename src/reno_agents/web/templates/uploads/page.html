@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Upload{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ static_url('uploads.css') }}">
+{% if unit %}<script src="{{ static_url('upload.js') }}" defer></script>{% endif %}
+{% endblock %}
+{% block content %}
+<h1>Upload photos and videos</h1>
+{% if not unit %}
+<form class="card stack" method="get" action="/upload">
+  <div class="field">
+    <label for="unit_id">Unit</label>
+    <select id="unit_id" name="unit_id" required>
+      <option value="">Choose a unit</option>
+      {% for u in units %}
+      <option value="{{ u.id }}">{{ u.code }} · {{ u.label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">Continue</button>
+  {% if not units %}<p class="hint">There are no units yet. A PM or admin can <a href="/units/new">create one</a>.</p>{% endif %}
+</form>
+{% else %}
+<p class="upload-unit">
+  <strong>{{ unit.code }}</strong> · {{ unit.label }}
+  <span class="badge stage-{{ unit.stage }}">{{ unit.stage|replace("_", " ") }}</span>
+  <a href="/upload">Change unit</a>
+</p>
+<form id="upload-form" class="card stack" method="post"
+      action="/units/{{ unit.id }}/media?csrf_token={{ csrf_token|urlencode }}"
+      enctype="multipart/form-data"
+      data-url="/units/{{ unit.id }}/media"
+      data-max-photo-mb="{{ max_photo_mb }}"
+      data-max-video-mb="{{ max_video_mb }}"
+      data-max-items="{{ max_items }}">
+  <div class="field">
+    <label for="phase">When was this taken?</label>
+    <select id="phase" name="phase">
+      {% for value, label in phases %}
+      <option value="{{ value }}"{% if value == default_phase %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="room">Room</label>
+    <select id="room" name="room">
+      {% for r in rooms %}
+      <option value="{{ r }}">{{ r }}</option>
+      {% endfor %}
+    </select>
+    <p class="hint">With JavaScript you can change the room for each file below.</p>
+  </div>
+  <div class="field">
+    <label for="files">Photos and videos</label>
+    <input class="input" id="files" name="file" type="file" multiple accept="image/jpeg,image/png,image/heic,image/heif,video/mp4,video/quicktime">
+    <p class="hint">Photos up to {{ max_photo_mb }} MB, videos up to {{ max_video_mb }} MB, at most {{ max_items }} files at a time.</p>
+  </div>
+  <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
+  <p id="upload-summary" class="upload-summary" role="status"></p>
+  <div class="upload-actions">
+    <button class="btn btn-primary" type="submit" id="upload-send">Upload</button>
+    <button class="btn btn-ghost" type="button" id="upload-retry" hidden>Retry failed files</button>
+    <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

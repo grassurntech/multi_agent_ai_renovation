@@ -1,6 +1,7 @@
 """Where media bytes live. Keys look like ``"{unit_id}/{media_id}.{ext}"``."""
 
 import os
+import shutil
 import stat
 import tempfile
 from collections.abc import Iterator
@@ -11,6 +12,10 @@ from typing import NamedTuple, Protocol, runtime_checkable
 
 class MediaStore(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
+
+    def put_file(self, key: str, path: Path) -> None:
+        """Store the file at ``path`` under ``key`` without reading it into memory whole."""
+        ...
 
     def get(self, key: str) -> bytes: ...
 
@@ -55,6 +60,19 @@ class LocalMediaStore(MediaStore):
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
             os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def put_file(self, key: str, path: Path) -> None:
+        target = self._path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".tmp-")
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "wb") as out, Path(path).open("rb") as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)  # 1 MB at a time
+            os.replace(tmp, target)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
