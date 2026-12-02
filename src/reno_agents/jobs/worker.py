@@ -35,7 +35,7 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import Settings, SettingsError, get_settings
 from reno_agents.db.base import make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job
 from reno_agents.domain.errors import RunTooLarge
@@ -290,7 +290,10 @@ def serve(
 def main() -> None:
     """Entry point for ``reno-worker``. SIGTERM/SIGINT stop it after the current job."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except SettingsError as exc:  # names and reasons only: a value can be a secret
+        raise SystemExit(f"reno-worker: settings: {exc}") from None
     load_handlers()
     ctx = default_context()
     engine = make_worker_engine(settings.effective_database_url)

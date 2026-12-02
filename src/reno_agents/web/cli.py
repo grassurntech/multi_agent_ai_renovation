@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import Settings, SettingsError, get_settings
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.db.models import User
 from reno_agents.passwords import check_password_rule
@@ -90,6 +90,9 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     args = _parser().parse_args(argv)
     try:
         print(_run(args, settings or get_settings()))
+    except SettingsError as exc:  # names and reasons only: a value can be a secret
+        print(f"reno-admin: settings: {exc}", file=sys.stderr)
+        return 1
     except CliError as exc:
         print(f"reno-admin: {exc}", file=sys.stderr)
         return 1

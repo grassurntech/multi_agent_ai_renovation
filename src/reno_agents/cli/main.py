@@ -52,7 +52,7 @@ from reno_agents.cli.demo import (
     photos_in,
     write_sample_photos,
 )
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import Settings, SettingsError, get_settings, settings_problems
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.db.models import Issue, IssueEvidence, Media, ScopeLine, Unit
 from reno_agents.domain.enums import Tier
@@ -205,8 +205,8 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     try:
         try:
             active = settings or get_settings()
-        except ValidationError as exc:  # never echo the values: they can be secrets
-            raise CliError(f"settings: {_validation_problems(exc, 'RENO_')}") from None
+        except SettingsError as exc:  # names and reasons only: a value can be a secret
+            raise CliError(f"settings: {exc}") from None
         with _quiet_libraries(args.debug):
             return handler(args, active)
     except MissingKey as exc:
@@ -242,22 +242,9 @@ def _quiet_libraries(debug: bool) -> Iterator[None]:
             logging.getLogger(name).setLevel(level)
 
 
-def _validation_problems(exc: ValidationError, prefix: str = "") -> str:
-    """``FIELD: reason`` for each problem, never the offending value (it may be a secret)."""
-    problems = []
-    for err in exc.errors(include_input=False, include_url=False, include_context=False):
-        field = ".".join(str(part) for part in err["loc"])
-        reason = _one_line(err["msg"]).removeprefix("Value error, ")
-        if not field:  # a cross-field check: its message names the variables itself
-            problems.append(reason)
-            continue
-        problems.append(f"{prefix}{field.upper() if prefix else field}: {reason}")
-    return "; ".join(problems)
-
-
 def _error_text(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
-        return _validation_problems(exc)
+        return settings_problems(exc)
     if isinstance(exc, SQLAlchemyError):
         # The statement is left out: only the driver's own reason.
         reason = getattr(exc, "orig", None)

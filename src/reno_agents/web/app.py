@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.types import ASGIApp
 
-from reno_agents.config import DEFAULT_SECRET_KEY, Settings, get_settings
+from reno_agents.config import DEFAULT_SECRET_KEY, Settings, SettingsError, get_settings
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.media.factory import make_store
 from reno_agents.media.store import MediaStore
@@ -140,7 +140,10 @@ def main() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except SettingsError as exc:  # names and reasons only: a value can be a secret
+        raise SystemExit(f"reno-web: settings: {exc}") from None
     engine = make_engine(settings.effective_database_url)
     app = create_app(settings, make_session_factory(engine), make_store(settings))
     port = int(os.environ.get("PORT", "8000"))

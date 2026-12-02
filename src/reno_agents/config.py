@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 from zoneinfo import available_timezones
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -262,7 +262,33 @@ class Settings(BaseSettings):
         return value
 
 
+class SettingsError(ValueError):
+    """The settings in the environment are invalid. The message names each variable and the
+    reason, never a value: a value can be a secret (the session key, the SMTP password, a
+    database URL), and a pydantic error prints the whole input."""
+
+
+def settings_problems(exc: ValidationError, prefix: str = "") -> str:
+    """``FIELD: reason`` for each problem, never the offending value (it may be a secret)."""
+    problems = []
+    for err in exc.errors(include_input=False, include_url=False, include_context=False):
+        field = ".".join(str(part) for part in err["loc"])
+        reason = " ".join(str(err["msg"]).removeprefix("Value error, ").split())
+        if not field:  # a cross-field check: its message names the variables itself
+            problems.append(reason)
+            continue
+        problems.append(f"{prefix}{field.upper() if prefix else field}: {reason}")
+    return "; ".join(problems)
+
+
 @lru_cache
 def get_settings() -> Settings:
-    """Return the process-wide settings, read once."""
-    return Settings()
+    """Return the process-wide settings, read once.
+
+    Raises ``SettingsError`` (variable names and reasons only) for invalid settings, so no entry
+    point can print a secret as part of a start-up traceback.
+    """
+    try:
+        return Settings()
+    except ValidationError as exc:
+        raise SettingsError(settings_problems(exc, "RENO_")) from None

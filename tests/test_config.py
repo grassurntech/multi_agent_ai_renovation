@@ -216,3 +216,34 @@ def test_phase3_numbers_refuse_non_ascii_digits(
     monkeypatch.setenv(f"RENO_{field.upper()}", "６０")
     with pytest.raises(ValidationError, match="ASCII digits"):
         Settings()
+
+
+# --- start-up errors never print a value (M9) ---------------------------------------------------
+
+
+def test_get_settings_error_names_variables_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from reno_agents.config import SettingsError, get_settings
+
+    secret = "smtp-secret-value-never-print-me"
+    monkeypatch.setenv("RENO_APP_ENV", "prod")
+    monkeypatch.setenv("RENO_SECRET_KEY", "too-short")
+    monkeypatch.setenv("RENO_SMTP_PASSWORD", secret)
+    monkeypatch.setenv("RENO_DATABASE_URL", "postgresql://user:db-secret-value@host/db")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(SettingsError) as excinfo:
+            get_settings()
+        monkeypatch.setenv("RENO_SMTP_PORT", "not-a-number")  # a field error shows up on its own
+        get_settings.cache_clear()
+        with pytest.raises(SettingsError) as port_error:
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+    assert "RENO_SECRET_KEY" in str(excinfo.value)
+    assert "RENO_SMTP_PORT" in str(port_error.value)
+    for text in (str(excinfo.value), str(port_error.value)):
+        for hidden in (secret, "db-secret-value", "too-short", "not-a-number"):
+            assert hidden not in text
+    assert excinfo.value.__cause__ is None and excinfo.value.__suppress_context__

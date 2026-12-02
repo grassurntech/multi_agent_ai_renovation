@@ -227,11 +227,6 @@ def _misconfigured_prod(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RENO_SMTP_PASSWORD", f"smtp-{CANARY}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-ABACK-3: a settings ValidationError's text carries input_value with raw "
-    "secrets; reno-worker/reno-web/reno-admin print it as an uncaught traceback at start-up",
-)
 @pytest.mark.parametrize("entry", ["reno-admin", "reno-worker", "reno-web"])
 def test_startup_settings_error_never_prints_secrets(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], entry: str
@@ -250,12 +245,16 @@ def test_startup_settings_error_never_prints_secrets(
     shown = ""
     try:
         run()
-    except Exception as exc:  # what the process would print as its traceback
+    except (Exception, SystemExit) as exc:  # what the process would print (traceback or message)
+        # Changed from the QA original (M9 fix): the entry points now exit with a one-line message
+        # (SystemExit) instead of a traceback, so that is caught too.
         shown = f"{type(exc).__name__}: {exc}"
     finally:
         get_settings.cache_clear()
     out = capsys.readouterr()
-    assert CANARY not in shown + out.out + out.err
+    everything = shown + out.out + out.err
+    assert CANARY not in everything
+    assert "RENO_SECRET_KEY" in everything  # it still says which variable is wrong
 
 
 @pytest.mark.xfail(
