@@ -9,7 +9,7 @@
 </p>
 
 <div class="unit-actions">
-  <a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload photos</a>
+  {% if unit.stage != "ready_to_lease" %}<a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload photos</a>{% endif %}
   {% if can_assess %}
   <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-area" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

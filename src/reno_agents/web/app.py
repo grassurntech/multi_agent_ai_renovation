@@ -41,6 +41,8 @@ DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 def session_secret(settings: Settings) -> str:
     """The key that signs session cookies.
 
+    A blank key (``RENO_SECRET_KEY=``) is as public as the placeholder and is treated the same.
+
     The placeholder key (``changeme``, the value in ``.env.example``) is public, so with it anyone
     who learns a user id could forge that user's session. In dev it is replaced by a random key
     made for this process: sessions work, but everyone is signed out whenever the app restarts
@@ -48,7 +50,7 @@ def session_secret(settings: Settings) -> str:
     the placeholder at start-up (``Settings``), so this never returns it there.
     """
     key = settings.secret_key.get_secret_value()
-    if settings.app_env != "prod" and DEFAULT_SECRET_KEY in key.casefold():
+    if settings.app_env != "prod" and (not key.strip() or DEFAULT_SECRET_KEY in key.casefold()):
         log.warning(
             "RENO_SECRET_KEY is not set (or is the public placeholder): using a random session "
             "key for this process. Everyone is signed out when the app restarts; set "

@@ -7,6 +7,7 @@
 | ``InvalidTransition``, ``GuardFailed`` | 409 | the reason, escaped |
 | ``IntegrityError`` at commit (two people acted at once) | 409 | a fixed "reload" message |
 | ``ValueError`` (not a parsing error), ``MissingEstimate``, form validation | 422 | the reason |
+| database busy past its timeout (``OperationalError``, "locked") | 503 | "busy, try again" |
 | anything else, including the built-ins excluded above | 500 | an error id; details logged |
 
 Built-in exceptions are mapped only when a service raised them on purpose: an ``OSError``
@@ -24,7 +25,7 @@ import secrets
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
@@ -177,7 +178,27 @@ async def _unexpected(request: Request, exc: Exception) -> Response:
     )  # fmt: skip
 
 
+def _is_lock_timeout(exc: OperationalError) -> bool:
+    text = str(getattr(exc, "orig", exc)).lower()
+    return "database is locked" in text or "database table is locked" in text
+
+
+async def _operational(request: Request, exc: Exception) -> Response:
+    """A write that waited out SQLite's busy timeout is "try again", not a bug (503)."""
+    assert isinstance(exc, OperationalError)
+    if not _is_lock_timeout(exc):
+        return await _unexpected(request, exc)
+    log.warning("503 on %s %s: the database stayed locked", request.method, request.url.path)
+    return error_response(
+        request,
+        503,
+        "The system is busy. Nothing was saved; try again in a moment.",
+        headers={"Retry-After": "5"},
+    )
+
+
 def install_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(OperationalError, _operational)
     app.add_exception_handler(LoginRequired, _login_required)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation)

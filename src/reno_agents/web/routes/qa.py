@@ -16,14 +16,13 @@ zip are built inside the handler, while the session is open; file names come fro
 import unicodedata
 
 from fastapi import APIRouter, Depends, Form, Request
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
 from reno_agents.config import Settings
-from reno_agents.db.models import QaReport, StageEvent, Unit, User
-from reno_agents.domain.enums import Event, Stage
-from reno_agents.services.qa_review import decide_qa, request_qa_rerun
+from reno_agents.db.models import QaReport, Unit, User
+from reno_agents.domain.enums import Stage
+from reno_agents.services.qa_review import acted_as_pm, decide_qa, request_qa_rerun
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
 from reno_agents.web.bundle import qa_bundle_zip
@@ -48,19 +47,9 @@ NOTE_MAX = 2000  # the service's REVIEW_NOTE_MAX; a longer note is refused befor
 
 
 def _completed_by(s: Session, unit_id: str, user_id: str) -> bool:
-    """Whether ``user_id`` marked the work complete (``decide_qa`` refuses them as reviewer)."""
-    return (
-        s.scalars(
-            select(StageEvent.id)
-            .where(
-                StageEvent.unit_id == unit_id,
-                StageEvent.event == Event.WORK_COMPLETED.value,
-                StageEvent.actor_user_id == user_id,
-            )
-            .limit(1)
-        ).first()
-        is not None
-    )
+    """Whether ``user_id`` ran this unit's work as its PM (``decide_qa`` refuses them as reviewer):
+    the same rule the service applies, so the form is never offered to someone it would refuse."""
+    return user_id in acted_as_pm(s, unit_id)
 
 
 def _clean_note(note: str) -> str:

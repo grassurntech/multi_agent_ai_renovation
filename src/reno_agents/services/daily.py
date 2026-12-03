@@ -467,11 +467,27 @@ def _highlights(
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _LINKISH = re.compile(
     r"://|\bwww\b|@|\bmailto:|"
-    r"[a-z][.\u3002\uff61\uff0e][a-z]{2,}|"  # letter, dot, letters: a domain, whatever the TLD
     r"\s[.\u3002]\s*[a-z]{2,}|"  # " .com"
     r"\bdot\b|\(dot\)|\[\.\]|\]\(|<\s*[a-z/!]",  # spelled-out dots, markdown links, tags
     re.IGNORECASE,
 )
+_DOTTED = re.compile(r"\w[.\u3002\uff61\uff0e]\w")
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+# Amounts written in words or grouped digits: the digit check alone would read "1 million" as 1.
+_MAGNITUDE = re.compile(
+    r"\b(?:hundred|thousand|million|billion|trillion|lakh|crore)s?\b|\d\s*(?:k|m|bn|mm)\b|"
+    r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+",
+    re.IGNORECASE,
+)
+
+
+def _domainish(sentence: str) -> bool:
+    """A word with a dot between letters or digits and a letter somewhere in it: ``a.b``,
+    ``login0.com``, ``evil.рф``, ``reno-login-1.com``. Plain numbers (``1,000.00``) have no
+    letter and pass; a trailing full stop is not a dot between characters."""
+    return any(_DOTTED.search(word) and _HAS_LETTER.search(word) for word in sentence.split())
+
+
 _KNOWN_TLD = re.compile(
     r"[a-z]\.(?:com|org|net|io|co|us|uk|info|biz|app|dev|xyz|ly|me|gov|edu|ru|cn|tk|top|site|"
     r"online|link|click|ai|sh|shop|cc|to|gl|is|gd|tv|ws)\b",
@@ -502,7 +518,9 @@ def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
     text = unicodedata.normalize("NFKC", text)
     kept: list[str] = []
     for sentence in _SENTENCE_END.split(text):
-        if _LINKISH.search(sentence) or _PERCENT.search(sentence):
+        if _LINKISH.search(sentence) or _PERCENT.search(sentence) or _domainish(sentence):
+            continue
+        if _MAGNITUDE.search(sentence):
             continue
         if not _numbers(sentence) <= allowed:
             continue

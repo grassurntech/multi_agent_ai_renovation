@@ -61,7 +61,8 @@ MAX_DESCRIPTION_CHARS = 500
 MAX_QUANTITY = Decimal("1000000")
 MAX_ISSUES_PER_BATCH = 100
 MAX_ISSUES_PER_UNIT = 200  # live issues; keeps the Planner request far below PLANNER_MAX_CHARS
-MAX_ISSUE_ROWS_PER_UNIT = 800  # live and removed: removed rows are listed to the consolidator
+MAX_ISSUE_ROWS_PER_UNIT = 400  # live and removed; the oldest removed rows are purged past this
+MAX_KEPT_LISTED = 300  # kept issues shown to the consolidator (all live ones, then newest removed)
 MAX_EVIDENCE_PER_ISSUE = 20
 QUANTITY_UNITS = frozenset({"sq_ft", "linear_ft", "each"})
 _UNIT_ALIASES = {
@@ -156,20 +157,23 @@ def run_assessment(
 
     kept = _kept_issues(s, unit_id)
     found = _within_issue_limit(found, sum(1 for k in kept if not k.removed))
-    if found and (kept or len({f.batch for f in found}) > 1):
+    listed = _listed_kept(kept)  # bounded, however many removed issues the unit has piled up
+    if found and (listed or len({f.batch for f in found}) > 1):
         listing = asyncio.run(
             run_with_retry(
                 lambda: build_consolidator_agent(model),
-                [types.Part.from_text(text=_listing(found, kept))],
+                [types.Part.from_text(text=_listing(found, listed))],
                 ConsolidationOutput,
             )
         )
-        found = _merge(found, listing.groups, kept)
+        found = _merge(found, listing.groups, listed)
 
     # --- writes start here. The stage moves first: apply_event locks the unit row and re-checks
     # the stored stage before any issue is replaced. ---
     apply_event(s, unit_id, Event.ASSESSOR_RUN, actor_id=actor_id)
     _delete_replaceable(s, unit_id)
+    rows = _purge_removed(s, unit_id, len(found))
+    found = _most_severe(found, MAX_ISSUE_ROWS_PER_UNIT - rows)
     return _insert(s, unit_id, found, settings.low_confidence_threshold)
 
 
@@ -201,8 +205,8 @@ def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Medi
     if len(groups) > settings.max_batches_per_run:
         raise RunTooLarge(
             f"this unit's {len(media)} before files need {len(groups)} model batches, over the "
-            f"limit of {settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN): "
-            "use fewer or smaller files"
+            f"limit of {settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
         )
     return groups
 
@@ -210,7 +214,11 @@ def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Medi
 def _within_issue_limit(found: list[_Found], kept: int) -> list[_Found]:
     """At most ``MAX_ISSUES_PER_UNIT`` live issues: model findings beyond that are dropped, least
     severe (then least confident) first. A person's own issues are never dropped."""
-    room = max(MAX_ISSUES_PER_UNIT - kept, 0)
+    return _most_severe(found, MAX_ISSUES_PER_UNIT - kept)
+
+
+def _most_severe(found: list[_Found], room: int) -> list[_Found]:
+    room = max(room, 0)
     if len(found) <= room:
         return found
     log.warning("assessment found %d issues; keeping the %d most severe", len(found), room)
@@ -413,6 +421,50 @@ def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
         )
         for n, i in enumerate(ordered, start=1)
     ]
+
+
+def _listed_kept(kept: list[_Kept]) -> list[_Kept]:
+    """At most ``MAX_KEPT_LISTED`` kept issues for the consolidator: every live one, then the
+    newest removed ones. (An older removed issue may then be reported again; the cost of a run
+    stays bounded.)"""
+    if len(kept) <= MAX_KEPT_LISTED:
+        return kept
+    live = [k for k in kept if not k.removed]
+    removed = [k for k in kept if k.removed]
+    room = max(MAX_KEPT_LISTED - len(live), 0)
+    chosen = {id(k) for k in live[:MAX_KEPT_LISTED]} | {
+        id(k) for k in removed[len(removed) - room :]
+    }
+    return [k for k in kept if id(k) in chosen]
+
+
+def _purge_removed(s: Session, unit_id: str, adding: int) -> int:
+    """Keep the unit's issue rows (live and removed) within ``MAX_ISSUE_ROWS_PER_UNIT`` once
+    ``adding`` more are written, by deleting the oldest removed issues no scope line refers to.
+    Returns the rows left."""
+    total = s.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit_id)) or 0
+    excess = total + adding - MAX_ISSUE_ROWS_PER_UNIT
+    if excess > 0:
+        used = select(ScopeLine.id).where(ScopeLine.issue_id == Issue.id).exists()
+        old = list(
+            s.scalars(
+                select(Issue)
+                .where(Issue.unit_id == unit_id, Issue.removed.is_(True), ~used)
+                .order_by(Issue.created_at, Issue.id)
+                .limit(excess)
+            )
+        )
+        if old:
+            for ev in s.scalars(
+                select(IssueEvidence).where(IssueEvidence.issue_id.in_([i.id for i in old]))
+            ):
+                s.delete(ev)
+            s.flush()
+            for issue in old:
+                s.delete(issue)
+            s.flush()
+            total -= len(old)
+    return total
 
 
 def _listing(found: Sequence[_Found], kept: Sequence[_Kept] = ()) -> str:
@@ -622,16 +674,13 @@ def add_issue(
         .select_from(Issue)
         .where(Issue.unit_id == unit_id, Issue.removed.is_(False))
     )
-    total = s.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit_id))
-    if (total or 0) >= MAX_ISSUE_ROWS_PER_UNIT:  # removed rows stay, and every run reads them
-        raise RunTooLarge(
-            "this unit holds too many issue records (removed ones count); ask an admin"
-        )
     if (held or 0) >= MAX_ISSUES_PER_UNIT:
         raise RunTooLarge(
             f"this unit already has {held} issues, the limit: remove issues that no longer apply "
             "before adding more"
         )
+    if _purge_removed(s, unit_id, 1) >= MAX_ISSUE_ROWS_PER_UNIT:  # old removed rows make room
+        raise RunTooLarge("this unit holds too many issue records; ask an admin")
     actor = _actor(s, actor_id)
     clean_room = _human_room(room)
     clean_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)

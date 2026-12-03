@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import time
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -53,6 +54,7 @@ MAX_PAUSE_S = 15 * 60
 CLAIM_LEASE_S = 600  # well over the SMTP timeout: a live send always finishes inside it
 MAX_SUBJECT_CHARS = 200
 MAX_ERROR_CHARS = 500
+STEP_BUDGET_S = 60.0  # no new send starts after this long into one outbox step
 MAX_ADDRESS_CHARS = 254
 NO_SUBJECT = "(no subject)"
 # Characters that would let one address field name a second recipient or a display name.
@@ -227,7 +229,10 @@ def send_outbox(
             )
         )
     sent = 0
+    started = time.monotonic()
     for outbox_id in ids:
+        if time.monotonic() - started > STEP_BUDGET_S:
+            break  # a slow server must not keep the worker from its jobs: the rest wait a tick
         outcome = _send_one(factory, notifier, outbox_id, now=now, settings=settings)
         if outcome is _Outcome.SENT:
             sent += 1

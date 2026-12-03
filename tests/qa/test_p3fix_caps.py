@@ -401,8 +401,16 @@ _FACTS = {
         ("Fine. Visit evil\u3002com now", "Fine."),  # ideographic full stop
         ("Fine. [here](evil) now", "Fine."),
         ("Fine. <a href=x>y</a>", "Fine."),
+        ("Fine. See login0.com now", "Fine."),  # a digit before the dot
+        ("Fine. See reno-login-1.com now", "Fine."),
+        ("Fine. See evil.\u0440\u0444 now", "Fine."),  # a non-ASCII top-level domain
+        ("Fine. We lost 1 million dollars.", "Fine."),  # an amount in words
+        ("Fine. We lost 1 000 000 dollars.", "Fine."),  # grouped digits
         ("Fine. See evil. com", ""),  # a link split over a sentence break: nothing is trusted
-        ("Fine, i.e. quiet. e.g. paint is done.", "Fine, i.e. quiet. e.g. paint is done."),
+        (
+            "Fine. Quiet, i.e. done.",
+            "Fine. done.",
+        ),  # "i.e." reads as a domain
     ],
 )
 def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expected: str) -> None:
@@ -477,10 +485,12 @@ def test_removed_issues_do_not_use_up_the_assessors_room(monkeypatch: pytest.Mon
     assert len(_within_issue_limit(found, live)) == 2
 
 
-def test_removed_issue_rows_are_capped_too(
+def test_removed_issue_rows_are_purged_oldest_first_to_make_room(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from reno_agents.db.models import User
+    """Rows (live and removed) stay within a limit: the oldest removed ones, which no scope line
+    refers to, are deleted to make room, so a unit never gets stuck unable to take an issue."""
+    from reno_agents.db.models import Issue, User
     from reno_agents.domain.enums import Stage
 
     monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 3)
@@ -488,16 +498,18 @@ def test_removed_issue_rows_are_capped_too(
     unit = Unit(code="U-CAP-8", label="a", stage=Stage.ASSESSED.value)
     session.add_all([inspector, unit])
     session.flush()
+
+    def add(text: str) -> Issue:
+        return assessment.add_issue(
+            session, unit.id, actor_id=inspector.id, room="Kitchen", category="paint",
+            description=text, severity=Severity.MINOR, confirmed_quantity=None,
+            quantity_unit=None, evidence=[],
+        )  # fmt: skip
+
     for i in range(3):
-        issue = assessment.add_issue(
-            session, unit.id, actor_id=inspector.id, room="Kitchen", category="paint",
-            description=f"d{i}", severity=Severity.MINOR, confirmed_quantity=None,
-            quantity_unit=None, evidence=[],
-        )  # fmt: skip
-        assessment.remove_issue(session, issue.id, actor_id=inspector.id)
-    with pytest.raises(RunTooLarge, match="issue records"):
-        assessment.add_issue(
-            session, unit.id, actor_id=inspector.id, room="Kitchen", category="paint",
-            description="again", severity=Severity.MINOR, confirmed_quantity=None,
-            quantity_unit=None, evidence=[],
-        )  # fmt: skip
+        assessment.remove_issue(session, add(f"d{i}").id, actor_id=inspector.id)
+    live = add("again")  # at the row limit: the oldest removed row goes
+    rows = list(session.scalars(select(Issue).where(Issue.unit_id == unit.id)))
+    assert len(rows) == 3 and live in rows
+    assert sorted(r.description for r in rows if r.removed) == ["d1", "d2"]
+    assert {r.description for r in rows if not r.removed} == {"again"}

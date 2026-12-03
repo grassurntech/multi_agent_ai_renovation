@@ -65,6 +65,7 @@ from reno_agents.calc.schedule import ScheduleTask, WorkCalendar, build_schedule
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id
 from reno_agents.db.models import (
+    Activity,
     Approval,
     Baseline,
     CostEntry,
@@ -86,7 +87,7 @@ from reno_agents.inventory.schema import InventoryItem
 from reno_agents.jobs.queue import enqueue
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
-from reno_agents.media.adapter import media_parts
+from reno_agents.media.adapter import batch_estimate, media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
@@ -147,7 +148,6 @@ _BLANK_GLYPHS = frozenset("\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 log = logging.getLogger(__name__)
 
 V = TypeVar("V")
-_Fits = Callable[[Sequence[Media]], bool]
 
 
 class QaChanged(InvalidTransition):
@@ -378,7 +378,7 @@ def _plan_batches(
     open_batch: _Batch | None = None  # the last batch, while more rooms may join it
     stray = _Batch()  # rows with no media to go with them: they join the first batch
     for g in groups.values():
-        chunks = _chunks(g.media, fits)
+        chunks = room_chunks(g.media, fits)
         if not chunks:
             stray.line_ids += g.line_ids
             stray.issue_ids += g.issue_ids
@@ -405,37 +405,6 @@ def _plan_batches(
         b.issue_ids.sort(key=[issue.id for issue in rec.issues].index)
         b.media.sort(key=lambda m: (m.phase != "before", m.created_at, m.id))
     return kept
-
-
-def _chunks(media: Sequence[Media], fits: _Fits) -> list[list[Media]]:
-    """A room's media in as few parts as fit, each part keeping a share of the ``before`` and of
-    the ``after`` media so it can still compare them. One item over the limits gets its own part.
-    """
-    if not media:
-        return []
-    if fits(media):
-        return [list(media)]
-    before = [m for m in media if m.phase == "before"]
-    after = [m for m in media if m.phase != "before"]
-    for n in range(2, max(len(before), len(after)) + 1):
-        parts = [_share(before, n, i) + _share(after, n, i) for i in range(n)]
-        if all(fits(p) or len(p) == 1 for p in parts):
-            return parts
-    out: list[list[Media]] = []  # the limits are tiny: fill parts in order instead
-    for m in media:
-        if out and fits([*out[-1], m]):
-            out[-1].append(m)
-        else:
-            out.append([m])
-    return out
-
-
-def _share(items: Sequence[Media], n: int, i: int) -> list[Media]:
-    """Part ``i`` of ``n`` of ``items``. With fewer items than parts, every part still gets one
-    (so a part never lacks all its before, or all its after, media)."""
-    if len(items) < n:
-        return [items[i * len(items) // n]] if items else []
-    return list(items[len(items) * i // n : len(items) * (i + 1) // n])
 
 
 def _inline_bytes(parts: Iterable[types.Part]) -> int:
@@ -483,6 +452,15 @@ def run_qa(
     )
 
     model = settings.qa_model
+    # A cost limit, checked first from the stored sizes (the same bound the upload gate applies),
+    # before any media is decoded.
+    needed = batch_estimate([*rec.before, *rec.after], settings)
+    if needed > settings.max_batches_per_run:
+        raise RunTooLarge(
+            f"this unit's media needs {needed} QA model batches, over the limit of "
+            f"{settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
+        )
     # First pass: how big is each readable item as model parts? One item is held at a time and
     # released, so memory does not grow with the unit's media; the parts are built again, a batch
     # at a time, when that batch is sent.
@@ -499,8 +477,8 @@ def run_qa(
     if len(batches) > settings.max_batches_per_run:  # a cost limit, checked before any model call
         raise RunTooLarge(
             f"this unit's media needs {len(batches)} QA model batches, over the limit of "
-            f"{settings.max_batches_per_run} per run (RENO_MAX_BATCHES_PER_RUN): "
-            "use fewer or smaller files"
+            f"{settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
         )
     answers = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
 
@@ -610,6 +588,12 @@ async def _ask(
     out: list[QaAgentOutput] = []
     for n, batch in enumerate(batches, start=1):
         parts = _media(s, store, batch.media, model=model, settings=settings)
+        if any(m.phase == "after" for m in batch.media) and not any(
+            m.id in parts for m in batch.media if m.phase == "after"
+        ):
+            # Readable when sized, gone now: never judge work without its after media (the job
+            # is retried; a file that stays unreadable ends in a plain failure).
+            raise ValueError("a batch's after media could not be read; QA was not run")
         message = _batch_message(rec, batch, parts, ref=ref, number=n, total=len(batches))
         del parts
         out.append(await run_with_retry(lambda: build_qa_agent(model), message, QaAgentOutput))
@@ -834,16 +818,17 @@ def _require_reviewer(s: Session, unit: Unit, reviewer_id: str) -> User:
         or QA_REVIEWER_ROLE not in user.roles
     ):
         raise PermissionError("only an active QA reviewer can decide QA")
-    if user.id == unit.pm_user_id or user.id in _acted_as_pm(s, unit.id):
+    if user.id == unit.pm_user_id or user.id in acted_as_pm(s, unit.id):
         raise PermissionError("the unit's PM cannot review its QA")
     return user
 
 
 # The stage events only a unit's PM causes: submitting the scope, signing the first PO, completing.
 _PM_EVENTS = (Event.SCOPE_SUBMITTED, Event.FIRST_PO_SIGNED, Event.WORK_COMPLETED)
+_PM_ACTIVITY = ("task_status_set", "installed_item_set", "procurement_line_linked")
 
 
-def _acted_as_pm(s: Session, unit_id: str) -> set[str]:
+def acted_as_pm(s: Session, unit_id: str) -> set[str]:
     """Who ran this unit's work as its PM, whoever the unit names as PM (it may name none): the
     people behind the PM-only stage events, signed POs and change requests. QA must be someone
     else (separation of duties)."""
@@ -863,6 +848,13 @@ def _acted_as_pm(s: Session, unit_id: str) -> set[str]:
             select(CostEntry.entered_by)
             .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
             .where(ScopeLine.unit_id == unit_id)
+        )
+    )
+    actors |= set(  # task updates, installed items and procurement links are PM-only
+        s.scalars(
+            select(Activity.actor_user_id).where(
+                Activity.unit_id == unit_id, Activity.action.in_(_PM_ACTIVITY)
+            )
         )
     )
     actors |= set(

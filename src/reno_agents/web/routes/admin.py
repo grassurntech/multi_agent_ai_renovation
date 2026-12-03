@@ -297,12 +297,15 @@ def effective_settings(settings: Settings) -> list[tuple[str, list[Setting]]]:
                 plain("inventory_csv", settings.inventory_csv),
                 plain("labor_csv", settings.labor_csv),
                 plain("tier_rules_path", settings.tier_rules_path),
+                plain("max_media_per_unit_phase", settings.max_media_per_unit_phase),
+                plain("max_batches_per_run", settings.max_batches_per_run),
             ],
         ),
         (
             "Web, sign-in and email",
             [
                 plain("app_env", settings.app_env),
+                plain("web_host", settings.web_host or "default (loopback in dev, all in prod)"),
                 plain("public_url", _public_url(settings.public_url)),
                 plain("session_max_age_s", settings.session_max_age_s),
                 plain("login_max_failures", settings.login_max_failures),

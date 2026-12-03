@@ -7,7 +7,7 @@ evidence; services then check that every id/timestamp it names really exists.
 import io
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +22,7 @@ from reno_agents.config import Settings
 from reno_agents.db.base import new_id
 from reno_agents.db.models import Media, MediaFrame
 from reno_agents.media import MB, MediaRejected
-from reno_agents.media.intake import DECODE_LOCK
+from reno_agents.media.intake import DECODE_LOCK, normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.media.video import (
     extract_frames,
@@ -188,3 +188,61 @@ def batches(media: Sequence[Media], *, max_items: int, max_bytes: int) -> list[l
         if current:
             out.append(current)
     return out
+
+
+def room_chunks(
+    media: Sequence[Media], fits: Callable[[Sequence[Media]], bool]
+) -> list[list[Media]]:
+    """A room's media in as few parts as fit, each part keeping a share of the ``before`` and of
+    the ``after`` media so it can still compare them. One item over the limits gets its own part.
+    """
+    if not media:
+        return []
+    if fits(media):
+        return [list(media)]
+    before = [m for m in media if m.phase == "before"]
+    after = [m for m in media if m.phase != "before"]
+    for n in range(2, max(len(before), len(after)) + 1):
+        parts = [_share(before, n, i) + _share(after, n, i) for i in range(n)]
+        if all(fits(p) or len(p) == 1 for p in parts):
+            return parts
+    out: list[list[Media]] = []  # the limits are tiny: fill parts in order instead
+    for m in media:
+        if out and fits([*out[-1], m]):
+            out[-1].append(m)
+        else:
+            out.append([m])
+    return out
+
+
+def _share(items: Sequence[Media], n: int, i: int) -> list[Media]:
+    """Part ``i`` of ``n`` of ``items``. With fewer items than parts, every part still gets one
+    (so a part never lacks all its before, or all its after, media)."""
+    if len(items) < n:
+        return [items[i * len(items) // n]] if items else []
+    return list(items[len(items) * i // n : len(items) * (i + 1) // n])
+
+
+def batch_estimate(media: Sequence[Media], settings: Settings) -> int:
+    """An upper bound on the model batches one run needs for these media (by stored size).
+
+    The assessor reads the ``before`` media, in batches by room (``batches``). QA reads ``before``
+    and ``after`` together, room by room, and splits a room that does not fit (``room_chunks``),
+    without merging small rooms: the sum over rooms is never below what QA plans. The upload gate
+    and QA's pre-check both use this, so a unit that passed the first is never refused by the
+    second.
+    """
+    max_items, max_bytes = settings.batch_max_items, settings.batch_max_mb * MB
+
+    def fits(items: Sequence[Media]) -> bool:
+        return len(items) <= max_items and sum(m.bytes for m in items) <= max_bytes
+
+    sent = [m for m in media if m.phase in ("before", "after")]
+    assess = len(
+        batches([m for m in sent if m.phase == "before"], max_items=max_items, max_bytes=max_bytes)
+    )
+    rooms: dict[str, list[Media]] = {}
+    for m in sent:
+        rooms.setdefault(normalize_room(m.room) or "", []).append(m)
+    qa = sum(len(room_chunks(group, fits)) for group in rooms.values())
+    return max(assess, qa)

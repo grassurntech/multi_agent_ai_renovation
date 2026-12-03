@@ -201,7 +201,14 @@ def authenticate(
         verify_password(password, None)
         return None
     user = s.scalar(select(User).where(func.lower(User.email) == address))
-    if user is None or not user.active or not _reserve_attempt(s, user, now, settings):
+    reserved = False
+    if user is not None and user.active:
+        reserved = _reserve_attempt(s, user, now, settings)
+        # Commit now, before the password check: on SQLite the UPDATE took the write lock, and
+        # scrypt (~0.1 s) must not run under it, or anyone who knows one address could queue
+        # every other writer with wrong passwords. The reservation stands either way.
+        s.commit()
+    if user is None or not user.active or not reserved:
         verify_password(password, None)
         return None
     if verify_password(password, user.password_hash):
@@ -232,8 +239,8 @@ def _reserve_attempt(s: Session, user: User, now: datetime, settings: Settings) 
     parallel guesses can't all slip in before the first failure locks it: at most
     ``login_max_failures`` attempts get a password check per window. Returns False when locked.
 
-    On SQLite this UPDATE takes the database write lock until the request commits, about one
-    scrypt (50-100 ms) later; other writers wait that long. PostgreSQL locks only the row.
+    The caller commits right after (``authenticate`` does), so the lock this UPDATE takes on SQLite
+    is not held across the password hash.
     """
     result = s.execute(
         update(User)
