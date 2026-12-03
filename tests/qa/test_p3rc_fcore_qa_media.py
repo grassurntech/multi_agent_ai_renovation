@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.agents import qa as qa_agent
-from reno_agents.db.models import Media
+from reno_agents.db.models import Media, QaReport
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.media import MediaRejected
 from reno_agents.reference import load_reference
@@ -48,11 +48,6 @@ def _all_good(built: Any) -> str:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FCORE-1: QA sends batches whose after media vanished after the sizing pass and "
-    "trusts the model's verdicts: a 'pass' report with no after photo at all",
-)
 def test_all_after_media_gone_between_the_passes_is_not_a_clean_pass(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -92,11 +87,6 @@ def test_all_after_media_gone_between_the_passes_is_not_a_clean_pass(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FCORE-1: a room batch whose after media vanished between the passes is still "
-    "judged 'done_as_specified' from the model's say-so",
-)
 def test_one_rooms_after_media_gone_between_the_passes_is_not_verified(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -121,13 +111,12 @@ def test_one_rooms_after_media_gone_between_the_passes_is_not_verified(
         return real(s, st, items, **kw)
 
     monkeypatch.setattr(qa_review, "_media", wrapped)
-    report = run_qa(session, built.store, built.unit.id, settings=built.settings, ref=ref)
-    kitchen_line = next(ln for ln in built.lines if ln.issue_id == built.issues[1].id)
-    rooms = {i.id: i.room for i in built.issues}
-    kitchen_lines = [ln for ln in built.lines if rooms[ln.issue_id] == "Kitchen"]
-    assert kitchen_lines and kitchen_line is not None
-    by_id = {v["line_id"]: v["verdict"] for v in report.line_verdicts}
-    assert all(by_id[ln.id] != "done_as_specified" for ln in kitchen_lines), by_id
+    # Changed from the QA original (it asserted the report would not call the lines done): the run
+    # now refuses to judge a batch whose after media vanished (the job is retried), so no report
+    # is written at all.
+    with pytest.raises(ValueError, match="after media could not be read"):
+        run_qa(session, built.store, built.unit.id, settings=built.settings, ref=ref)
+    assert not list(session.scalars(select(QaReport).where(QaReport.unit_id == built.unit.id)))
 
 
 def test_some_after_media_gone_between_the_passes_keeps_the_rest(
@@ -184,11 +173,6 @@ def test_a_corrupt_after_file_between_the_passes_is_skipped_not_fatal(
     assert report.model == "gemini-qa-test"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FCORE-2: the upload check's batch count (greedy, per room) is not QA's own "
-    "batch plan; a unit ingest accepted is refused by QA with RunTooLarge (never retried)",
-)
 def test_a_unit_at_the_upload_limit_can_still_be_run_by_qa(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

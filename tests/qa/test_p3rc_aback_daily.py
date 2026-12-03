@@ -79,16 +79,6 @@ def test_links_addresses_and_unknown_figures_are_dropped(
 # --- breaks --------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-1: a domain whose label ends in a digit (``evil1.com``) or a non-ASCII "
-        "letter (``café.com``) or whose TLD is not ASCII (``evil.рф``) matches "
-        "neither _LINKISH nor _KNOWN_TLD (both need an ASCII letter before the dot). Mail "
-        "clients make these links; the digit is allowed whenever the facts hold it (0 and 1 "
-        "nearly always do)."
-    ),
-)
 @pytest.mark.parametrize(
     "payload",
     [
@@ -105,15 +95,6 @@ def test_a_domain_that_slips_past_the_link_filter_reaches_every_manager(
     assert _emailed(monkeypatch, payload) == FALLBACK_HIGHLIGHTS
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-2: the figure check compares digit runs only. A multiplier word "
-        "(``1 million``) or a space-grouped number (``1 000 000``) is read as 1 (or 1 and 0): "
-        "digits the facts hold. An invented amount reaches every manager as long as the "
-        "model writes it that way."
-    ),
-)
 @pytest.mark.parametrize(
     "payload",
     [

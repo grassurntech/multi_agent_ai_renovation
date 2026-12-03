@@ -296,12 +296,6 @@ def _inventory_csv(groups: int) -> str:
     return "\n".join(rows) + "\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FCORE-3: a valid, activated inventory upload (2,600 groups, 0.5 MB, well inside "
-    "the loader's 20,000-row limit) makes every planner request exceed PLANNER_MAX_CHARS, so "
-    "every plan_unit job fails for good (RunTooLarge, no retry) until an admin reverts",
-)
 def test_a_valid_reference_upload_must_not_make_planning_impossible_for_every_unit(
     session: Session, tmp_path: Path
 ) -> None:
@@ -312,7 +306,9 @@ def test_a_valid_reference_upload_must_not_make_planning_impossible_for_every_un
     result = upload_reference(
         session, "inventory", _inventory_csv(2600), actor_id=admin.id, settings=settings
     )
-    assert not result.errors, result.errors[:2]  # the upload is accepted and active
+    if result.errors:  # refused at upload (the fix): nothing was activated, planning is untouched
+        assert "planner could not read" in result.errors[0].message
+        return
     ref = active_reference(session, settings, base=load_reference(settings))
     unit = _unit(session)
     issue = Issue(unit_id=unit.id, room="Kitchen", category="paint", description="one issue",

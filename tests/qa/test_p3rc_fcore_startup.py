@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check, core: process start-up with valid and invalid settings (reno-worker, reno-web, the
 CLIs), as real subprocesses: exit codes, one-line messages, and no secret value ever printed.
 """
@@ -65,12 +66,6 @@ def test_invalid_settings_exit_nonzero_with_one_line_and_no_value(
     assert "RENO_" in text or "secret_key" in text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FCORE-5: an unparseable RENO_DATABASE_URL is read after the settings check, so "
-    "reno-worker / reno-web die with a Python traceback instead of the one-line 'settings:' error "
-    "(no secret is printed)",
-)
 @pytest.mark.parametrize("entry", ["worker", "web"])
 def test_an_unparseable_database_url_is_a_one_line_settings_error(
     tmp_path: Path, entry: str

@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3RC-AAUTH: default dev configuration, forged sessions, email edge cases at sign-in, user
 creation and the admin password-reset CLI.
 
@@ -64,10 +65,6 @@ def test_placeholder_key_variants_do_not_sign_sessions_in_dev(tmp_path: Path, ke
         assert c.get("/admin/users").status_code in (303, 401, 403), key
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-AAUTH-1: a blank RENO_SECRET_KEY is accepted in dev and signs sessions",
-)
 @pytest.mark.parametrize("key", ["", " ", "   "])
 def test_blank_secret_key_in_dev_cannot_be_used_to_forge_sessions(tmp_path: Path, key: str) -> None:
     """``RENO_SECRET_KEY=`` (blank: what an unfilled .env line gives) must not sign cookies with a
@@ -77,7 +74,9 @@ def test_blank_secret_key_in_dev_cannot_be_used_to_forge_sessions(tmp_path: Path
         c = env.client()
         c.cookies.set(COOKIE, _forge(key, _payload(admin)))
         status = c.get("/admin/users").status_code
-        assert status in (303, 401, 403), f"forged admin session accepted with key {key!r}: {status}"
+        assert status in (303, 401, 403), (
+            f"forged admin session accepted with key {key!r}: {status}"
+        )
 
 
 def test_default_settings_key_is_random_per_app_and_bind_is_loopback(tmp_path: Path) -> None:
@@ -177,7 +176,9 @@ def test_kelvin_sign_and_case_folds_do_not_make_second_account(tmp_path: Path) -
         for look_alike in ("Kim@example.com", "KIM@EXAMPLE.COM", " kim@example.com "):
             with env.factory() as s:
                 try:
-                    create_user(s, email=look_alike, display_name="x", roles=["pm"], password=PASSWORD)
+                    create_user(
+                        s, email=look_alike, display_name="x", roles=["pm"], password=PASSWORD
+                    )
                     s.commit()
                 except ValueError:
                     continue
@@ -271,9 +272,11 @@ def test_lookup_accepts_what_normalize_rejects_but_matches_only_exact_rows(tmp_p
             for raw in ("evil.example:boss@example.com", "=?utf-8?q?boss=40example.com?=@x.com"):
                 try:
                     got = authenticate(
-                        s, raw, PASSWORD, now=__import__("datetime").datetime.now(
-                            __import__("datetime").UTC
-                        ), settings=env.settings,
+                        s,
+                        raw,
+                        PASSWORD,
+                        now=__import__("datetime").datetime.now(__import__("datetime").UTC),
+                        settings=env.settings,
                     )
                 except ValueError:
                     continue

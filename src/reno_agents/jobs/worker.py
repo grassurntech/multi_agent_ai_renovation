@@ -292,11 +292,12 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         settings = get_settings()
+        database_url = settings.effective_database_url
     except SettingsError as exc:  # names and reasons only: a value can be a secret
         raise SystemExit(f"reno-worker: settings: {exc}") from None
     load_handlers()
     ctx = default_context()
-    engine = make_worker_engine(settings.effective_database_url)
+    engine = make_worker_engine(database_url)
     # Lazy transactions: a job's session stays open across model calls, and must not hold
     # SQLite's write lock (the web app's writes would time out) while it only reads.
     factory = make_session_factory(engine, lazy=True)

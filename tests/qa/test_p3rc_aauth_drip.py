@@ -17,12 +17,12 @@ from typing import Any
 
 import pytest
 import uvicorn
+from sqlalchemy import func, select
 from test_p3qa_aauth_support import SAMPLE, Env, _load, csrf
 from test_p3qa_fweb_support import login as fweb_login
 from test_p3rc_aauth_race import _fast, client_for, fenv  # noqa: F401
 
 from reno_agents.db.models import ReferenceUpload
-from sqlalchemy import func, select
 
 qa_support = _load("qa_support")
 BOUNDARY = "----rcboundary"

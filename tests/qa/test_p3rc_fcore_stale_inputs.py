@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check, core: a person changes the unit while a model run is in flight.
 
 The worker session is lazy (it only reads while the model works), so what the run read before the

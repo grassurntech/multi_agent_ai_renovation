@@ -407,10 +407,7 @@ _FACTS = {
         ("Fine. We lost 1 million dollars.", "Fine."),  # an amount in words
         ("Fine. We lost 1 000 000 dollars.", "Fine."),  # grouped digits
         ("Fine. See evil. com", ""),  # a link split over a sentence break: nothing is trusted
-        (
-            "Fine. Quiet, i.e. done.",
-            "Fine. done.",
-        ),  # "i.e." reads as a domain
+        ("Fine. Quiet, i.e. done.", "Fine. Quiet, i.e. done."),  # plain abbreviations stay
     ],
 )
 def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expected: str) -> None:

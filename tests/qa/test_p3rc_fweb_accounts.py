@@ -359,10 +359,6 @@ def test_the_settings_page_hides_every_secret(env_factory: Any) -> None:
     assert _settings_rows(page.text)["RENO_SECRET_KEY"] == "set (hidden)"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FWEB-6: the admin settings page does not list RENO_MAX_BATCHES_PER_RUN, RENO_MAX_MEDIA_PER_UNIT_PHASE or RENO_WEB_HOST",
-)
 def test_the_settings_page_lists_the_new_cost_limits_an_admin_is_told_to_change(
     env: Env,
 ) -> None:

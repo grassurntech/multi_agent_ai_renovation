@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check adversarial QA (backend): what actually goes over the wire to a real local socket
 server: SMTP smuggling through the body, header injection through the subject, long addresses,
 and the legacy-row paths into the outbox."""

@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check, core: two worker processes (two engines, two threads) on one migrated SQLite file.
 
 Every job runs once; a live slow job (heartbeat beating) is not stolen; a dead worker's job is

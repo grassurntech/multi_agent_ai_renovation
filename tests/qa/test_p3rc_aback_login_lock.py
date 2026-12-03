@@ -95,17 +95,6 @@ def test_a_login_for_an_unknown_email_never_blocks_other_writers(
     assert _write_blocked_during(path, _attempt(factory, "nobody@example.com")) is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-12: for an account that exists, authenticate() runs _reserve_attempt (an "
-        "UPDATE) before verify_password, so on SQLite the request owns the write lock for the "
-        "whole scrypt (and after the account is locked out the UPDATE still starts a write "
-        "transaction). Anyone who knows one login email can keep every other write waiting by "
-        "sending wrong passwords in parallel, which is exactly what LAZY_POST_PATHS set out to "
-        "prevent."
-    ),
-)
 def test_a_login_for_a_known_email_does_not_hold_the_write_lock_during_the_password_check(
     db: tuple[Path, sessionmaker[Session]], slow_password_check: None
 ) -> None:

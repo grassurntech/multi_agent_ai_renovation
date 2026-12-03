@@ -471,6 +471,7 @@ _LINKISH = re.compile(
     r"\bdot\b|\(dot\)|\[\.\]|\]\(|<\s*[a-z/!]",  # spelled-out dots, markdown links, tags
     re.IGNORECASE,
 )
+_ABBREVIATIONS = frozenset({"e.g", "i.e", "a.m", "p.m", "u.s", "vs"})  # plain prose, not links
 _DOTTED = re.compile(r"\w[.\u3002\uff61\uff0e]\w")
 _HAS_LETTER = re.compile(r"[^\W\d_]")
 # Amounts written in words or grouped digits: the digit check alone would read "1 million" as 1.
@@ -485,7 +486,12 @@ def _domainish(sentence: str) -> bool:
     """A word with a dot between letters or digits and a letter somewhere in it: ``a.b``,
     ``login0.com``, ``evil.рф``, ``reno-login-1.com``. Plain numbers (``1,000.00``) have no
     letter and pass; a trailing full stop is not a dot between characters."""
-    return any(_DOTTED.search(word) and _HAS_LETTER.search(word) for word in sentence.split())
+    return any(
+        _DOTTED.search(word)
+        and _HAS_LETTER.search(word)
+        and word.casefold().strip(".,;:!?)(\"'") not in _ABBREVIATIONS
+        for word in sentence.split()
+    )
 
 
 _KNOWN_TLD = re.compile(

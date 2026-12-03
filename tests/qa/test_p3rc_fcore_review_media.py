@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check, core: QA reviewer separation, media refused once QA has passed, issue room edits
 moving scope lines, and the daily-summary highlight filter.
 """

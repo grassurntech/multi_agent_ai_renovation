@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check, core: videos read as frames (the ffmpeg steps are faked) in a lazy worker-style
 session on a SQLite file. Caching a video's frames writes rows: that must not leave SQLite's write
 lock held across the model calls that follow, and a re-read of the cached frames must not

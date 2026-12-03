@@ -144,9 +144,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         settings = get_settings()
+        database_url = settings.effective_database_url
     except SettingsError as exc:  # names and reasons only: a value can be a secret
         raise SystemExit(f"reno-web: settings: {exc}") from None
-    engine = make_engine(settings.effective_database_url)
+    engine = make_engine(database_url)
     app = create_app(settings, make_session_factory(engine), make_store(settings))
     port = int(os.environ.get("PORT", "8000"))
     try:

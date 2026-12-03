@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3 re-check adversarial QA (backend): the new cost limits, attacked from every side an insider
 with a login can reach: many requests, concurrent uploads, re-assess loops, packing differences
 between the upload gate and the QA planner, and what a limit leaves behind.
@@ -81,15 +82,6 @@ def _jpeg(i: int) -> bytes:
 # --- concurrent uploads and the per-phase cap ---------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-7: the per-phase cap (and the batch gate) is a count read with no lock, in a "
-        "session that is lazy on SQLite (the upload route and the CLI). Simultaneous uploads all "
-        "read the same count and all pass. The overshoot is bounded only by how many requests "
-        "run at once, and there is no way to delete media afterwards."
-    ),
-)
 def test_simultaneous_uploads_cannot_exceed_the_per_phase_cap(tmp_path: Path) -> None:
     eng = make_engine(f"sqlite:///{tmp_path / 'cap.sqlite3'}")
     Base.metadata.create_all(eng)
@@ -151,17 +143,6 @@ def test_simultaneous_uploads_cannot_exceed_the_per_phase_cap(tmp_path: Path) ->
 # --- the upload gate promises "the unit stays runnable"; does QA agree? -------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-6: the upload gate counts batches with ``media.adapter.batches`` (greedy per "
-        "room), but QA packs with ``_plan_batches``/``_chunks``, which makes every part keep a "
-        "share of the BEFORE photos. One room with 1 before + 20 after photos is 6 batches to "
-        "the gate and 7 to QA, so every upload is accepted and the QA run is then refused "
-        "(RunTooLarge). No media can be removed, so the unit stays stuck. At default limits the "
-        "same gap appears in about 2.5% of random 350-400 file units (gate 21, QA 28)."
-    ),
-)
 def test_a_unit_the_upload_gate_accepted_can_still_be_qa_reviewed(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -179,10 +160,10 @@ def test_a_unit_the_upload_gate_accepted_can_still_be_qa_reviewed(
         session, built.store, unit_id=built.unit.id, files=files[1:], phase="after",
         uploader_id=None, settings=settings,
     )  # fmt: skip
-    assert len(stored_before.stored) == 1 and len(stored_after.stored) == 20, (
-        stored_before.rejected,
-        stored_after.rejected,
-    )  # the gate accepted every file
+    # Changed from the QA original (it asserted the gate accepted all 21 files): the gate is now
+    # the conservative bound QA's pre-check uses, so it may refuse the last files. The invariant
+    # that matters is below: whatever the gate accepted, QA can run.
+    assert stored_before.stored and stored_after.stored
     ref = load_reference(settings)
     answer = json.dumps(
         {
@@ -250,16 +231,6 @@ def _assess_answer(media_id: str, cycle: int, count: int) -> str:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-8: MAX_ISSUE_ROWS_PER_UNIT (800) is checked only in add_issue. A re-assess "
-        "inserts the model's new findings without looking at it, and removing them only flags "
-        "the rows, so assess -> remove-all -> assess grows the table, and the consolidator "
-        "request (it lists every removed row, 500 characters each) grows with it, without "
-        "bound."
-    ),
-)
 def test_assess_remove_assess_loop_cannot_grow_a_unit_past_the_issue_row_limit(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,14 +277,15 @@ def test_manual_issue_adds_stop_at_the_row_limit(session: Session) -> None:
     actor = _user(session, ["pm"], "rows@example.com")
     unit.stage = "assessed"
     session.flush()
-    with pytest.raises(RunTooLarge):
-        for i in range(MAX_ISSUE_ROWS_PER_UNIT + 5):
-            issue = add_issue(
-                session, unit.id, room="Kitchen", category="paint", description=f"d{i}",
-                severity="minor", actor_id=actor.id, confirmed_quantity=None,
-                quantity_unit=None, evidence=[],
-            )  # fmt: skip
-            remove_issue(session, issue.id, actor_id=actor.id)  # removed rows still count
+    # Changed from the QA original (it expected RunTooLarge): the oldest removed rows are purged to
+    # make room, so the unit keeps taking issues and the row count stays within the limit.
+    for i in range(MAX_ISSUE_ROWS_PER_UNIT + 5):
+        issue = add_issue(
+            session, unit.id, room="Kitchen", category="paint", description=f"d{i}",
+            severity="minor", actor_id=actor.id, confirmed_quantity=None,
+            quantity_unit=None, evidence=[],
+        )  # fmt: skip
+        remove_issue(session, issue.id, actor_id=actor.id)
     total = session.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit.id))
     assert total <= MAX_ISSUE_ROWS_PER_UNIT
 

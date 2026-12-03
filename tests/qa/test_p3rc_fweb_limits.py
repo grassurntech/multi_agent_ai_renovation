@@ -106,15 +106,16 @@ def test_the_issue_page_still_renders_at_the_limit(env: Env) -> None:
     assert env.bad == []
 
 
-def test_removed_rows_count_toward_the_row_cap_and_the_message_is_understandable(env: Env) -> None:
+def test_a_unit_full_of_removed_rows_can_still_take_an_issue(env: Env) -> None:
+    """Changed from the QA original (it expected a 422 "too many issue records"): the oldest
+    removed rows are now purged to make room, so a unit can never get stuck unable to record a
+    hazard."""
     fi, _ = env.signed_in("field_inspector")
     unit_id = _unit(env)
     _fill(env, unit_id, 10, MAX_ISSUE_ROWS_PER_UNIT - 10)
     resp = fi.post(f"/units/{unit_id}/issues/add", FORM)
-    assert resp.status_code == 422
-    assert "too many issue records" in resp.text
-    _no_leak(resp.text)
-    assert _live(env, unit_id) == 10
+    assert resp.status_code == 303, resp.text[:200]
+    assert _live(env, unit_id) == 11
 
 
 @pytest.mark.parametrize(
@@ -241,10 +242,6 @@ def test_assess_in_the_wrong_stage_is_409(env: Env) -> None:
 # --- the two batch estimates must agree ------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FWEB-3: the upload gate counts batches with media.adapter.batches, QA plans with qa_review._plan_batches: 39 before + 1 after in one room is 2 vs 3 batches",
-)
 def test_the_upload_gate_and_the_qa_planner_agree_on_how_many_batches_a_unit_needs() -> None:
     """The upload gate refuses the file that would make a unit "unrunnable" using
     ``media.adapter.batches``; the QA run then plans with ``qa_review._plan_batches`` and refuses
@@ -254,7 +251,7 @@ def test_the_upload_gate_and_the_qa_planner_agree_on_how_many_batches_a_unit_nee
     from types import SimpleNamespace as NS
 
     from reno_agents.config import Settings
-    from reno_agents.media.adapter import batches
+    from reno_agents.media.adapter import batch_estimate
     from reno_agents.services import qa_review
 
     settings = Settings()
@@ -264,9 +261,8 @@ def test_the_upload_gate_and_the_qa_planner_agree_on_how_many_batches_a_unit_nee
         m = Media(room="Kitchen", bytes=100_000, phase="before" if i < 39 else "after")
         m.id, m.created_at = f"m{i}", datetime.now(UTC)
         media.append(m)
-    gate = len(
-        batches(media, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * mb)
-    )
+    del mb
+    gate = batch_estimate(media, settings)  # what the upload gate and QA's pre-check both use
     rec = NS(
         lines=[NS(id="l", room="Kitchen", issue_id="i")],
         issues=[NS(id="i", room="Kitchen")],

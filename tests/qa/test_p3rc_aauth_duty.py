@@ -114,10 +114,6 @@ def _pm_less_unit_worked_by(env: Env, worker: User, finisher: User) -> str:
     return str(world["unit"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-AAUTH-4: task updates by a pm+qa_reviewer on a PM-less unit are not a PM footprint",
-)
 def test_reviewer_who_did_the_pm_work_on_a_pm_less_unit_cannot_decide(fenv: Env) -> None:
     """X holds pm + qa_reviewer. On a unit with no named PM, X marks all the tasks done; another PM
     clicks "complete". X is not the completer and not ``pm_user_id``, so the stage-event check
@@ -253,8 +249,10 @@ def test_every_mutating_route_refuses_anonymous_and_wrong_role_and_changes_nothi
                     problems.append(f"{who}/{how} {raw}: {r.status_code}")
                 if who != "leasing" and r.status_code in (200, 204):
                     problems.append(f"{who}/{how} {raw}: {r.status_code}")
-                if who == "leasing" and r.status_code in (200, 204, 303) and raw not in (
-                    "/units/{unit_id}/media",
+                if (
+                    who == "leasing"
+                    and r.status_code in (200, 204, 303)
+                    and raw not in ("/units/{unit_id}/media",)
                 ):
                     problems.append(f"{who}/{how} {raw}: {r.status_code}")
     assert not problems, problems[:20]

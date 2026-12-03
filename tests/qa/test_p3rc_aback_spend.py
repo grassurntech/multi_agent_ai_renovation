@@ -56,15 +56,6 @@ def _settings(tmp_path: Path, **kw: Any) -> Settings:
     return Settings(**values)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-9: a QA run over the batch limit is refused only after a sizing pass that "
-        "decodes and re-encodes EVERY photo (and extracts the frames of every video in frames "
-        "mode, up to 10 min each). Assessment checks the limit before reading anything; QA does "
-        "not, and a refused run can be requested again at once, each time paying for the pass."
-    ),
-)
 def test_a_qa_run_that_will_be_refused_reads_no_media(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

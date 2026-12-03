@@ -148,18 +148,7 @@ def test_someone_who_ran_the_unit_as_pm_cannot_decide_its_qa(env: Env, act: str)
 
 @pytest.mark.parametrize(
     "act",
-    [
-        pytest.param(
-            a,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=f"P3RC-FWEB-7: the QA page offers a decide form the service refuses ({a})",
-            ),
-        )
-        if a != "work_completed"
-        else a
-        for a in ACTS
-    ],
+    [a if a != "work_completed" else a for a in ACTS],
 )
 def test_the_screen_does_not_offer_the_decide_form_to_a_reviewer_the_service_refuses(
     env: Env, act: str

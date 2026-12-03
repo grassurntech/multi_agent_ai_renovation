@@ -108,10 +108,6 @@ def test_the_closed_unit_check_runs_before_the_body_is_read(env: Env) -> None:
     assert _count(env, unit_id) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FWEB-1: a later file of one batch is stored after QA passed: _persist reads the unit's stage from the session identity map, which is not refreshed after the first file's commit",
-)
 def test_a_second_file_in_one_request_is_refused_when_qa_passes_between_the_files(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,10 +243,6 @@ def test_the_limit_holds_for_two_files_in_one_request_and_tells_which_was_refuse
     assert _count(env, unit_id, "before") == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3RC-FWEB-2: the per-phase media count is read without a lock, so parallel uploads overshoot it (documented as soft)",
-)
 def test_two_uploads_at_once_cannot_exceed_the_phase_limit(
     env_factory: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -429,20 +421,8 @@ def test_a_failed_review_sends_the_unit_back_and_after_photos_can_be_added(env: 
 @pytest.mark.parametrize(
     "path",
     [
-        pytest.param(
-            "/units/{id}",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="P3RC-FWEB-10: the unit header offers Upload photos on a closed unit",
-            ),
-        ),
-        pytest.param(
-            "/units/{id}/issues",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="P3RC-FWEB-10: the issue page offers Upload photos on a closed unit",
-            ),
-        ),
+        "/units/{id}",
+        "/units/{id}/issues",
         "/units/{id}/tracking",
     ],
 )

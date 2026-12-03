@@ -1,3 +1,4 @@
+# ruff: noqa: E501, B023, SIM105, B007  (written by the re-check QA agents; long scenario lines)
 """P3RC-AAUTH: unsynchronised and tight-barrier races on a SQLite **file** database opened by
 ``make_engine`` (as reno-web does), on every mutating route that can be reached.
 
@@ -266,10 +267,20 @@ def test_cost_and_invoice_double_submit_unsynchronised(fenv: Env) -> None:
         ])  # fmt: skip
         no_5xx(st, "cost/invoice")
         with fenv.factory() as s:
-            costs = s.scalar(select(func.count()).select_from(CostEntry).where(
-                CostEntry.invoice_ref == ref)) or 0
-            invs = s.scalar(select(func.count()).select_from(CostEntry).where(
-                CostEntry.invoice_ref == f"INV-{i}")) or 0
+            costs = (
+                s.scalar(
+                    select(func.count()).select_from(CostEntry).where(CostEntry.invoice_ref == ref)
+                )
+                or 0
+            )
+            invs = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(CostEntry)
+                    .where(CostEntry.invoice_ref == f"INV-{i}")
+                )
+                or 0
+            )
         assert costs == 1, (i, st, costs)
         assert invs == 1, (i, st, invs)
 
@@ -292,7 +303,10 @@ def test_task_status_conflicting_updates_unsynchronised(fenv: Env) -> None:
             task = s.get(Task, tid)
             assert task is not None
             # internally consistent whatever the order: done <=> done_on; blocked <=> blocked_since
-            assert (task.status == "done") == (task.done_on is not None), (task.status, task.done_on)
+            assert (task.status == "done") == (task.done_on is not None), (
+                task.status,
+                task.done_on,
+            )
             assert (task.status == "blocked") == (task.blocked_since is not None), task.status
 
 
@@ -313,17 +327,26 @@ def test_complete_burst_is_one_event_and_one_job(fenv: Env) -> None:
             assert fweb_login(c, pm.email).status_code == 303
             assert _submit(c, world, "100").status_code == 303
             with fenv.factory() as s:
-                po = s.scalars(select(PurchaseOrder).where(
-                    PurchaseOrder.unit_id == world["unit"])).one()
+                po = s.scalars(
+                    select(PurchaseOrder).where(PurchaseOrder.unit_id == world["unit"])
+                ).one()
             # sign twice at once
             (c1, t1), (c2, t2) = client_for(fenv, pm.email), client_for(fenv, pm.email)
             st = burst([post_to(c1, t1, f"/units/{world['unit']}/pos/{po.id}/sign"),
                         post_to(c2, t2, f"/units/{world['unit']}/pos/{po.id}/sign")])  # fmt: skip
             no_5xx(st, "sign")
             with fenv.factory() as s:
-                signed = s.scalar(select(func.count()).select_from(StageEvent).where(
-                    StageEvent.unit_id == world["unit"],
-                    StageEvent.event == "first_po_signed")) or 0
+                signed = (
+                    s.scalar(
+                        select(func.count())
+                        .select_from(StageEvent)
+                        .where(
+                            StageEvent.unit_id == world["unit"],
+                            StageEvent.event == "first_po_signed",
+                        )
+                    )
+                    or 0
+                )
             assert signed == 1, st
             _add_after_media(fenv, world["unit"])
             st = burst([post_to(c1, t1, f"/units/{world['unit']}/complete"),
@@ -331,11 +354,25 @@ def test_complete_burst_is_one_event_and_one_job(fenv: Env) -> None:
                         post_to(c1, t1, f"/units/{world['unit']}/complete")])  # fmt: skip
             no_5xx(st, "complete")
             with fenv.factory() as s:
-                done = s.scalar(select(func.count()).select_from(StageEvent).where(
-                    StageEvent.unit_id == world["unit"],
-                    StageEvent.event == "work_completed")) or 0
-                jobs = s.scalar(select(func.count()).select_from(Job).where(
-                    Job.unit_id == world["unit"], Job.kind == "qa_unit")) or 0
+                done = (
+                    s.scalar(
+                        select(func.count())
+                        .select_from(StageEvent)
+                        .where(
+                            StageEvent.unit_id == world["unit"],
+                            StageEvent.event == "work_completed",
+                        )
+                    )
+                    or 0
+                )
+                jobs = (
+                    s.scalar(
+                        select(func.count())
+                        .select_from(Job)
+                        .where(Job.unit_id == world["unit"], Job.kind == "qa_unit")
+                    )
+                    or 0
+                )
             assert (done, jobs) == (1, 1), (st, done, jobs)
 
 
@@ -348,16 +385,31 @@ def test_change_request_burst_only_one_pending(fenv: Env) -> None:
                 ap.decision = "rejected"
             s.commit()
         (c1, t1), (c2, t2) = client_for(fenv, pm.email), client_for(fenv, pm.email)
-        form = {"description": "Water damage", "room": "Kitchen", "qty": "1", "qty_unit": "each",
-                "tier": "high", "estimate": "9000"}
+        form = {
+            "description": "Water damage",
+            "room": "Kitchen",
+            "qty": "1",
+            "qty_unit": "each",
+            "tier": "high",
+            "estimate": "9000",
+        }
         st = burst([post_to(c1, t1, f"/units/{world['unit']}/changes", **form),
                     post_to(c2, t2, f"/units/{world['unit']}/changes", **form),
                     post_to(c1, t1, f"/units/{world['unit']}/changes", **form)])  # fmt: skip
         no_5xx(st, "changes")
         with fenv.factory() as s:
-            pending = s.scalar(select(func.count()).select_from(Approval).where(
-                Approval.unit_id == world["unit"], Approval.kind == "change_request",
-                Approval.decision == "pending")) or 0
+            pending = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(Approval)
+                    .where(
+                        Approval.unit_id == world["unit"],
+                        Approval.kind == "change_request",
+                        Approval.decision == "pending",
+                    )
+                )
+                or 0
+            )
         assert pending <= 1, st
 
 
@@ -404,12 +456,28 @@ def test_qa_decide_rerun_and_double_decide_unsynchronised(fenv: Env) -> None:
         ])  # fmt: skip
         no_5xx(st, "qa")
         with fenv.factory() as s:
-            decisions = s.scalar(select(func.count()).select_from(StageEvent).where(
-                StageEvent.unit_id == world.unit_id,
-                StageEvent.event.in_(["qa_passed", "qa_failed"]))) or 0
-            decided = s.scalar(select(func.count()).select_from(QaReport).where(
-                QaReport.unit_id == world.unit_id,
-                QaReport.decision.in_(["passed", "failed"]))) or 0
+            decisions = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(StageEvent)
+                    .where(
+                        StageEvent.unit_id == world.unit_id,
+                        StageEvent.event.in_(["qa_passed", "qa_failed"]),
+                    )
+                )
+                or 0
+            )
+            decided = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(QaReport)
+                    .where(
+                        QaReport.unit_id == world.unit_id,
+                        QaReport.decision.in_(["passed", "failed"]),
+                    )
+                )
+                or 0
+            )
         assert decisions <= 1 and decided <= 1 and decisions == decided, (st, decisions, decided)
 
 
@@ -435,7 +503,6 @@ def _pass_qa(cq: TestClient, tq: str, world: Any) -> None:
     assert r.status_code == 303, r.status_code
 
 
-@pytest.mark.xfail(strict=True, reason="P3RC-AAUTH-3: the stage gate reads a stale unit from the session, so a file is stored after QA passed")
 def test_second_file_of_one_upload_is_refused_once_qa_has_passed(
     fenv: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -462,8 +529,11 @@ def test_second_file_of_one_upload_is_refused_once_qa_has_passed(
     before = _media_count(fenv, world.unit_id)
     files = [("files", ("a.jpg", io.BytesIO(jpeg1), "image/jpeg")),
              ("files", ("b.jpg", io.BytesIO(jpeg2), "image/jpeg"))]  # fmt: skip
-    r = cu.post(f"/units/{world.unit_id}/media?csrf_token={tu}",
-                data={"phase": "after", "room": "Kitchen"}, files=files)
+    r = cu.post(
+        f"/units/{world.unit_id}/media?csrf_token={tu}",
+        data={"phase": "after", "room": "Kitchen"},
+        files=files,
+    )
     assert r.status_code < 500, r.text[:300]
     with fenv.factory() as s:
         unit = s.get(Unit, world.unit_id)
@@ -472,7 +542,6 @@ def test_second_file_of_one_upload_is_refused_once_qa_has_passed(
     assert added == 1, f"{added} files stored, the second after QA had passed"
 
 
-@pytest.mark.xfail(strict=True, reason="P3RC-AAUTH-3: stage gate is read without a lock before the slow store write; row inserted after QA passed")
 def test_slow_store_put_does_not_let_a_file_in_after_qa_pass(
     fenv: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,7 +570,6 @@ def test_slow_store_put_does_not_let_a_file_in_after_qa_pass(
 # --- lock starvation: anonymous logins vs a writer -------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="P3RC-AAUTH-2: authenticate holds the SQLite write lock through scrypt even for a locked account")
 def test_login_for_a_locked_account_does_not_hold_the_write_lock_while_hashing(
     fenv: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -565,8 +633,12 @@ def test_parallel_logins_do_not_starve_a_writer_into_a_500(fenv: Env) -> None:
         c.__enter__()
         tok = csrf(c)
         while not stop.is_set():
-            codes.append(c.post("/login", data={"email": admin.email, "password": "wrong-" * 3,
-                                                "csrf_token": tok}).status_code)
+            codes.append(
+                c.post(
+                    "/login",
+                    data={"email": admin.email, "password": "wrong-" * 3, "csrf_token": tok},
+                ).status_code
+            )
         c.__exit__(None, None, None)
 
     ts = [threading.Thread(target=flood) for _ in range(24)]
@@ -591,7 +663,6 @@ def test_parallel_logins_do_not_starve_a_writer_into_a_500(fenv: Env) -> None:
     assert set(codes) <= {401, 429}, Counter(codes)
 
 
-@pytest.mark.xfail(strict=True, reason="P3RC-AAUTH-5: a busy-timeout OperationalError is the generic 500 page, not a clean 503")
 def test_lock_timeout_is_not_an_unhandled_500_with_sql(tmp_path: Path) -> None:
     """While another process holds the write lock past the busy timeout, a POST must fail
     cleanly (a 503-style page), not as the generic unexpected-error page, and leak no SQL."""

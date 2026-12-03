@@ -1,4 +1,4 @@
-# ruff: noqa: F811
+# ruff: noqa: F811, E501, B023, SIM105, B007
 """P3RC-AAUTH: more real-thread races on a SQLite file database: user creation, the login attempt
 cap, job retry, reference CSV upload and activation, outbox retry, and the admin upload while the
 admin is being deactivated.
@@ -44,8 +44,14 @@ def test_same_email_created_by_two_admins_at_once_is_one_account(fenv: Env) -> N
         ])  # fmt: skip
         no_5xx(st, "create same email")
         with fenv.factory() as s:
-            n = s.scalar(select(func.count()).select_from(User).where(
-                func.lower(User.email) == f"dup{i}@example.com")) or 0
+            n = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(User)
+                    .where(func.lower(User.email) == f"dup{i}@example.com")
+                )
+                or 0
+            )
         assert n == 1, (st, n)
 
 
@@ -97,8 +103,11 @@ def test_parallel_guess_plus_right_password_never_logs_in_after_the_lock(fenv: E
     calls = []
     for i, (c, t) in enumerate(cs):
         pw = FWEB_PASSWORD if i == 11 else f"guess-number-{i:03d}-x"
-        calls.append(lambda c=c, t=t, pw=pw: c.post(
-            "/login", data={"email": victim.email, "password": pw, "csrf_token": t}))
+        calls.append(
+            lambda c=c, t=t, pw=pw: c.post(
+                "/login", data={"email": victim.email, "password": pw, "csrf_token": t}
+            )
+        )
     st = burst(calls)
     no_5xx(st, "guesses + right password")
     with fenv.factory() as s:
@@ -123,8 +132,14 @@ def test_job_retry_burst_queues_one_job(fenv: Env) -> None:
                 post_to(ca, ta, f"/jobs/{job_id}/retry")])  # fmt: skip
     no_5xx(st, "job retry")
     with fenv.factory() as s:
-        queued = s.scalar(select(func.count()).select_from(Job).where(
-            Job.unit_id == unit_id, Job.status == "queued")) or 0
+        queued = (
+            s.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.unit_id == unit_id, Job.status == "queued")
+            )
+            or 0
+        )
     assert queued == 1, (st, queued)
     assert st.count(303) >= 1
 
@@ -140,8 +155,14 @@ def test_unitless_job_retry_burst_queues_one_job(fenv: Env) -> None:
     st = burst([post_to(c, t, f"/jobs/{job_id}/retry") for c, t in cl])
     no_5xx(st, "unit-less job retry")
     with fenv.factory() as s:
-        queued = s.scalar(select(func.count()).select_from(Job).where(
-            Job.kind == "daily_run", Job.status == "queued")) or 0
+        queued = (
+            s.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.kind == "daily_run", Job.status == "queued")
+            )
+            or 0
+        )
     assert queued <= 1, (st, queued)
 
 
@@ -178,8 +199,14 @@ def test_reference_upload_and_activate_burst_keeps_one_active(fenv: Env) -> None
                     for (c, t), u in zip(cl, uploads, strict=False)])  # fmt: skip
         no_5xx(st, "reference activate")
         with fenv.factory() as s:
-            active = s.scalar(select(func.count()).select_from(ReferenceUpload).where(
-                ReferenceUpload.kind == "inventory", ReferenceUpload.active.is_(True))) or 0
+            active = (
+                s.scalar(
+                    select(func.count())
+                    .select_from(ReferenceUpload)
+                    .where(ReferenceUpload.kind == "inventory", ReferenceUpload.active.is_(True))
+                )
+                or 0
+            )
         assert active <= 1, (st, active)
 
 
