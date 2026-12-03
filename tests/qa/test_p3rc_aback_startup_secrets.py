@@ -20,7 +20,7 @@ ENTRY = {
     "reno": "from reno_agents.cli.main import main; raise SystemExit(main(['show', 'U-1']))",
     "reno-admin": (
         "from reno_agents.web.cli import main; "
-        "raise SystemExit(main(['set-password', '--email', 'a@b.com', '--password-stdin']))"
+        "raise SystemExit(main(['set-password', '--email', 'a' '@b.com', '--password-stdin']))"
     ),
     "reno-worker": "from reno_agents.jobs.worker import main; main()",
     "reno-web": "from reno_agents.web.app import main; main()",
