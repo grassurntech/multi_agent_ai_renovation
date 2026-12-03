@@ -1,0 +1,7 @@
+# Findings the CI secret scan may skip: made-up keys and passwords inside tests.
+# One line per finding (commit:file:rule:line). Add a line only after reading the flagged value.
+9a4ebb391514a632faf079dc9ebf1423ebc72655:tests/test_config.py:generic-api-key:102
+9c41c5d6247cc7c4a1b61abdbd72988faeecf3fc:tests/qa/test_p3qa_fweb_contracts.py:generic-api-key:183
+566ac85dea8cce48599ed8d634c7684bc8651deb:tests/qa/test_p3rc_aauth_race.py:generic-api-key:582
+566ac85dea8cce48599ed8d634c7684bc8651deb:tests/qa/test_p3rc_aauth_race2.py:generic-api-key:39
+2cb947b770285c0235cd1496974d2dedd866e1a9:tests/qa/test_p3rc_fweb_accounts.py:generic-api-key:281
