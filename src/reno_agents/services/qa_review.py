@@ -14,9 +14,9 @@ split unless it alone is over a limit; then each part keeps a share of its ``bef
 whose room has no media, go in the first batch, with any media that has no room or whose room
 has no rows. If that media cannot share a batch it gets a batch of its own with every row, so it
 is never dropped. Such a batch has no room context, so its answers only fill gaps: they never
-outrank a verifiable answer from a room's batch. The model is called once per batch,
-sequentially. A unit that fits one batch gets
-exactly the unbatched message (``qa_message``).
+outrank a verifiable answer from a room's batch, and among themselves the worst wins. The model
+is called once per batch, sequentially. A unit that fits one batch gets exactly the unbatched
+message (``qa_message``).
 
 Every answer is **reconciled** against the records before anything is stored, which is the
 security boundary against text inside a photo that tries to steer the model:
@@ -660,15 +660,17 @@ def _keep_worst(
 ) -> None:
     """Merge one batch's answers: a new id is kept; a repeated one only if it ranks higher.
 
-    A supporting batch (media no room could claim) only fills gaps: its answer is kept when
-    nothing verifiable is there yet, and marked ``weak``. A room batch's verifiable answer then
-    replaces a weak one, whatever its rank.
+    A supporting batch (media no room could claim) only fills gaps: its answer is kept when no
+    room batch has given a verifiable one, and marked ``weak``. Between supporting batches the
+    higher rank wins, like between room batches. A room batch's verifiable answer replaces a weak
+    one, whatever its rank.
     """
     for key, value in got.items():
         if key not in values:
             take = True
         elif supporting:
-            take = rank(values[key]) == 0 and rank(value) > 0
+            fills = rank(values[key]) == 0 and rank(value) > 0
+            take = fills or (key in weak and rank(value) > rank(values[key]))
         elif key in weak:
             take = rank(value) > 0
         else:

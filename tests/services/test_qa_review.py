@@ -7,6 +7,7 @@ model claimed.
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -1727,6 +1728,40 @@ def test_a_change_line_with_no_room_shares_a_batch_with_the_other_media(
     with_photo = [r for r in fake.requests if photo.id in _media_ids(r)]
     assert with_photo and {roomless.id, other.id} <= _row_ids(with_photo[0], "LINE")
     assert verdicts_of(report)[roomless.id] == "done_as_specified"
+
+
+@pytest.mark.parametrize(
+    ("values", "rank"),
+    [
+        (
+            (LineVerdict.NOT_VERIFIABLE, LineVerdict.DONE_AS_SPECIFIED, LineVerdict.MISSING),
+            qa_review._VERDICT_RANK.__getitem__,
+        ),
+        ((None, True, False), qa_review._photo_rank),
+    ],
+    ids=["lines", "photos"],
+)
+def test_answers_merge_the_same_way_in_any_batch_order(
+    values: tuple[Any, ...], rank: Callable[[Any], int]
+) -> None:
+    """P3RC4-1: the worst verifiable room answer wins; with none, the worst verifiable answer of
+    the spare batches; otherwise "not verifiable". Every order of up to four batches."""
+    kinds = list(itertools.product(values, (False, True)))  # (answer, from a spare batch)
+    for length in range(1, 5):
+        for run in itertools.product(kinds, repeat=length):
+            kept: dict[str, Any] = {}
+            notes: dict[str, str] = {}
+            weak: set[str] = set()
+            for n, (value, spare) in enumerate(run):
+                qa_review._keep_worst(kept, notes, weak, {"k": value}, {"k": str(n)}, rank, spare)
+            rooms = [v for v, spare in run if not spare and rank(v) > 0]
+            spares = [v for v, spare in run if spare and rank(v) > 0]
+            expected = max(rooms or spares or [values[0]], key=rank)
+            assert kept["k"] == expected, run
+            said, from_spare = run[int(notes["k"])]  # the note belongs to the kept answer
+            assert said == expected, run
+            if rank(expected) > 0:
+                assert from_spare is not bool(rooms), run
 
 
 @pytest.mark.parametrize("text", ["price 300.00 in total", "paid 1250.00 in cash", "300.00 m"])

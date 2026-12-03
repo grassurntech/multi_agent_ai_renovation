@@ -198,7 +198,6 @@ def _two_spare_chunks(
     return report, fake
 
 
-@pytest.mark.xfail(strict=True, reason="P3RC4-1: between two spare batches the first answer wins")
 def test_the_worst_answer_wins_between_two_spare_batches(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
