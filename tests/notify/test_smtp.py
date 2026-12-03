@@ -312,3 +312,77 @@ def test_a_slow_name_lookup_does_not_defeat_the_deadline(monkeypatch: pytest.Mon
     assert time.monotonic() - started < 4.0
     srv.close()
     assert socket_getaddrinfo is real
+
+
+# --- TLS on a connection that is connected inside the deadline ----------------------------------
+
+
+@pytest.fixture
+def old_smtplib(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``smtplib`` as on Python 3.11 and 3.12, whatever runs the tests: only the constructor
+    records the host name, though TLS reads it from there; a later ``connect`` does not."""
+    connect = smtplib.SMTP.connect
+    ssl_socket = smtplib.SMTP_SSL._get_socket
+
+    def old_connect(self: Any, host: str = "localhost", port: int = 0, *args: Any) -> Any:
+        self._built_with = getattr(self, "_host", "")
+        try:
+            return connect(self, host, port, *args)
+        finally:
+            self._host = self._built_with
+
+    def old_ssl_socket(self: Any, host: str, port: int, timeout: float) -> Any:
+        self._host = self._built_with
+        return ssl_socket(self, host, port, timeout)
+
+    monkeypatch.setattr(smtplib.SMTP, "connect", old_connect)
+    monkeypatch.setattr(smtplib.SMTP_SSL, "_get_socket", old_ssl_socket)
+
+
+class _Handshake(Exception):
+    """Raised in place of a TLS handshake, once the name to check has been seen."""
+
+
+class _NameRecorder:
+    """Stands in for the TLS context: records the name the certificate would be checked against."""
+
+    def __init__(self) -> None:
+        self.names: list[str | None] = []
+
+    def wrap_socket(self, sock: Any, server_hostname: str | None = None) -> Any:
+        self.names.append(server_hostname)
+        raise _Handshake
+
+
+def _offers_starttls(conn: Any) -> None:
+    f = conn.makefile("rwb")
+    f.write(b"220 hi\r\n")
+    f.flush()
+    while line := f.readline():
+        if line[:4].upper() == b"EHLO":
+            f.write(b"250-test\r\n250 STARTTLS\r\n")
+        else:
+            f.write(b"220 go ahead\r\n")
+        f.flush()
+
+
+@pytest.mark.parametrize("implicit", [False, True], ids=["starttls", "implicit-tls"])
+@pytest.mark.parametrize("python", ["this-python", "python-3.12"])
+def test_tls_checks_the_certificate_against_the_configured_host(
+    implicit: bool, python: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reno_agents.notify import smtp as smtp_mod
+
+    if python == "python-3.12":
+        request.getfixturevalue("old_smtplib")
+    port, srv = _slow_server(_offers_starttls)
+    context = _NameRecorder()
+    monkeypatch.setattr(smtp_mod.ssl, "create_default_context", lambda: context)
+    if implicit:
+        monkeypatch.setattr(smtp_mod, "IMPLICIT_TLS_PORT", port)
+    notifier = SmtpNotifier(_settings(smtp_host="127.0.0.1", smtp_port=port))
+
+    with pytest.raises(_Handshake):
+        notifier.send(["a@example.com"], "[Reno] Hi", "Body")
+    assert context.names == ["127.0.0.1"]
+    srv.close()

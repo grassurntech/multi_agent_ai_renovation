@@ -146,9 +146,15 @@ class SmtpNotifier:
         its deadline; a test's ``smtp_class`` connects as it is built."""
         if self._smtp_class is not None:
             return self._smtp_class(self._host, self._port, timeout=SMTP_TIMEOUT_S)
+        smtp: Any
         if self._port == IMPLICIT_TLS_PORT:
-            return smtplib.SMTP_SSL(timeout=SMTP_TIMEOUT_S, context=ssl.create_default_context())
-        return smtplib.SMTP(timeout=SMTP_TIMEOUT_S)
+            smtp = smtplib.SMTP_SSL(timeout=SMTP_TIMEOUT_S, context=ssl.create_default_context())
+        else:
+            smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT_S)
+        # TLS checks the certificate against ``_host``. Python 3.11 and 3.12 set it only in the
+        # constructor, not in ``connect``, so without this every TLS handshake is refused there.
+        smtp._host = self._host
+        return smtp
 
     def _message(self, to: str, subject: str, body: str) -> EmailMessage:
         msg = EmailMessage()
