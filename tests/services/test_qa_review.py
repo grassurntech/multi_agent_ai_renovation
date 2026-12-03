@@ -7,6 +7,7 @@ model claimed.
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -937,6 +938,59 @@ def test_reviewer_cannot_be_who_marked_the_work_complete(
         )  # fmt: skip
 
 
+@pytest.mark.parametrize("how", ["signed_po", "requested_change", "submitted_scope"])
+def test_reviewer_who_acted_as_pm_on_a_unit_with_no_pm_is_excluded(
+    session: Session,
+    world: World,
+    flagged: QaReport,
+    settings: Settings,
+    ref: Reference,
+    how: str,
+) -> None:
+    """M6: with no assigned PM, anyone who ran the work as its PM is excluded, not only whoever
+    pressed "complete"."""
+    from reno_agents.db.models import Approval, PurchaseOrder
+
+    w = world
+    w.unit.pm_user_id = None
+    colleague = _user(session, "pm3@example.com", ["pm", "qa_reviewer"])
+    session.flush()
+    if how == "signed_po":
+        session.add(
+            PurchaseOrder(
+                unit_id=w.unit.id, supplier="S", status="issued", signed_by=colleague.id,
+                total=Decimal("1"),
+            )
+        )  # fmt: skip
+    elif how == "requested_change":
+        session.add(
+            Approval(
+                unit_id=w.unit.id, kind="change_request", total=Decimal("1"),
+                requested_by=colleague.id, decision="auto",
+            )
+        )  # fmt: skip
+    else:
+        session.add(
+            StageEvent(
+                unit_id=w.unit.id, event=Event.SCOPE_SUBMITTED.value, from_stage="planned",
+                to_stage="approved", actor_user_id=colleague.id,
+            )
+        )  # fmt: skip
+    session.flush()
+    with pytest.raises(PermissionError):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip
+    # A reviewer who took no part in the work can still decide.
+    clean = _user(session, "qa9@example.com", ["qa_reviewer"])
+    session.flush()
+    decide_qa(
+        session, w.unit.id, report_id=flagged.id, reviewer_id=clean.id, passed=False,
+        note="rework", today=TODAY, settings=settings, ref=ref,
+    )  # fmt: skip
+
+
 def test_passing_flagged_report_requires_note(
     session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
 ) -> None:
@@ -1163,7 +1217,9 @@ def test_qa_batches_by_room_and_merges(
         w.lines["paint"].id: "partial",
         w.lines["dish"].id: "done_as_specified",
         w.lines["floor"].id: "missing",
-        cr.id: "done_as_specified",
+        # No room, so it is judged on "Other" after media (as ``mark_work_complete`` asks for).
+        # There is none, so the kitchen call's "done" doesn't count (P3RC3-1).
+        cr.id: "not_verifiable",
     }
     assert {r["issue_id"]: r["resolved_as_planned"] for r in report.photo_results} == {
         w.issues["paint"].id: False,
@@ -1631,6 +1687,83 @@ def test_untagged_media_batch_only_fills_gaps(
     assert photos[w.issues["paint"].id] is True and photos[w.issues["dish"].id] is False
 
 
+@pytest.mark.parametrize(
+    ("extra_room", "expected"),
+    [("Other", "done_as_specified"), (None, "done_as_specified"), ("", "not_verifiable")],
+    ids=["other-photo", "untagged-photo", "no-photo-that-can-show-it"],
+)
+def test_a_change_line_with_no_room_needs_after_media_that_can_show_it(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
+    model_override: Callable[..., FakeLlm], extra_room: str | None, expected: str,
+) -> None:  # fmt: skip
+    """P3RC3-1/2: "Other" media or media with no room can show it; another room's can't."""
+    w = world
+    cr = _scope_line(
+        session, w.unit, None, description="Fix closet door", sku="PNT-002", total="10.00", order=9
+    )
+    if extra_room != "":
+        add_media(session, store, w.unit.id, room=extra_room, phase="after", order=30)
+    model_override(answer({cr.id: DONE}, {}))
+    report = run_qa(session, store, w.unit.id, settings=settings, ref=ref)
+    assert verdicts_of(report)[cr.id] == expected
+
+
+def test_a_change_line_with_no_room_shares_a_batch_with_the_other_media(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
+    model_override: Callable[..., FakeLlm],
+) -> None:  # fmt: skip
+    """With another row in "Other", the row with no room must travel with the "Other" photo."""
+    w = world
+    roomless, other = (
+        _scope_line(session, w.unit, None, description=d, sku="PNT-002", total="10.00", order=o)
+        for d, o in (("Fix closet door", 9), ("Fix fence", 10))
+    )
+    other.room = "Other"
+    photo = add_media(session, store, w.unit.id, room="Other", phase="after", order=30)
+    both = answer({roomless.id: DONE, other.id: DONE}, {})
+    fake = model_override(*[both] * 6)
+    report = run_qa(
+        session, store, w.unit.id, settings=_batched(settings, batch_max_items=2), ref=ref
+    )
+    with_photo = [r for r in fake.requests if photo.id in _media_ids(r)]
+    assert with_photo and {roomless.id, other.id} <= _row_ids(with_photo[0], "LINE")
+    assert verdicts_of(report)[roomless.id] == "done_as_specified"
+
+
+@pytest.mark.parametrize(
+    ("values", "rank"),
+    [
+        (
+            (LineVerdict.NOT_VERIFIABLE, LineVerdict.DONE_AS_SPECIFIED, LineVerdict.MISSING),
+            qa_review._VERDICT_RANK.__getitem__,
+        ),
+        ((None, True, False), qa_review._photo_rank),
+    ],
+    ids=["lines", "photos"],
+)
+def test_answers_merge_the_same_way_in_any_batch_order(
+    values: tuple[Any, ...], rank: Callable[[Any], int]
+) -> None:
+    """P3RC4-1: the worst verifiable room answer wins; with none, the worst verifiable answer of
+    the spare batches; otherwise "not verifiable". Every order of up to four batches."""
+    kinds = list(itertools.product(values, (False, True)))  # (answer, from a spare batch)
+    for length in range(1, 5):
+        for run in itertools.product(kinds, repeat=length):
+            kept: dict[str, Any] = {}
+            notes: dict[str, str] = {}
+            weak: set[str] = set()
+            for n, (value, spare) in enumerate(run):
+                qa_review._keep_worst(kept, notes, weak, {"k": value}, {"k": str(n)}, rank, spare)
+            rooms = [v for v, spare in run if not spare and rank(v) > 0]
+            spares = [v for v, spare in run if spare and rank(v) > 0]
+            expected = max(rooms or spares or [values[0]], key=rank)
+            assert kept["k"] == expected, run
+            said, from_spare = run[int(notes["k"])]  # the note belongs to the kept answer
+            assert said == expected, run
+            if rank(expected) > 0:
+                assert from_spare is not bool(rooms), run
+
+
 @pytest.mark.parametrize("text", ["price 300.00 in total", "paid 1250.00 in cash", "300.00 m"])
 def test_two_decimal_prices_are_masked_even_before_short_words(
     session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
@@ -1642,3 +1775,27 @@ def test_two_decimal_prices_are_masked_even_before_short_words(
     joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
     row = next(r for r in joined.splitlines() if r.startswith(f"LINE {w.lines['paint'].id} "))
     assert "[amount]" in row and ".00" not in row
+
+
+def test_reviewer_who_recorded_a_cost_on_a_unit_with_no_pm_is_excluded(
+    session: Session, world: World, flagged: QaReport, settings: Settings, ref: Reference
+) -> None:
+    """M6 follow-up: record_cost / record_invoice are PM-only, so their author acted as PM."""
+    from reno_agents.db.models import CostEntry
+
+    w = world
+    w.unit.pm_user_id = None
+    colleague = _user(session, "pm4@example.com", ["pm", "qa_reviewer"])
+    session.flush()
+    session.add(
+        CostEntry(
+            scope_line_id=w.lines["paint"].id, kind="materials", amount=Decimal("1"),
+            entered_by=colleague.id,
+        )
+    )  # fmt: skip
+    session.flush()
+    with pytest.raises(PermissionError):
+        decide_qa(
+            session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
+            note=None, today=TODAY, settings=settings, ref=ref,
+        )  # fmt: skip

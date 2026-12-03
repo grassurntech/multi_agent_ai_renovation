@@ -52,7 +52,7 @@ from reno_agents.cli.demo import (
     photos_in,
     write_sample_photos,
 )
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import Settings, SettingsError, get_settings, settings_problems
 from reno_agents.db.base import make_engine, make_session_factory
 from reno_agents.db.models import Issue, IssueEvidence, Media, ScopeLine, Unit
 from reno_agents.domain.enums import Tier
@@ -205,8 +205,8 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     try:
         try:
             active = settings or get_settings()
-        except ValidationError as exc:  # never echo the values: they can be secrets
-            raise CliError(f"settings: {_validation_problems(exc, 'RENO_')}") from None
+        except SettingsError as exc:  # names and reasons only: a value can be a secret
+            raise CliError(f"settings: {exc}") from None
         with _quiet_libraries(args.debug):
             return handler(args, active)
     except MissingKey as exc:
@@ -242,22 +242,9 @@ def _quiet_libraries(debug: bool) -> Iterator[None]:
             logging.getLogger(name).setLevel(level)
 
 
-def _validation_problems(exc: ValidationError, prefix: str = "") -> str:
-    """``FIELD: reason`` for each problem, never the offending value (it may be a secret)."""
-    problems = []
-    for err in exc.errors(include_input=False, include_url=False, include_context=False):
-        field = ".".join(str(part) for part in err["loc"])
-        reason = _one_line(err["msg"]).removeprefix("Value error, ")
-        if not field:  # a cross-field check: its message names the variables itself
-            problems.append(reason)
-            continue
-        problems.append(f"{prefix}{field.upper() if prefix else field}: {reason}")
-    return "; ".join(problems)
-
-
 def _error_text(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
-        return _validation_problems(exc)
+        return settings_problems(exc)
     if isinstance(exc, SQLAlchemyError):
         # The statement is left out: only the driver's own reason.
         reason = getattr(exc, "orig", None)
@@ -301,7 +288,7 @@ def _migrate(url: str) -> str | None:
 
 
 def _check_schema(engine: Engine, url: str) -> None:
-    with engine.connect() as conn:
+    with engine.execution_options(sqlite_begin="lazy").connect() as conn:  # read only: no lock
         current = MigrationContext.configure(conn).get_current_revision()
     if current is None:
         raise CliError("the database has no tables yet: run `reno init` first")
@@ -328,7 +315,8 @@ def _database(settings: Settings) -> Iterator[sessionmaker[Session]]:
     engine = make_engine(url)
     try:
         _check_schema(engine, url)
-        yield make_session_factory(engine)
+        # Lazy: a command may sit in a model call; it must not hold SQLite's write lock meanwhile.
+        yield make_session_factory(engine, lazy=True)
     finally:
         engine.dispose()
 
@@ -679,7 +667,7 @@ def _cmd_init(args: argparse.Namespace, settings: Settings) -> int:
         media_root.mkdir(parents=True, exist_ok=True)
     engine = make_engine(url)
     try:
-        with make_session_factory(engine)() as s:
+        with make_session_factory(engine, lazy=True)() as s:
             ref = active_reference(s, settings)
     finally:
         engine.dispose()
@@ -902,7 +890,7 @@ def _cmd_demo(args: argparse.Namespace, settings: Settings) -> int:
         fake_models() if args.fake else nullcontext()
     )
     try:
-        with make_session_factory(engine)() as s:
+        with make_session_factory(engine, lazy=True)() as s:
             unit = _create_unit(
                 s, DEMO_UNIT_CODE, "Demo unit 101", bedrooms=2, bathrooms=Decimal("1"), sq_ft=850
             )

@@ -27,6 +27,8 @@ other workers see it; the lock survives a rollback of the run.
 import asyncio
 import json
 import logging
+import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -232,6 +234,22 @@ def daily_run(
         len(recipients),
     )
     return summary
+
+
+def portfolio_facts(s: Session, today: date, settings: Settings) -> dict[str, Any]:
+    """The summary's figures for ``today`` without writing anything or calling a model.
+
+    The same computation ``daily_run`` feeds the summary with (``_facts``): units by stage, the
+    in-progress budget, at-risk units, yesterday's completions and pending decisions. The web
+    dashboard shows it live. Reads only; money is rendered as cent strings.
+    """
+    units = sorted(s.scalars(select(Unit)), key=lambda u: (u.code, u.id))
+    days = [
+        _evaluate(s, u, today=today, settings=settings)
+        for u in units
+        if u.stage == Stage.IN_PROGRESS
+    ]
+    return _facts(s, units, days, today)
 
 
 def _escalation_key(day: _UnitDay, e: Escalation) -> str:
@@ -440,10 +458,88 @@ def _highlights(
     except Exception as exc:  # any model, network or validation failure: send figures anyway
         log.warning("daily summary agent failed: %s", type(exc).__name__)
         return FALLBACK_HIGHLIGHTS, []
-    highlights = clean_text(answer.highlights) or FALLBACK_HIGHLIGHTS
+    highlights = vet_highlights(clean_text(answer.highlights), facts) or FALLBACK_HIGHLIGHTS
     known = {_code(u.code) for u in units}
     watch = [c for c in dict.fromkeys(clean_text(w) for w in answer.watch_units) if c in known]
     return highlights, watch
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_LINKISH = re.compile(
+    r"://|\bwww\b|@|\bmailto:|"
+    r"\s[.\u3002]\s*[a-z]{2,}|"  # " .com"
+    r"\bdot\b|\(dot\)|\[\.\]|\]\(|<\s*[a-z/!]",  # spelled-out dots, markdown links, tags
+    re.IGNORECASE,
+)
+_ABBREVIATIONS = frozenset({"e.g", "i.e", "a.m", "p.m", "u.s", "vs"})  # plain prose, not links
+_DOTTED = re.compile(r"\w[.\u3002\uff61\uff0e]\w")
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+# Amounts written in words or grouped digits: the digit check alone would read "1 million" as 1.
+_MAGNITUDE = re.compile(
+    r"\b(?:hundred|thousand|million|billion|trillion|lakh|crore)s?\b|\d\s*(?:k|m|bn|mm)\b|"
+    r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+",
+    re.IGNORECASE,
+)
+
+
+def _domainish(sentence: str) -> bool:
+    """A word with a dot between letters or digits and a letter somewhere in it: ``a.b``,
+    ``login0.com``, ``evil.рф``, ``reno-login-1.com``. Plain numbers (``1,000.00``) have no
+    letter and pass; a trailing full stop is not a dot between characters."""
+    return any(
+        _DOTTED.search(word)
+        and _HAS_LETTER.search(word)
+        and word.casefold().strip(".,;:!?)(\"'") not in _ABBREVIATIONS
+        for word in sentence.split()
+    )
+
+
+_KNOWN_TLD = re.compile(
+    r"[a-z]\.(?:com|org|net|io|co|us|uk|info|biz|app|dev|xyz|ly|me|gov|edu|ru|cn|tk|top|site|"
+    r"online|link|click|ai|sh|shop|cc|to|gl|is|gd|tv|ws)\b",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_PERCENT = re.compile(r"\d\s*%")  # the facts hold no percentages: any the model writes is its own
+
+
+def _numbers(text: str) -> set[Decimal]:
+    out: set[Decimal] = set()
+    for token in _NUMBER.findall(text):
+        try:
+            out.add(Decimal(token.replace(",", "")))
+        except ArithmeticError:
+            continue
+    return out
+
+
+def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
+    """The model's highlights, minus every sentence that carries a link or an address, or a number
+    that is not in the facts. Email goes to every PM and asset manager, so what the model writes
+    is held to what code computed: no sentence with a figure the facts don't state survives (the
+    prompt asks for that too, but code is what enforces it). Spelled-out numbers can't be told
+    from other words and are left to the prompt. Returns ``""`` when nothing is left."""
+    # The run date is left out: its digits would let "12" or "2" through as if they were figures.
+    allowed = _numbers(json.dumps({k: v for k, v in facts.items() if k != "run_date"}))
+    text = unicodedata.normalize("NFKC", text)
+    kept: list[str] = []
+    for sentence in _SENTENCE_END.split(text):
+        if _LINKISH.search(sentence) or _PERCENT.search(sentence) or _domainish(sentence):
+            continue
+        if _MAGNITUDE.search(sentence):
+            continue
+        if not _numbers(sentence) <= allowed:
+            continue
+        kept.append(sentence.strip())
+    if len(kept) != len(_SENTENCE_END.split(text)):
+        log.warning("daily summary highlights: dropped sentences with links or unknown figures")
+    result = " ".join(k for k in kept if k)
+    # A link split across a sentence break ("evil. com") passes sentence by sentence; read it as
+    # one once the breaks are closed up, and trust nothing of the paragraph if it shows.
+    if _KNOWN_TLD.search(re.sub(r"([.\u3002])\s+", r"\1", result)):
+        log.warning("daily summary highlights: dropped, a link spans sentences")
+        return ""
+    return result
 
 
 def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[str, Any]) -> str:

@@ -1,6 +1,6 @@
 # Tool-free agents, reconciled by code
 
-**Status:** Accepted · **Date:** 2026-12-01 · **Phase:** 2
+**Status:** Accepted · **Date:** 2026-12-01 · **Last updated:** 2026-12-03 · **Phase:** 2, 3
 
 ## Decision
 Each of the four agents is an ADK `LlmAgent` that makes **one structured-output call with no tools**. A service module gathers what the agent needs from the database and inventory, calls it, validates the answer with Pydantic (one retry with the error appended), then **reconciles it against the database** before anything is stored.
@@ -15,12 +15,13 @@ Each of the four agents is an ADK `LlmAgent` that makes **one structured-output 
 |-------|----------------|---------------|
 | Assessor | Issues with media citations | Evidence must be in the batch; video timestamps within the clip; issues with no valid evidence dropped; room forced to the media's tag |
 | Planner | Group, task code, quantity per issue | Unknown issue ids dropped; tier floored by severity; unknown group → procurement needed; unit mismatch / missing labor flagged; every issue gets a line |
-| Coordinator | A highlights paragraph only | All figures rendered by code; unknown watch-list codes dropped; fixed text if the model fails |
-| QA | A verdict per line, a judgement per issue | Verdicts keyed to approved lines only (first wins, missing → not verifiable); swaps only from the PM's record; outcome from `qa_outcome` |
+| Coordinator | A highlights paragraph only | All figures rendered by code; unknown watch-list codes dropped; highlight sentences with links, addresses or figures not in the facts dropped; fixed text if the model fails |
+| QA | A verdict per line, a judgement per issue | Verdicts keyed to approved lines only (missing → not verifiable); counted only from a call that carried after media able to show the row (its room, or no room); across batches the more cautious verifiable answer wins; swaps only from the PM's record; outcome from `qa_outcome` |
 
 ## Consequences
 - Every instruction starts with `SAFETY_PREAMBLE`; facts and examples go in message parts, never instructions (ADK fills `{name}` in instructions from state).
 - **Output schemas must convert for Gemini.** google-genai refuses JSON-schema keywords it doesn't know, so no `gt`/`lt` on schema fields (pydantic writes them as `exclusiveMinimum`/`exclusiveMaximum`); services enforce positivity when they reconcile. `tests/agents/test_gemini_schemas.py` builds each schema offline.
 - Untrusted text is kept on one line with no column separators before it reaches a model.
 - **QA re-runs:** a re-run from `qa_review` marks the earlier pending report `superseded`, so exactly one report is pending for the reviewer.
-- Cost: context is prepared in code, so prompts are longer than a tool-calling design; QA sends all of a unit's media in one call (TD-015).
+- Cost: context is prepared in code, so prompts are longer than a tool-calling design. QA and the Assessor call the model once per media batch (QA groups by room). A batch of untagged media only fills gaps: it never outranks a room's own verifiable answer.
+- Code cannot judge free text: an instruction with no link or figure can still reach the daily email (TD-023).

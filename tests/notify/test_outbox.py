@@ -42,7 +42,7 @@ def _no_reno_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
     eng = make_engine(f"sqlite:///{tmp_path / 'outbox.sqlite3'}")
     Base.metadata.create_all(eng)
-    yield make_session_factory(eng)
+    yield make_session_factory(eng, lazy=True)  # as reno-worker does
     eng.dispose()
 
 
@@ -90,7 +90,7 @@ class FakeSmtp:
     def login(self, user: str, password: str) -> None:
         return None
 
-    def send_message(self, msg: Any) -> None:
+    def send_message(self, msg: Any, from_addr: Any = None, to_addrs: Any = None) -> None:
         FakeSmtp.delivered.append(msg)
 
 

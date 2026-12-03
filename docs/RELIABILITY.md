@@ -11,13 +11,22 @@ _TBD_
 | Guard input missing (approval totals, after-media check, severity, recorded swaps) | `GuardFailed` / `ValueError`, or the line is flagged | Guards fail closed; the caller must supply the facts explicitly |
 | Alert noise | Dedup against `escalations_sent` | Slip/overspend re-sent only when worse (and reset by a new baseline); blocked once per episode |
 | Job handler raises | Worker catches it | Handler writes roll back; retried with backoff `60·2^(n-1)` s up to `job_max_attempts`, then `failed` with the error stored (truncated) |
-| Worker dies mid-job | `locked_at` older than `job_stale_after_s` (900 s) | Requeued once per stale claim; a re-claimed job's old writes are discarded by the claim guard (live-but-slow handlers can still run twice: TD-006) |
+| Unit over a cost limit | `RunTooLarge` before media is read or a model called | Web request: 422. Job: failed at once, not retried |
+| Two people act at once | SQLite write lock at transaction start; row locks on PostgreSQL | One wins; the other gets 409 "reload" |
+| Database busy | SQLite waits up to 30 s for the write lock | Web answers 503 with `Retry-After` |
+| Worker dies mid-job | `locked_at` and `heartbeat_at` older than `job_stale_after_s` (900 s) | Requeued once per stale claim; a re-claimed job's old writes are discarded by the claim guard. A live handler beats every 60 s, for at most 8 stale limits (2 h) |
+| Large unit | Media is read one batch at a time | A QA or assessment run holds one batch of media in memory |
 | Two workers, one job | Atomic claim (`UPDATE … RETURNING` on SQLite, `SKIP LOCKED` on PostgreSQL) | Exactly one claim succeeds; duplicate unfinished jobs per unit and kind are blocked by a unique index |
-| Daily run triggered twice | Named lock `daily:<date>` held by the job id, plus the stored summary row | Second run returns without sending; a failed escalation send isn't recorded, so it retries next day |
+| Daily run missed, failed or triggered twice | Worker checks every tick after the local run hour; named lock `daily:<date>` plus the stored summary row | A refused or failed run is enqueued again that day (at most 3 failures); a second run sends nothing |
+| SMTP down or refusing | Outbox row not sent | Retried with backoff (at most hourly); an outage (a refused certificate counts as one) fails a row only after a day, a permanent refusal after `outbox_max_attempts`; admins can retry |
+| SMTP slow or dripping | 30 s per socket read, 120 s per send (a TLS handshake under way then can add 30 s) | The send is cut; one outbox step starts no new send after 60 s, so jobs keep running |
+| Server accepts mail, then the result is lost | — | The message can be sent twice (TD-025) |
+| Orphaned media files | Daily `sweep_media` job | Deletes files older than 1 h that no row names; refuses if that would be most of what it sees |
 | Model answer invalid | Pydantic validation | One retry with the error appended, then the job fails and the queue retries |
 | Model down or slow during the daily run | Exception or timeout (`min(300 s, stale/2)`) | Summary still sent with fixed highlights text; all figures are code-rendered |
-| Unit can't leave `complete` (zero-budget or empty scope, free-text issue room) | QA job fails every attempt, or `mark_work_complete` raises | No recovery path yet: TD-017 |
+| One room fills a unit's after-media limit | Uploads refused | Raise `RENO_MAX_MEDIA_PER_UNIT_PHASE`; media can't be deleted (TD-021) |
 
 ## Runbooks
-- **Start the worker:** `uv run alembic upgrade head`, then `uv run reno-worker` from the repo root (SIGTERM stops it after the current job).
-- **A job failed:** read `jobs.error`; fix the cause, then enqueue the same kind for the unit again.
+- **Start:** `uv run alembic upgrade head`, then `uv run reno-worker` (SIGTERM stops it after the current job) and `uv run reno-web`, from the repo root or with `RENO_BASE_DIR` set. First admin: `uv run reno-admin create-admin`.
+- **A job failed:** an admin reads the error on the jobs page (or `jobs.error`), fixes the cause and retries it there; the unit's PM can retry too.
+- **Email failed:** fix SMTP, then retry the rows on the admin outbox page.

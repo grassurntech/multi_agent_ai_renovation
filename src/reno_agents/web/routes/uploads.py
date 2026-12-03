@@ -29,6 +29,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 
 from reno_agents.config import Settings, get_settings
+from reno_agents.db.base import LAZY, SQLITE_BEGIN
 from reno_agents.db.models import Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
@@ -50,6 +51,10 @@ PHASE_LABELS = (
     ("after", "After work"),
 )
 _PHASE_BY_STAGE = {Stage.IN_PROGRESS.value: "progress"}
+# Media is closed once QA has passed. ``qa_review`` stays open on purpose: a "needs evidence" report
+# is answered by adding photos and re-running QA, and a failed review sends the unit back to
+# ``in_progress`` for rework (new after photos).
+CLOSED_STAGES = frozenset({Stage.READY_TO_LEASE.value})
 LIST_LIMIT = 500
 
 
@@ -98,6 +103,7 @@ def upload_page(
         "uploads/page.html",
         {
             "unit": unit,
+            "closed": unit is not None and unit.stage in CLOSED_STAGES,
             "units": units,
             "rooms": ROOMS,
             "phases": PHASE_LABELS,
@@ -138,7 +144,13 @@ def _ingest(
     received: Received,
 ) -> UploadRow:
     """Store one spooled file (runs in a worker thread) and commit it, so later failures in this
-    request never undo it."""
+    request never undo it.
+
+    The transaction starts lazily on SQLite: storing a video (an ffmpeg run, a bucket upload) must
+    not hold the write lock; it is taken when the media row is written.
+    """
+    if not s.in_transaction():  # (a rejected file leaves its transaction open, already lazy)
+        s.connection(execution_options={SQLITE_BEGIN: LAZY})
     if received.reject is not None:
         status, reason = received.reject
         return UploadRow(
@@ -210,6 +222,13 @@ async def upload_media(
     s: Session = DB,
 ) -> Response:
     """Store the files of one multipart request. The answer is a row for each file."""
+    if unit.stage in CLOSED_STAGES:
+        # QA passed: the record is closed, and /leasing shows its media at once. Nothing is read.
+        return error_response(
+            request,
+            409,
+            "QA has already passed for this unit, so no more photos or videos can be added.",
+        )
     settings: Settings = request.app.state.settings
     store: MediaStore = request.app.state.store
     boundary = _boundary(request)

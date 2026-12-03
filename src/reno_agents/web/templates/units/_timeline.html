@@ -1,0 +1,8 @@
+<section class="card unit-section" id="sec-timeline" aria-labelledby="h-timeline">
+  <h2 id="h-timeline">Timeline</h2>
+  <ol class="timeline">
+    {% for m in milestones %}
+    <li><span class="when">{{ m.when.isoformat() }}</span> <span>{{ m.name }}{% if m.note %} <span class="muted small">· {{ m.note }}</span>{% endif %}</span></li>
+    {% endfor %}
+  </ol>
+</section>

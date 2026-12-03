@@ -1,0 +1,86 @@
+/* Admin screens. Uses only the tokens in app.css. */
+
+.admin-tabs ul,
+.filter-tabs ul {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--gray-200);
+}
+.admin-tabs a,
+.filter-tabs a {
+  display: inline-block;
+  padding: var(--space-3) 0;
+  min-height: 44px;
+  text-decoration: none;
+  color: var(--gray-600);
+  border-bottom: 2px solid transparent;
+}
+.admin-tabs a:hover,
+.filter-tabs a:hover { color: var(--black); }
+.admin-tabs a[aria-current="page"],
+.filter-tabs a[aria-current="page"] {
+  color: var(--black);
+  font-weight: 600;
+  border-bottom-color: var(--teal-dark);
+}
+
+.section-title { margin-top: var(--space-6); }
+
+.roles {
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--space-1) var(--space-4);
+  background: var(--white);
+}
+.roles legend { font-weight: 500; color: var(--black); padding: 0 var(--space-2); }
+.check { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; font-weight: 400; }
+.check input { width: 20px; height: 20px; }
+
+.hint-inline { color: var(--gray-600); font-size: var(--text-small); }
+
+.user-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.user-card h3 { margin: 0; }
+.user-card p { margin-bottom: var(--space-2); }
+.user-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); }
+.tags { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-start; }
+.user-card details { margin: var(--space-3) 0; }
+.user-card summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--teal-dark); font-weight: 500; }
+.user-card details form { margin-top: var(--space-3); }
+
+.inline-form { display: inline; }
+
+.kv { margin: 0; }
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--gray-200);
+}
+.kv dt, .kv dd { margin: 0; }
+@media (min-width: 768px) {
+  .kv-row { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-4); }
+}
+.settings-group { margin-bottom: var(--space-4); }
+
+.ref-section { margin-top: var(--space-5); }
+.plain-list { margin: 0; padding-left: var(--space-5); }
+.plain-list li { margin-bottom: var(--space-2); }
+
+/* Tables keep a readable width and scroll inside .table-wrap on a phone, so columns don't
+   squash and the page itself never scrolls sideways. */
+.admin-table { min-width: 34rem; }
+.admin-table th { white-space: nowrap; }
+.admin-table td.num { white-space: nowrap; }
+.admin-table.error-table { min-width: 0; }
+.ref-section h3 { margin-top: var(--space-5); }
+/* Visually hidden text inside a scrolling table is absolutely positioned: without a positioned
+   wrapper it escapes the scroll box and widens the page. */
+.table-wrap { position: relative; }

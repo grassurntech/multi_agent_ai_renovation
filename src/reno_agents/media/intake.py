@@ -25,13 +25,14 @@ from typing import Final, NamedTuple
 
 import pillow_heif
 from PIL import Image, ImageCms, ImageOps
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id
-from reno_agents.db.models import Media
+from reno_agents.db.models import Media, Unit
+from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.store import MediaStore
 from reno_agents.media.video import probe, strip_video_metadata
@@ -295,6 +296,7 @@ def _ingest_bytes(
 ) -> Ingested:
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
+    _refuse_if_closed(s, unit_id)  # before any decoding
     mime = detect_mime(data)
     if mime is None:
         raise MediaRejected("unsupported file type (allowed: JPEG, PNG, HEIC, MP4, MOV)")
@@ -309,11 +311,12 @@ def _ingest_bytes(
             src.write_bytes(data)
             clean = _clean_video_file(src, mime, Path(tmp))
             return _persist(
-                s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
-            )
+                s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+                settings=settings,
+            )  # fmt: skip
     return _persist(
         s, store, _clean_photo(data, mime),
-        unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+        unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id, settings=settings,
     )  # fmt: skip
 
 
@@ -340,6 +343,7 @@ def ingest_path(
     """
     if phase not in PHASES:
         raise ValueError(f"phase must be one of {sorted(PHASES)}, got {phase!r}")
+    _refuse_if_closed(s, unit_id)  # before any decoding
     with Path(path).open("rb") as fh:
         head = fh.read(16)
     mime = detect_mime(head)
@@ -362,8 +366,9 @@ def ingest_path(
             shutil.copyfile(path, src)
         clean = _clean_video_file(src, mime, Path(tmp))
         return _persist(
-            s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id
-        )
+            s, store, clean, unit_id=unit_id, phase=phase, room=room, uploader_id=uploader_id,
+            settings=settings,
+        )  # fmt: skip
 
 
 def _persist(
@@ -375,12 +380,27 @@ def _persist(
     phase: str,
     room: str | None,
     uploader_id: str | None,
+    settings: Settings,
 ) -> Ingested:
-    """Store the cleaned file and add its row (or return the row of the same bytes and phase)."""
+    """Store the cleaned file and add its row (or return the row of the same bytes and phase).
+
+    A new file is refused once the unit holds ``max_media_per_unit_phase`` files in this phase (a
+    cost limit: every model run reads all of a phase's media). A re-sent file is not new, so it
+    is never refused. The limit is checked before the file is stored (no lock, to save the work)
+    and again under the unit's write lock just before the row is added.
+    """
     sha = clean.sha256
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return Ingested(existing, False)
+    try:
+        _check_can_add(s, unit_id, phase, settings, lock=False)
+    except MediaRejected:
+        # With no lock yet, a twin of this upload may have taken the last slot since the read above.
+        twin = _existing(s, unit_id, sha, phase)
+        if twin is None:
+            raise
+        return Ingested(twin, False)
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
@@ -396,6 +416,20 @@ def _persist(
         # Only a file this call wrote: a shared one belongs to the other phase's row too.
         if shared_key is None:
             store.delete(key)
+
+    # The first check ran without a lock, before the slow store write. Take the lock and look
+    # again: the same file may have arrived meanwhile (a duplicate, never a refusal), concurrent
+    # uploads must not pass the limit together, and a QA pass that landed meanwhile must be seen.
+    try:
+        s.execute(select(Unit.id).where(Unit.id == unit_id).with_for_update())
+        winner = _existing(s, unit_id, sha, phase)
+        if winner is not None:
+            discard()
+            return Ingested(winner, False)
+        _check_can_add(s, unit_id, phase, settings, lock=True)
+    except BaseException:  # a refusal, or the lock never came: leave no stray file
+        discard()
+        raise
 
     # A savepoint per file: a failed insert undoes only this file, never earlier ones.
     try:
@@ -427,6 +461,38 @@ def _persist(
         discard()
         raise
     return Ingested(media, True)
+
+
+def _refuse_if_closed(s: Session, unit_id: str) -> None:
+    if s.scalar(select(Unit.stage).where(Unit.id == unit_id)) == Stage.READY_TO_LEASE.value:
+        raise MediaRejected("QA has already passed for this unit, so no more media can be added")
+
+
+def _check_can_add(s: Session, unit_id: str, phase: str, settings: Settings, *, lock: bool) -> None:
+    """Refuse a new file the unit may not take: it passed QA (media closed), or its phase already
+    holds ``max_media_per_unit_phase`` files. That count is the only upload limit: it also bounds
+    what any model run can cost, so a unit that gets in here is never refused by a run at the
+    default limits.
+
+    ``lock=True`` reads the stage with ``FOR UPDATE`` (SQLite: takes the write lock), so the
+    answer is current and stays so until the row is added.
+    """
+    stage_query = select(Unit.stage).where(Unit.id == unit_id)
+    if lock:
+        stage_query = stage_query.with_for_update()
+    if s.scalar(stage_query) == Stage.READY_TO_LEASE.value:
+        # QA has passed: the record is closed (and /leasing shows its media at once).
+        raise MediaRejected("QA has already passed for this unit, so no more media can be added")
+    held = s.scalar(
+        select(func.count())
+        .select_from(Media)
+        .where(Media.unit_id == unit_id, Media.phase == phase)
+    )
+    if (held or 0) >= settings.max_media_per_unit_phase:
+        raise MediaRejected(
+            f"this unit already has {held} {phase} files, the most it can hold; ask an admin "
+            "if more are needed"
+        )
 
 
 def _existing(s: Session, unit_id: str, sha: str, phase: str) -> Media | None:

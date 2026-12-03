@@ -32,7 +32,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import get_args
 
 from google.genai import types
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from reno_agents.agents.assessor import (
@@ -45,8 +45,9 @@ from reno_agents.agents.assessor import (
 )
 from reno_agents.agents.runtime import run_with_retry
 from reno_agents.config import Settings
-from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
+from reno_agents.db.models import Issue, IssueEvidence, Job, Media, ScopeLine, Unit, User
 from reno_agents.domain.enums import Event, Severity, Stage
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import transition
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
@@ -59,6 +60,9 @@ MAX_ROOM_CHARS = 60
 MAX_DESCRIPTION_CHARS = 500
 MAX_QUANTITY = Decimal("1000000")
 MAX_ISSUES_PER_BATCH = 100
+MAX_ISSUES_PER_UNIT = 200  # live issues; keeps the Planner request far below PLANNER_MAX_CHARS
+MAX_ISSUE_ROWS_PER_UNIT = 400  # live and removed; the oldest removed rows are purged past this
+MAX_KEPT_LISTED = 300  # kept issues shown to the consolidator (all live ones, then newest removed)
 MAX_EVIDENCE_PER_ISSUE = 20
 QUANTITY_UNITS = frozenset({"sq_ft", "linear_ft", "each"})
 _UNIT_ALIASES = {
@@ -141,48 +145,35 @@ def run_assessment(
         raise ValueError("no before media")
 
     model = settings.assessor_model
-    parts_by_id: dict[str, list[types.Part]] = {}
-    for m in media:
-        try:
-            parts_by_id[m.id], _refs = media_parts(s, store, [m], model=model, settings=settings)
-        except (MediaRejected, OSError) as exc:
-            log.warning("assessment skipped media id=%s: %s", m.id, type(exc).__name__)
-    usable = [m for m in media if m.id in parts_by_id]
-    if not usable:
-        raise ValueError("no usable before media")
-
-    groups = batches(
-        usable, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * MB
-    )
+    groups = check_run_size(media, settings)  # a cost limit, checked before any media is read
     header = _unit_header(unit)
-    requests: list[list[types.Part]] = []
-    for n, batch in enumerate(groups, start=1):
-        intro = types.Part.from_text(
-            text=f"{header}\nBatch {n} of {len(groups)}. List the issues visible in the media "
-            "below."
-        )
-        requests.append([intro, *(p for m in batch for p in parts_by_id[m.id])])
-
-    answers = asyncio.run(_assess_batches(model, requests))
+    # One batch at a time: a batch's media is encoded, sent and released before the next is read.
+    results = asyncio.run(_assess_batches(s, store, model, settings, header, groups))
+    if not results:
+        raise ValueError("no usable before media")
     found: list[_Found] = []
-    for n, (batch, answer) in enumerate(zip(groups, answers, strict=True), start=1):
+    for n, batch, answer in results:
         found.extend(_reconcile(answer, batch, n))
 
     kept = _kept_issues(s, unit_id)
-    if found and (kept or len({f.batch for f in found}) > 1):
+    found = _within_issue_limit(found, sum(1 for k in kept if not k.removed))
+    listed = _listed_kept(kept)  # bounded, however many removed issues the unit has piled up
+    if found and (listed or len({f.batch for f in found}) > 1):
         listing = asyncio.run(
             run_with_retry(
                 lambda: build_consolidator_agent(model),
-                [types.Part.from_text(text=_listing(found, kept))],
+                [types.Part.from_text(text=_listing(found, listed))],
                 ConsolidationOutput,
             )
         )
-        found = _merge(found, listing.groups, kept)
+        found = _merge(found, listing.groups, listed)
 
     # --- writes start here. The stage moves first: apply_event locks the unit row and re-checks
     # the stored stage before any issue is replaced. ---
     apply_event(s, unit_id, Event.ASSESSOR_RUN, actor_id=actor_id)
     _delete_replaceable(s, unit_id)
+    rows = _purge_removed(s, unit_id, len(found))
+    found = _most_severe(found, MAX_ISSUE_ROWS_PER_UNIT - rows)
     return _insert(s, unit_id, found, settings.low_confidence_threshold)
 
 
@@ -204,12 +195,85 @@ def _payload_actor(s: Session, job: Job) -> str | None:
     return None
 
 
-async def _assess_batches(model: str, requests: list[list[types.Part]]) -> list[AssessorOutput]:
-    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit.
-    return [
-        await run_with_retry(lambda: build_assessor_agent(model), parts, AssessorOutput)
-        for parts in requests
-    ]
+def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Media]]:
+    """The model batches for these ``before`` media, or ``RunTooLarge`` (a ``ValueError``) when
+    there are more files than ``max_media_per_unit_phase`` or one run would need more than
+    ``max_batches_per_run``. The web app calls this when it queues a run, so the person is told at
+    once; ``run_assessment`` checks again before any model call."""
+    if len(media) > settings.max_media_per_unit_phase:  # only data written around the upload limit
+        raise RunTooLarge(
+            f"this unit has {len(media)} before files, over the limit of "
+            f"{settings.max_media_per_unit_phase} (an admin can raise "
+            "RENO_MAX_MEDIA_PER_UNIT_PHASE)"
+        )
+    groups = batches(
+        media, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * MB
+    )
+    if len(groups) > settings.max_batches_per_run:
+        raise RunTooLarge(
+            f"this unit's {len(media)} before files need {len(groups)} model batches, over the "
+            f"limit of {settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
+        )
+    return groups
+
+
+def _within_issue_limit(found: list[_Found], kept: int) -> list[_Found]:
+    """At most ``MAX_ISSUES_PER_UNIT`` live issues: model findings beyond that are dropped, least
+    severe (then least confident) first. A person's own issues are never dropped."""
+    return _most_severe(found, MAX_ISSUES_PER_UNIT - kept)
+
+
+def _most_severe(found: list[_Found], room: int) -> list[_Found]:
+    room = max(room, 0)
+    if len(found) <= room:
+        return found
+    log.warning("assessment found %d issues; keeping the %d most severe", len(found), room)
+    order = sorted(
+        range(len(found)),
+        key=lambda i: (-_SEVERITY_RANK[found[i].severity], -found[i].confidence, i),
+    )
+    return [found[i] for i in sorted(order[:room])]
+
+
+async def _assess_batches(
+    s: Session,
+    store: MediaStore,
+    model: str,
+    settings: Settings,
+    header: str,
+    groups: list[list[Media]],
+) -> list[tuple[int, list[Media], AssessorOutput]]:
+    """Ask the model about each batch in turn; returns ``(batch number, usable media, answer)``.
+
+    Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit, and only
+    one batch of media is held as model parts at a time. Media that can't be read is skipped and
+    logged; a batch left with none is not sent.
+    """
+    out: list[tuple[int, list[Media], AssessorOutput]] = []
+    for n, batch in enumerate(groups, start=1):
+        usable: list[Media] = []
+        parts: list[types.Part] = []
+        for m in batch:
+            try:
+                got, _refs = media_parts(s, store, [m], model=model, settings=settings)
+            except (MediaRejected, OSError) as exc:
+                log.warning("assessment skipped media id=%s: %s", m.id, type(exc).__name__)
+                continue
+            usable.append(m)
+            parts.extend(got)
+        if not usable:
+            continue
+        intro = types.Part.from_text(
+            text=f"{header}\nBatch {n} of {len(groups)}. List the issues visible in the media "
+            "below."
+        )
+        answer = await run_with_retry(
+            lambda: build_assessor_agent(model), [intro, *parts], AssessorOutput
+        )
+        out.append((n, usable, answer))
+        del parts  # released before the next batch is read
+    return out
 
 
 def _unit_header(unit: Unit) -> str:
@@ -328,6 +392,7 @@ class _Kept:
     category: str
     description: str
     media_ids: frozenset[str] = frozenset()
+    removed: bool = False  # a removed issue is listed (so a re-run can't revive it) but not counted
 
 
 def _matches(f: "_Found", k: _Kept) -> bool:
@@ -359,9 +424,54 @@ def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
             category=i.category,
             description=_clean(i.description, MAX_DESCRIPTION_CHARS),
             media_ids=frozenset(media[i.id]),
+            removed=i.removed,
         )
         for n, i in enumerate(ordered, start=1)
     ]
+
+
+def _listed_kept(kept: list[_Kept]) -> list[_Kept]:
+    """At most ``MAX_KEPT_LISTED`` kept issues for the consolidator: every live one, then the
+    newest removed ones. (An older removed issue may then be reported again; the cost of a run
+    stays bounded.)"""
+    if len(kept) <= MAX_KEPT_LISTED:
+        return kept
+    live = [k for k in kept if not k.removed]
+    removed = [k for k in kept if k.removed]
+    room = max(MAX_KEPT_LISTED - len(live), 0)
+    chosen = {id(k) for k in live[:MAX_KEPT_LISTED]} | {
+        id(k) for k in removed[len(removed) - room :]
+    }
+    return [k for k in kept if id(k) in chosen]
+
+
+def _purge_removed(s: Session, unit_id: str, adding: int) -> int:
+    """Keep the unit's issue rows (live and removed) within ``MAX_ISSUE_ROWS_PER_UNIT`` once
+    ``adding`` more are written, by deleting the oldest removed issues no scope line refers to.
+    Returns the rows left."""
+    total = s.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit_id)) or 0
+    excess = total + adding - MAX_ISSUE_ROWS_PER_UNIT
+    if excess > 0:
+        used = select(ScopeLine.id).where(ScopeLine.issue_id == Issue.id).exists()
+        old = list(
+            s.scalars(
+                select(Issue)
+                .where(Issue.unit_id == unit_id, Issue.removed.is_(True), ~used)
+                .order_by(Issue.created_at, Issue.id)
+                .limit(excess)
+            )
+        )
+        if old:
+            for ev in s.scalars(
+                select(IssueEvidence).where(IssueEvidence.issue_id.in_([i.id for i in old]))
+            ):
+                s.delete(ev)
+            s.flush()
+            for issue in old:
+                s.delete(issue)
+            s.flush()
+            total -= len(old)
+    return total
 
 
 def _listing(found: Sequence[_Found], kept: Sequence[_Kept] = ()) -> str:
@@ -532,6 +642,10 @@ def edit_issue(
         issue.description = new_description
     if new_room is not None:
         issue.room = new_room
+        # A planned unit already has lines for this issue: their room follows it, so completion
+        # (after media per room) and QA (batches per room) both look at the same room (M11).
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.issue_id == issue.id)):
+            line.room = normalize_room(new_room) or OTHER_ROOM
     if new_severity is not None:
         issue.severity = new_severity.value
     if new_quantity is not None:
@@ -559,8 +673,21 @@ def add_issue(
     """Add a manual issue (confidence 1.0). Evidence media must belong to this unit.
 
     Evidence may be empty: an inspector can report something no photo shows (a smell, a noise).
+    Raises ``RunTooLarge`` once the unit has ``MAX_ISSUES_PER_UNIT`` live issues.
     """
     _editable_unit(s, unit_id)
+    held = s.scalar(
+        select(func.count())
+        .select_from(Issue)
+        .where(Issue.unit_id == unit_id, Issue.removed.is_(False))
+    )
+    if (held or 0) >= MAX_ISSUES_PER_UNIT:
+        raise RunTooLarge(
+            f"this unit already has {held} issues, the limit: remove issues that no longer apply "
+            "before adding more"
+        )
+    if _purge_removed(s, unit_id, 1) >= MAX_ISSUE_ROWS_PER_UNIT:  # old removed rows make room
+        raise RunTooLarge("this unit holds too many issue records; ask an admin")
     actor = _actor(s, actor_id)
     clean_room = _human_room(room)
     clean_description = _human_text(description, "description", MAX_DESCRIPTION_CHARS)

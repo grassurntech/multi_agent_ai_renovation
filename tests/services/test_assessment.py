@@ -887,7 +887,7 @@ def test_no_database_write_lock_is_held_during_model_calls(
     other = make_engine(url, connect_args={"timeout": 0.2})
     try:
         Base.metadata.create_all(eng)
-        factory = make_session_factory(eng)
+        factory = make_session_factory(eng, lazy=True)  # as reno-worker does
         with factory() as s0:
             u = Unit(code="U-LOCK", label="Lock test")
             s0.add(u)

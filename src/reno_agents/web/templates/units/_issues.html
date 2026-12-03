@@ -1,0 +1,30 @@
+<section class="card unit-section" id="sec-issues" aria-labelledby="h-issues">
+  <h2 id="h-issues">Issues</h2>
+  {% if issue_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Room</th><th scope="col">Category</th><th scope="col">What</th><th scope="col">Severity</th><th scope="col">Evidence</th></tr>
+      </thead>
+      <tbody>
+        {% for issue in issue_rows %}
+        <tr>
+          <td data-label="Room">{{ issue.room }}</td>
+          <td data-label="Category">{{ issue.category }}</td>
+          <td data-label="What">
+            {{ issue.description }}
+            {% if issue.quantity %}<span class="muted">({{ issue.quantity }})</span>{% endif %}
+            {% if issue.needs_review %}<span class="tag warn">needs a human look</span>{% endif %}
+            <span class="muted small">{{ issue.source }}, {{ issue.confidence }} sure</span>
+          </td>
+          <td data-label="Severity">{{ issue.severity }}</td>
+          <td data-label="Evidence">{% for ev in issue.evidence %}<a href="/units/{{ unit.id }}/media/{{ ev.media_id }}{{ ev.fragment }}">{{ ev.text }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No issues recorded.</p>
+  {% endif %}
+</section>

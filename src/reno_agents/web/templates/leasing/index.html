@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Ready to lease{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
+{% block content %}
+<h1>Ready to lease</h1>
+{% if units %}
+<ul class="lease-grid">
+  {% for u in units %}
+  <li class="card" data-unit-code="{{ u.code }}">
+    <h2>{{ u.code }}</h2>
+    <p>{{ u.label }}</p>
+    <dl class="facts">
+      {% if u.bedrooms %}<div><dt>Bedrooms</dt><dd>{{ u.bedrooms }}</dd></div>{% endif %}
+      {% if u.bathrooms %}<div><dt>Bathrooms</dt><dd>{{ u.bathrooms }}</dd></div>{% endif %}
+      {% if u.sq_ft %}<div><dt>Square feet</dt><dd>{{ u.sq_ft }}</dd></div>{% endif %}
+      <div><dt>Completed</dt><dd>{{ u.completed_on }}</dd></div>
+    </dl>
+    {% if u.photos %}
+    <ul class="thumbs">
+      {% for media_id, alt in u.photos %}
+      <li><a href="/units/{{ u.id }}/media/{{ media_id }}"><img src="/units/{{ u.id }}/media/{{ media_id }}/thumb" alt="{{ alt }}" loading="lazy" width="160" height="120"></a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">No units are ready to lease.</p>
+{% endif %}
+{% include "units/_pager.html" %}
+{% endblock %}

@@ -35,9 +35,10 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.config import Settings, get_settings
+from reno_agents.config import Settings, SettingsError, get_settings
 from reno_agents.db.base import make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.jobs.heartbeat import RUNTIME_FACTOR, heartbeat
 from reno_agents.jobs.queue import ClaimLost, claim_next, complete, fail, requeue_stale
 from reno_agents.jobs.schedule import maybe_enqueue_daily
@@ -237,7 +238,14 @@ def run_once(
             except Exception as exc:
                 s.rollback()
                 log.warning("job id=%s kind=%s raised %s", job_id, kind, type(exc).__name__)
-                _record_failure(s, job, f"{type(exc).__name__}: {exc}", now(), retry=True)
+                # A unit over a cost limit is refused the same way every time: fail it at once.
+                _record_failure(
+                    s,
+                    job,
+                    f"{type(exc).__name__}: {exc}",
+                    now(),
+                    retry=not isinstance(exc, RunTooLarge),
+                )
                 return True
 
         log.info("job id=%s kind=%s status=done", job_id, kind)
@@ -282,11 +290,17 @@ def serve(
 def main() -> None:
     """Entry point for ``reno-worker``. SIGTERM/SIGINT stop it after the current job."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = get_settings()
+    try:
+        settings = get_settings()
+        database_url = settings.effective_database_url
+    except SettingsError as exc:  # names and reasons only: a value can be a secret
+        raise SystemExit(f"reno-worker: settings: {exc}") from None
     load_handlers()
     ctx = default_context()
-    engine = make_worker_engine(settings.effective_database_url)
-    factory = make_session_factory(engine)
+    engine = make_worker_engine(database_url)
+    # Lazy transactions: a job's session stays open across model calls, and must not hold
+    # SQLite's write lock (the web app's writes would time out) while it only reads.
+    factory = make_session_factory(engine, lazy=True)
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     stop = threading.Event()
 

@@ -1,0 +1,255 @@
+"""The portfolio dashboard (Phase 3 Task 8): ``GET /``."""
+
+import re
+import time
+from collections.abc import Callable
+from datetime import date, timedelta
+from decimal import Decimal
+
+import pytest
+from conftest import LoginAs
+from fastapi.testclient import TestClient
+from seed_units import add_baseline, add_line, add_unit
+from sqlalchemy.orm import Session, sessionmaker
+
+from reno_agents.config import Settings
+from reno_agents.db.models import DailySummary, User
+from reno_agents.domain.enums import Stage
+from reno_agents.services.daily import portfolio_facts
+from reno_agents.timeutil import local_today
+
+_STAGE_COUNT = re.compile(r'data-stage="([a-z_]+)" data-count="(\d+)"')
+_ROW_CODE = re.compile(r'data-unit-code="([^"]+)"')
+
+
+def stage_counts(html: str) -> dict[str, int]:
+    return {stage: int(n) for stage, n in _STAGE_COUNT.findall(html)}
+
+
+def listed_codes(html: str) -> list[str]:
+    return _ROW_CODE.findall(html)
+
+
+def test_dashboard_filters_and_counts(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+    web_settings: Settings,
+) -> None:
+    pm_a = make_user("pm", email="pm-a@example.com")
+    pm_b = make_user("pm", email="pm-b@example.com")
+    add_unit(factory, "B-100", stage="draft", pm_user_id=pm_a.id)
+    add_unit(factory, "B-101", stage="draft", pm_user_id=pm_b.id)
+    add_unit(factory, "B-102", stage="planned", pm_user_id=pm_a.id)
+    add_unit(factory, "B-103", stage="ready_to_lease")
+    # An in-progress unit over its budget is "at risk".
+    risky = add_unit(factory, "B-104", stage="in_progress", pm_user_id=pm_a.id)
+    add_baseline(
+        factory, risky, budget="1000.00", finish=local_today(web_settings) + timedelta(days=30)
+    )
+    add_line(factory, risky, total="2000.00", status="approved")
+    calm = add_unit(factory, "B-105", stage="in_progress", pm_user_id=pm_b.id)
+    add_baseline(
+        factory, calm, budget="1000.00", finish=local_today(web_settings) + timedelta(days=30)
+    )
+    add_line(factory, calm, total="900.00", status="approved")
+
+    login_as("asset_manager")
+    everything = client.get("/")
+    assert everything.status_code == 200
+    assert listed_codes(everything.text) == ["B-100", "B-101", "B-102", "B-103", "B-104", "B-105"]
+    counts = stage_counts(everything.text)
+    assert counts["draft"] == 2 and counts["planned"] == 1 and counts["in_progress"] == 2
+    assert counts["ready_to_lease"] == 1 and counts["approved"] == 0
+    assert set(counts) == {s.value for s in Stage}  # every stage is shown, zero or not
+
+    assert listed_codes(client.get("/?stage=draft").text) == ["B-100", "B-101"]
+    assert listed_codes(client.get(f"/?pm={pm_a.id}").text) == ["B-100", "B-102", "B-104"]
+    assert listed_codes(client.get("/?pm=none").text) == ["B-103"]
+    assert listed_codes(client.get("/?at_risk=1").text) == ["B-104"]
+    both = client.get(f"/?stage=in_progress&pm={pm_b.id}")
+    assert listed_codes(both.text) == ["B-105"]
+    # The key numbers don't change with the filter.
+    assert stage_counts(client.get("/?stage=draft").text) == counts
+
+
+def test_dashboard_in_progress_budget_numbers(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    unit = add_unit(factory, "N-1", stage="in_progress")
+    add_baseline(
+        factory, unit, budget="1500.00", finish=local_today(web_settings) + timedelta(days=20)
+    )
+    add_line(factory, unit, total="1500.00", status="approved")
+    login_as("pm")
+    page = client.get("/").text
+    assert 'data-budget="approved">1,500.00<' in page
+    assert 'data-budget="spent">0.00<' in page
+    assert 'data-budget="projected">1,500.00<' in page
+
+
+def test_dashboard_shows_latest_daily_summary(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    with factory() as s:
+        s.add(DailySummary(run_date=date(2026, 11, 29), highlights="old", body="OLD BODY LINE\n"))
+        s.add(
+            DailySummary(
+                run_date=date(2026, 11, 30),
+                highlights="new",
+                body="Daily summary for 2026-11-30\n  Watch: <script>alert(1)</script>\n",
+            )
+        )
+        s.commit()
+    login_as("pm")
+    page = client.get("/").text
+    assert "Daily summary for 2026-11-30" in page
+    assert "OLD BODY LINE" not in page
+    # Preformatted, escaped text: the markup stays text.
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert re.search(r"<pre[^>]*>\s*Daily summary for 2026-11-30", page)
+
+
+def test_dashboard_without_a_summary_says_so(client: TestClient, login_as: LoginAs) -> None:
+    login_as("pm")
+    assert "No daily summary yet" in client.get("/").text
+
+
+def test_dashboard_100_units_renders_under_300ms(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    today = local_today(web_settings)
+    with factory() as s:
+        from reno_agents.db.models import Baseline, ScopeLine, Unit
+
+        for i in range(100):
+            stage = "in_progress"  # the costly kind: each is evaluated like the daily run
+            unit = Unit(code=f"P-{i:03d}", label=f"Perf unit {i}", stage=stage)
+            s.add(unit)
+            s.flush()
+            if stage == "in_progress":
+                s.add(
+                    Baseline(
+                        unit_id=unit.id,
+                        version=1,
+                        start_on=today,
+                        planned_finish=today + timedelta(days=20),
+                        approved_budget=Decimal("5000"),
+                    )
+                )
+                s.add(
+                    ScopeLine(
+                        unit_id=unit.id,
+                        tier="high",
+                        description="Work",
+                        measured_qty=Decimal("1"),
+                        qty_unit="each",
+                        materials=Decimal("100"),
+                        labor=Decimal("100"),
+                        total=Decimal("200"),
+                        procurement_needed=False,
+                        status="approved",
+                    )
+                )
+        s.commit()
+    login_as("pm")
+    client.get("/")  # warm: imports, template compile
+    started = time.perf_counter()
+    resp = client.get("/")
+    elapsed = time.perf_counter() - started
+    assert resp.status_code == 200
+    assert len(listed_codes(resp.text)) == 50  # one page
+    assert elapsed < 0.3, f"dashboard took {elapsed * 1000:.0f} ms"
+
+
+def test_dashboard_pages_by_50_and_sorts_by_code(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    # Created in reverse so a missing sort shows.
+    for i in reversed(range(120)):
+        add_unit(factory, f"S-{i:03d}")
+    login_as("pm")
+    first = listed_codes(client.get("/").text)
+    second = listed_codes(client.get("/?page=2").text)
+    third = listed_codes(client.get("/?page=3").text)
+    assert first == [f"S-{i:03d}" for i in range(50)]
+    assert second == [f"S-{i:03d}" for i in range(50, 100)]
+    assert third == [f"S-{i:03d}" for i in range(100, 120)]
+    assert "page=2" in client.get("/").text  # a next link
+    assert listed_codes(client.get("/?page=4").text) == []  # past the end is empty, not an error
+
+
+@pytest.mark.parametrize("query", ["stage=bogus", "page=0", "page=abc", "at_risk=maybe"])
+def test_dashboard_bad_filter_is_422(client: TestClient, login_as: LoginAs, query: str) -> None:
+    login_as("pm")
+    assert client.get(f"/?{query}").status_code == 422
+
+
+def test_dashboard_hostile_label_and_code_are_escaped(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    add_unit(factory, "X-1", label="<img src=x onerror=alert(1)>")
+    login_as("pm")
+    page = client.get("/").text
+    assert "<img src=x" not in page
+    assert "&lt;img src=x onerror=alert(1)&gt;" in page
+
+
+def test_leasing_only_user_is_sent_to_leasing(client: TestClient, login_as: LoginAs) -> None:
+    login_as("leasing")
+    resp = client.get("/")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/leasing"
+
+
+def test_leasing_plus_another_role_sees_the_dashboard(
+    client: TestClient, login_as: LoginAs
+) -> None:
+    login_as("leasing", "pm")
+    assert client.get("/").status_code == 200
+
+
+def test_portfolio_facts_matches_the_summary_figures(
+    factory: sessionmaker[Session], web_settings: Settings
+) -> None:
+    today = local_today(web_settings)
+    unit = add_unit(factory, "F-1", stage="in_progress")
+    add_baseline(factory, unit, budget="1000.00", finish=today + timedelta(days=30))
+    add_line(factory, unit, total="2000.00", status="approved")
+    add_unit(factory, "F-2", stage="draft")
+    with factory() as s:
+        facts = portfolio_facts(s, today, web_settings)
+        s.rollback()  # reads only
+    assert facts["units_by_stage"] == {"draft": 1, "in_progress": 1}
+    assert facts["in_progress_budget"] == {
+        "approved": "1000.00",
+        "spent": "0.00",
+        "projected": "2000.00",
+    }
+    assert facts["at_risk_units"][0]["code"] == "F-1"
+    assert set(facts["decisions_pending"]) == {"approvals", "draft_pos", "qa_reviews"}
+
+
+def test_at_risk_filter_lists_only_in_progress_units(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    risky = add_unit(factory, "DUP", stage="in_progress")
+    add_baseline(
+        factory, risky, budget="1000.00", finish=local_today(web_settings) + timedelta(days=30)
+    )
+    add_line(factory, risky, total="2000.00", status="approved")
+    # Same code once control characters are stripped: it must not ride along.
+    add_unit(factory, "DUP\x07", stage="draft")
+    login_as("pm")
+    assert listed_codes(client.get("/?at_risk=1").text) == ["DUP"]

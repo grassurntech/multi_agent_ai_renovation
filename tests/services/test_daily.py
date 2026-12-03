@@ -511,7 +511,10 @@ def test_summary_numbers_come_from_code_not_model(
     summary = _run(session, settings)
 
     assert summary is not None
-    assert summary.highlights == "We spent $999,999 this week."
+    # M2: a figure the facts don't state is dropped from the model's paragraph by code, so the
+    # invented total never reaches the email; the paragraph falls back to the fixed sentence.
+    assert summary.highlights == daily.FALLBACK_HIGHLIGHTS
+    assert "999,999" not in summary.body
     body = summary.body
     assert "Approved: 1000.00" in body
     assert "Spent: 400.00" in body
@@ -692,7 +695,7 @@ def file_factory(tmp_path: Path) -> Iterator[Any]:
 
     eng = make_engine(f"sqlite:///{tmp_path / 'daily.sqlite3'}")
     Base.metadata.create_all(eng)
-    yield make_session_factory(eng)
+    yield make_session_factory(eng, lazy=True)  # as reno-worker does
     eng.dispose()
 
 

@@ -21,6 +21,7 @@ This file is the **table of contents** for the project. Read it first, then open
 | [docs/PRODUCT_SENSE.md](docs/PRODUCT_SENSE.md) | Target users, problems, prioritization | Deciding what/whether to build |
 | [docs/product-specs/index.md](docs/product-specs/index.md) | Index of product specs + status | Building a user-facing feature |
 | [docs/product-specs/new-user-onboarding.md](docs/product-specs/new-user-onboarding.md) | Onboarding flow spec | Working on first-run experience |
+| [docs/product-specs/web-app.md](docs/product-specs/web-app.md) | Web app screens, who uses each, and their rules | Changing a screen or who may do what |
 | **Engineering standards** | | |
 | [docs/DESIGN.md](docs/DESIGN.md) | Visual/interaction standards, tokens | UI or styling work |
 | [docs/FRONTEND.md](docs/FRONTEND.md) | Frontend stack and conventions | Frontend code |

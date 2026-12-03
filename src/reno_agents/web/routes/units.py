@@ -1,0 +1,53 @@
+"""The unit page: `GET /units/{unit_id}` and its section partials `GET /units/{unit_id}/_{name}`.
+
+Read-only. Each section is built by ``unit_view`` and rendered from ``units/_<name>.html``, both
+inline on the page and alone as an HTMX partial, so another screen can refresh one section after
+an action (``hx-get="/units/<id>/_budget" hx-target="#sec-budget" hx-swap="outerHTML"``).
+
+Routes of this module start with ``/units/{unit_id}``; ``GET /units/new`` belongs to another
+module, which is included first (module names are included in order).
+"""
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from starlette.responses import Response
+
+from reno_agents.db.models import Unit, User
+from reno_agents.web.deps import DB, has_role, require_roles, unit_for
+from reno_agents.web.templating import render
+from reno_agents.web.unit_view import SECTION_BY_NAME, SECTIONS, build_sections, unit_header
+
+router = APIRouter()
+
+# The unit page is for the people who work on units. Leasing sees the leasing view instead.
+UNIT_ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer", "admin")
+
+
+@router.get("/units/{unit_id}")
+def unit_page(
+    request: Request,
+    user: User = Depends(require_roles(*UNIT_ROLES)),  # before the unit: a 403 never says "exists"
+    unit: Unit = Depends(unit_for),
+    s: Session = DB,
+) -> Response:
+    settings = request.app.state.settings
+    context = build_sections(s, unit, settings, show_errors=has_role(user, "admin"))
+    context.update({"unit": unit_header(s, unit), "sections": SECTIONS})
+    return render(request, "units/page.html", context)
+
+
+@router.get("/units/{unit_id}/_{section}")
+def unit_section(
+    request: Request,
+    section: str,
+    user: User = Depends(require_roles(*UNIT_ROLES)),
+    unit: Unit = Depends(unit_for),
+    s: Session = DB,
+) -> Response:
+    spec = SECTION_BY_NAME.get(section)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    settings = request.app.state.settings
+    context = build_sections(s, unit, settings, [spec.name], show_errors=has_role(user, "admin"))
+    context["unit"] = unit_header(s, unit)
+    return render(request, spec.partial or f"units/_{spec.name}.html", context)

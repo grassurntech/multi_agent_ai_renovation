@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from reno_agents.db.base import lazy_session
 from reno_agents.db.models import (
     Issue,
     IssueEvidence,
@@ -54,6 +55,12 @@ class LoginRequired(Exception):
         self.next_path = next_path
 
 
+# POST routes that spend long on work that needs no lock before they write: a login runs scrypt
+# (~0.14 s) for every attempt, unknown emails included, and an anonymous caller must not be able to
+# hold the write lock with it. Their first write still takes the lock.
+LAZY_POST_PATHS = frozenset({"/login"})
+
+
 def db(request: Request) -> Iterator[Session]:
     """One session per request: commits if the handler returns, rolls back if it raises.
 
@@ -63,7 +70,12 @@ def db(request: Request) -> Iterator[Session]:
     behind a "done" redirect. ``tests/web/test_deps.py`` checks every route.
     """
     factory = request.app.state.factory
-    with factory() as s:
+    # A GET or HEAD only reads: its transaction starts lazily on SQLite, so a slow page never holds
+    # the write lock (every other request starts with BEGIN IMMEDIATE, see db.base.make_engine).
+    lazy = request.method in ("GET", "HEAD") or request.url.path in LAZY_POST_PATHS
+    session = lazy_session(factory) if lazy else factory()
+    with session as s:
+        request.state.db_session = s  # for a dependency that must let go of the lock early
         try:
             yield s
         except BaseException:

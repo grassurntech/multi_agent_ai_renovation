@@ -8,11 +8,13 @@ import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, literal, or_, select, update
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
+from reno_agents.db.base import UtcDateTime
 from reno_agents.db.models import User
+from reno_agents.emailaddr import strict_address
 from reno_agents.passwords import (
     check_password_rule,
     hash_password,
@@ -31,26 +33,43 @@ ROLES: tuple[str, ...] = (
 ADMIN = "admin"
 EMAIL_MAX = 254
 NAME_MAX = 200
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 __all__ = [
     "ROLES",
     "authenticate",
     "create_user",
     "deactivate",
+    "lookup_email",
     "normalize_email",
+    "reactivate",
     "set_password",
     "set_roles",
     "verify_password",
 ]
 
 
-def normalize_email(email: str) -> str:
-    """Trimmed and lowercased; ``ValueError`` if it doesn't look like one address."""
+_LOOKUP = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def lookup_email(email: str) -> str:
+    """Trimmed and lowercased, for finding an existing account (sign-in, password reset).
+
+    Looser than ``normalize_email`` on purpose: an account created before the strict rule keeps
+    working, so a user or the last admin is never locked out by a rule about new addresses.
+    """
     address = email.strip().lower()
-    if len(address) > EMAIL_MAX or not _EMAIL.fullmatch(address):
+    if len(address) > EMAIL_MAX or not _LOOKUP.fullmatch(address):
         raise ValueError("enter a valid email address")
     return address
+
+
+def normalize_email(email: str) -> str:
+    """Trimmed and lowercased; ``ValueError`` unless it is one plain address (``strict_address``:
+    the same rule the outbox applies before it sends)."""
+    try:
+        return strict_address(email.strip().lower())  # lowercase first: look-alikes fold as before
+    except ValueError:
+        raise ValueError("enter a valid email address") from None
 
 
 def _check_roles(roles: Sequence[str]) -> list[str]:
@@ -75,8 +94,22 @@ def _require_admin(s: Session, actor_id: str) -> User:
 
 
 def _other_active_admins(s: Session, user_id: str) -> int:
-    users = s.scalars(select(User).where(User.active.is_(True), User.id != user_id))
-    return sum(1 for u in users if isinstance(u.roles, list) and ADMIN in u.roles)
+    # FOR UPDATE on **every** active user, in id order: two admins removing each other at once
+    # queue on the same first row, so the second sees the first's change and the "never the last
+    # active admin" rule holds on PostgreSQL. SQLite ignores FOR UPDATE; there ``make_engine``
+    # starts the transaction with BEGIN IMMEDIATE (or this select takes the write lock in a lazy
+    # session), so the second request waits for the first one's commit.
+    # ``populate_existing`` refreshes rows already loaded (the actor) after a lock wait.
+    users = s.scalars(
+        select(User)
+        .where(User.active.is_(True))
+        .order_by(User.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return sum(
+        1 for u in users if u.id != user_id and isinstance(u.roles, list) and ADMIN in u.roles
+    )
 
 
 def create_user(
@@ -144,6 +177,16 @@ def deactivate(s: Session, user_id: str, *, actor_id: str) -> None:
     s.flush()
 
 
+def reactivate(s: Session, user_id: str, *, actor_id: str) -> None:
+    """Undo ``deactivate``. Admin only. The password and roles are as they were; the user signs
+    in again (every old session already ended when they were deactivated)."""
+    _require_admin(s, actor_id)
+    user = _get(s, user_id)
+    user.active = True
+    user.session_epoch += 1  # a cookie from before the deactivation never revives
+    s.flush()
+
+
 def authenticate(
     s: Session, email: str, password: str, *, now: datetime, settings: Settings
 ) -> User | None:
@@ -154,12 +197,19 @@ def authenticate(
     ``login_max_failures`` wrong passwords the account locks for ``login_lockout_s``.
     """
     try:
-        address = normalize_email(email)
+        address = lookup_email(email)
     except ValueError:
         verify_password(password, None)
         return None
     user = s.scalar(select(User).where(func.lower(User.email) == address))
-    if user is None or not user.active or not _reserve_attempt(s, user, now, settings):
+    reserved = False
+    if user is not None and user.active:
+        reserved = _reserve_attempt(s, user, now, settings)
+        # Commit now, before the password check: on SQLite the UPDATE took the write lock, and
+        # scrypt (~0.1 s) must not run under it, or anyone who knows one address could queue
+        # every other writer with wrong passwords. The reservation stands either way.
+        s.commit()
+    if user is None or not user.active or not reserved:
         verify_password(password, None)
         return None
     if verify_password(password, user.password_hash):
@@ -172,14 +222,20 @@ def authenticate(
         )
         s.refresh(user, ["failed_logins", "locked_until"])
         if needs_rehash(user.password_hash):
-            user.password_hash = hash_password(password)
+            # Only over the hash that was just verified: a password reset that landed while it was
+            # being checked must not be overwritten with the old password's new hash.
+            s.execute(
+                update(User)
+                .where(User.id == user.id, User.password_hash == user.password_hash)
+                .values(password_hash=hash_password(password))
+                .execution_options(synchronize_session=False)
+            )
+            s.refresh(user, ["password_hash"])
         s.flush()
         return user
-    s.refresh(user, ["failed_logins"])
-    if user.failed_logins >= settings.login_max_failures:
-        user.locked_until = now + timedelta(seconds=settings.login_lockout_s)
-        user.failed_logins = 0  # a fresh count once the lock expires
-    s.flush()
+    # A wrong password needs no further write: the reservation already counted it (and locked the
+    # account if it was the last one).
+    s.refresh(user, ["failed_logins", "locked_until"])
     return None
 
 
@@ -190,17 +246,26 @@ def _reserve_attempt(s: Session, user: User, now: datetime, settings: Settings) 
     parallel guesses can't all slip in before the first failure locks it: at most
     ``login_max_failures`` attempts get a password check per window. Returns False when locked.
 
-    On SQLite this UPDATE takes the database write lock until the request commits, about one
-    scrypt (50-100 ms) later; other writers wait that long. PostgreSQL locks only the row.
+    The caller commits right after (``authenticate`` does), so the lock this UPDATE takes on SQLite
+    is not held across the password hash.
     """
+    # The reservation that uses up the last slot also locks the account, in the same statement,
+    # and starts a fresh count: the reservation is committed on its own, so if anything later
+    # fails (a busy database, a restart mid-hash) the account must still come unlocked by itself.
+    last = User.failed_logins + 1 >= settings.login_max_failures
     result = s.execute(
         update(User)
         .where(
             User.id == user.id,
             or_(User.locked_until.is_(None), User.locked_until <= now),
-            User.failed_logins < settings.login_max_failures,
         )
-        .values(failed_logins=User.failed_logins + 1)
+        .values(
+            failed_logins=case((last, 0), else_=User.failed_logins + 1),
+            locked_until=case(
+                (last, literal(now + timedelta(seconds=settings.login_lockout_s), UtcDateTime())),
+                else_=User.locked_until,  # an expired lock stays on record until a success
+            ),
+        )
         .execution_options(synchronize_session=False)
     )
     return bool(getattr(result, "rowcount", 0))

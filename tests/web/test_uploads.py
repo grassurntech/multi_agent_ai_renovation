@@ -541,3 +541,59 @@ def test_a_part_with_endless_headers_is_refused(
     junk = f"--{CONTENT_TYPE.split('=')[1]}\r\nX-Junk: ".encode() + b"a" * (64 * 1024)
     res = asgi_post(app, client, f"/units/{unit_id}/media", [junk, junk], csrf=csrf(client))
     assert res.status == 422
+
+
+# --- the stage gate (M3) and the per-unit limit (H2) ---------------------------------------------
+
+
+@pytest.mark.parametrize("phase", ["before", "progress", "after"])
+def test_nothing_can_be_added_once_qa_has_passed(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], phase: str
+) -> None:
+    with factory() as s:
+        unit = Unit(code="U-UP-LEASE", label="Ready", stage="ready_to_lease")
+        s.add(unit)
+        s.commit()
+        ready = unit.id
+    login_as("field_inspector")
+    resp = post_upload(client, ready, [("late.jpg", jpeg(3))], csrf=csrf(client), phase=phase)
+    assert resp.status_code == 409
+    assert "QA has already passed" in resp.text
+    assert _count(factory) == 0
+    page = client.get(f"/upload?unit_id={ready}")
+    assert page.status_code == 200
+    assert "QA has already passed" in page.text and 'id="upload-form"' not in page.text
+    assert "upload.js" not in page.text
+
+
+@pytest.mark.parametrize("stage", ["in_progress", "complete", "qa_review"])
+def test_media_is_still_accepted_while_qa_may_ask_for_more_evidence(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], stage: str
+) -> None:
+    with factory() as s:
+        unit = Unit(code="U-UP-OPEN", label="Open", stage=stage)
+        s.add(unit)
+        s.commit()
+        open_id = unit.id
+    login_as("pm")
+    resp = post_upload(client, open_id, [("after.jpg", jpeg(4))], csrf=csrf(client), phase="after")
+    assert resp.status_code == 200 and _count(factory) == 1
+
+
+def test_a_unit_phase_stops_taking_new_files_at_the_limit(
+    client: TestClient, app: FastAPI, login_as: LoginAs, unit_id: str,
+    factory: sessionmaker[Session],
+) -> None:  # fmt: skip
+    _limits(app, max_media_per_unit_phase=2)
+    login_as("field_inspector")
+    resp = post_upload(
+        client, unit_id, [(f"p{i}.jpg", jpeg(10 + i)) for i in range(3)], csrf=csrf(client)
+    )
+    assert resp.status_code == 200  # two stored, one refused: the batch continues
+    assert resp.text.count('data-state="stored"') == 2
+    assert "the most it can hold" in resp.text
+    assert _count(factory) == 2
+    again = post_upload(client, unit_id, [("p0.jpg", jpeg(10))], csrf=csrf(client))
+    assert 'data-state="duplicate"' in again.text  # a retry of a stored file is not "new"
+    after = post_upload(client, unit_id, [("a.jpg", jpeg(99))], csrf=csrf(client), phase="after")
+    assert 'data-state="stored"' in after.text  # the limit counts each phase on its own

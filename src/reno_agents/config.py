@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 from zoneinfo import available_timezones
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -41,9 +41,9 @@ def _strong_secret(value: str, min_chars: int) -> bool:
 def _strict_date(value: Any) -> Any:
     """Accept only ``YYYY-MM-DD`` text or a ``date``: never an epoch number or a datetime."""
     if isinstance(value, datetime) or not isinstance(value, (str, date)):
-        raise ValueError(f"holidays must be dates written YYYY-MM-DD, got {value!r}")
+        raise ValueError("holidays must be dates written YYYY-MM-DD")
     if isinstance(value, str) and not _ISO_DATE.fullmatch(value):
-        raise ValueError(f"holidays must be dates written YYYY-MM-DD, got {value!r}")
+        raise ValueError("holidays must be dates written YYYY-MM-DD")
     return value
 
 
@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     model_image_max_px: int = Field(default=1600, gt=0)
     batch_max_items: int = Field(default=20, gt=0)
     batch_max_mb: int = Field(default=15, gt=0)
+    # Cost limits (a run's model calls and memory grow with what a unit holds). The media per
+    # phase of one unit is the limit uploads enforce, and it bounds a run's calls: every batch
+    # holds at least one file, so an assessment makes at most that many and QA at most twice that.
+    # ``max_batches_per_run`` is a backstop at exactly that ceiling; lowering it means a unit can
+    # be accepted at upload and then refused at run time until it is raised again (media cannot
+    # be deleted).
+    max_media_per_unit_phase: int = Field(default=200, gt=0)
+    max_batches_per_run: int = Field(default=400, gt=0)
     job_max_attempts: int = Field(default=3, gt=0)
     job_stale_after_s: int = Field(default=900, gt=0)
     daily_run_hour: int = Field(default=7, ge=0, le=23)
@@ -98,6 +106,7 @@ class Settings(BaseSettings):
     app_env: Literal["dev", "prod"] = "dev"
     secret_key: SecretStr = SecretStr(DEFAULT_SECRET_KEY)
     public_url: str = "http://localhost:8000"
+    web_host: str | None = None  # None: 0.0.0.0 in prod, 127.0.0.1 (loopback) in dev
     timezone: str = "UTC"
     session_max_age_s: int = Field(default=43200, gt=0)
     login_max_failures: int = Field(default=5, gt=0)
@@ -130,7 +139,11 @@ class Settings(BaseSettings):
         Every process (web, worker, migrations, CLI) connects through this, so they share one
         database whatever directory they start in. Other URLs are returned unchanged.
         """
-        url = make_url(self.database_url)
+        try:
+            url = make_url(self.database_url)
+        except Exception:
+            # The text may hold a password: say which variable, not what it says.
+            raise SettingsError("RENO_DATABASE_URL: not a valid database URL") from None
         if url.get_backend_name() != "sqlite" or not url.database:
             return self.database_url
         if url.database == ":memory:" or url.database.startswith("file:"):
@@ -159,6 +172,8 @@ class Settings(BaseSettings):
         "model_image_max_px",
         "batch_max_items",
         "batch_max_mb",
+        "max_media_per_unit_phase",
+        "max_batches_per_run",
         "job_max_attempts",
         "job_stale_after_s",
         "daily_run_hour",
@@ -197,11 +212,17 @@ class Settings(BaseSettings):
     @classmethod
     def _check_timezone(cls, value: str) -> str:
         if value not in _known_timezones():
-            raise ValueError(f"unknown time zone {value!r}; use an IANA name such as UTC")
+            raise ValueError("unknown time zone; use an IANA name such as UTC")
         return value
 
     @field_validator(
-        "smtp_host", "smtp_user", "smtp_password", "cron_token", "gcs_bucket", mode="before"
+        "smtp_host",
+        "smtp_user",
+        "smtp_password",
+        "cron_token",
+        "gcs_bucket",
+        "web_host",
+        mode="before",
     )
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:
@@ -210,7 +231,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("smtp_from", "smtp_host", "smtp_user", "public_url", "gcs_bucket")
+    @field_validator("smtp_from", "smtp_host", "smtp_user", "public_url", "gcs_bucket", "web_host")
     @classmethod
     def _one_line(cls, value: str | None) -> str | None:
         if value is not None and any(ord(c) < 32 or ord(c) == 127 for c in value):
@@ -221,7 +242,9 @@ class Settings(BaseSettings):
     def _check_cross_fields(self) -> Self:
         if self.app_env == "prod":
             key = self.secret_key.get_secret_value()
-            if DEFAULT_SECRET_KEY in key or not _strong_secret(key, MIN_PROD_SECRET_CHARS):
+            if DEFAULT_SECRET_KEY in key.casefold() or not _strong_secret(
+                key, MIN_PROD_SECRET_CHARS
+            ):
                 raise ValueError(
                     "secret_key: RENO_SECRET_KEY must be set to a random value of at least "
                     f"{MIN_PROD_SECRET_CHARS} characters when RENO_APP_ENV=prod"
@@ -245,11 +268,38 @@ class Settings(BaseSettings):
             raise ValueError("at least one workday is required")
         bad = sorted(d for d in value if not 0 <= d <= 6)
         if bad:
-            raise ValueError(f"workdays must be 0 (Mon) to 6 (Sun), got {bad}")
+            raise ValueError("workdays must be 0 (Mon) to 6 (Sun)")
         return value
+
+
+class SettingsError(ValueError):
+    """The settings in the environment are invalid. The message names each variable and the
+    reason, never a value: a value can be a secret (the session key, the SMTP password, a
+    database URL), and a pydantic error prints the whole input."""
+
+
+def settings_problems(exc: ValidationError, prefix: str = "") -> str:
+    """``FIELD: reason`` for each problem, never the offending value (it may be a secret)."""
+    problems = []
+    for err in exc.errors(include_input=False, include_url=False, include_context=False):
+        field = ".".join(str(part) for part in err["loc"])
+        reason = " ".join(str(err["msg"]).removeprefix("Value error, ").split())
+        if not field:  # a cross-field check: its message names the variables itself
+            problems.append(reason)
+            continue
+        problems.append(f"{prefix}{field.upper() if prefix else field}: {reason}")
+    return "; ".join(problems)
 
 
 @lru_cache
 def get_settings() -> Settings:
-    """Return the process-wide settings, read once."""
-    return Settings()
+    """Return the process-wide settings, read once.
+
+    Raises ``SettingsError`` (variable names and reasons only) for invalid settings, so no entry
+    point can print a secret as part of a start-up traceback.
+    """
+    try:
+        return Settings()
+    except ValidationError as exc:
+        problems = settings_problems(exc, "RENO_")
+    raise SettingsError(problems) from None  # outside the except: no chained error holds the input

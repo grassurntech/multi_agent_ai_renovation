@@ -9,6 +9,20 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net"}
+# Names that can never belong to anyone (RFC 2606 reserved top-level names, and subdomains of the
+# example domains): hostile-address test data uses them, so it needs no real person's address.
+RESERVED_LAST_LABELS = {"example", "test", "invalid", "localhost"}
+
+
+def is_synthetic_domain(domain: str) -> bool:
+    domain = domain.lower()
+    return (
+        domain in ALLOWED_EMAIL_DOMAINS
+        or domain.rsplit(".", 1)[-1] in RESERVED_LAST_LABELS
+        or any(domain.endswith("." + d) for d in ALLOWED_EMAIL_DOMAINS)
+    )
+
+
 # The project's own org domain: every commit author address uses it and history cannot be rewritten.
 PROJECT_ORG_EMAIL_DOMAINS = {"grassurntech.com"}
 # The commit-author check applies to the upstream repository only: CI sets this to 1 there, so a
@@ -39,7 +53,7 @@ def test_no_real_email_addresses() -> None:
         (f.name, m.group(0))
         for f in tracked_text_files()
         for m in email.finditer(f.read_text(errors="ignore"))
-        if m.group(1).lower() not in ALLOWED_EMAIL_DOMAINS
+        if not is_synthetic_domain(m.group(1))
     ]
     assert offenders == []
 

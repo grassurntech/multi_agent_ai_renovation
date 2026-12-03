@@ -12,7 +12,8 @@ commit sends nothing (TD-015) and no recipient sees the others' addresses (TD-01
 3. **Record.** ``sent``; or back off ``60·2^(n-1)`` s (at most an hour) after the n-th failed
    attempt; or ``failed``. A permanent message-level failure (a 5xx refusal of one address, bad
    content) fails the row after ``settings.outbox_max_attempts``. Anything else (connection
-   refused, timeout, authentication, or a temporary 4xx reply such as greylisting or throttling)
+   refused, timeout, a TLS or certificate failure, authentication, or a temporary 4xx reply such
+   as greylisting or throttling)
    fails it only after the row is also ``GIVE_UP_AFTER_S`` old, so an SMTP outage of several hours
    loses nothing (Review Focus 5).
 
@@ -27,6 +28,8 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import ssl
+import time
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -41,6 +44,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id, utcnow
 from reno_agents.db.models import Outbox
+from reno_agents.emailaddr import strict_address
 from reno_agents.notify.base import Notifier
 
 log = logging.getLogger(__name__)
@@ -52,6 +56,7 @@ MAX_PAUSE_S = 15 * 60
 CLAIM_LEASE_S = 600  # well over the SMTP timeout: a live send always finishes inside it
 MAX_SUBJECT_CHARS = 200
 MAX_ERROR_CHARS = 500
+STEP_BUDGET_S = 60.0  # no new send starts after this long into one outbox step
 MAX_ADDRESS_CHARS = 254
 NO_SUBJECT = "(no subject)"
 # Characters that would let one address field name a second recipient or a display name.
@@ -83,25 +88,18 @@ def one_line(text: str) -> str:
 
 
 def check_address(raw: str) -> str:
-    """One bare address (``name@domain``), stripped. Raises ``ValueError`` for anything else.
+    """One plain address (``name@domain``), stripped. Raises ``ValueError`` for anything else.
 
-    Display names, lists and any whitespace or control character are refused, so an address can
-    never smuggle in a header or a second recipient.
+    Display names, lists, encoded words, group syntax and any whitespace or control character are
+    refused (``emailaddr.strict_address``), so an address can never smuggle in a header or a
+    second recipient, and the mail library reads back exactly the address that was validated.
     """
     if not isinstance(raw, str):
         raise TypeError("a recipient address must be a string")
-    addr = raw.strip()
-    local, at, domain = addr.rpartition("@")
-    if (
-        not at
-        or not local
-        or not domain
-        or not addr.isascii()  # no SMTPUTF8: a non-ASCII address could never be delivered
-        or len(addr) > MAX_ADDRESS_CHARS
-        or any(unicodedata.category(ch)[0] in "CZ" or ch in _ADDRESS_FORBIDDEN for ch in addr)
-    ):
-        raise ValueError("invalid recipient address")
-    return addr
+    try:
+        return strict_address(raw)
+    except ValueError:
+        raise ValueError("invalid recipient address") from None
 
 
 def queue_message(
@@ -233,7 +231,10 @@ def send_outbox(
             )
         )
     sent = 0
+    started = time.monotonic()
     for outbox_id in ids:
+        if time.monotonic() - started > STEP_BUDGET_S:
+            break  # a slow server must not keep the worker from its jobs: the rest wait a tick
         outcome = _send_one(factory, notifier, outbox_id, now=now, settings=settings)
         if outcome is _Outcome.SENT:
             sent += 1
@@ -281,7 +282,7 @@ def _send_one(
         try:
             notifier.send(list(to), subject, body)
         except Exception as exc:
-            message_level = isinstance(exc, _MESSAGE_ERRORS)
+            message_level = _is_message_level(exc)
             permanent = message_level and not _is_temporary(exc)
             final = attempts >= settings.outbox_max_attempts and (
                 permanent or now - created_at >= timedelta(seconds=GIVE_UP_AFTER_S)
@@ -305,6 +306,12 @@ def _send_one(
         _record(s, outbox_id, attempts, {"status": "sent", "sent_at": now, "last_error": None})
         log.info("outbox id=%s sent attempt=%d", outbox_id, attempts)
         return _Outcome.SENT
+
+
+def _is_message_level(exc: Exception) -> bool:
+    """The failure is about this one message. No TLS failure is, although a refused certificate
+    (``ssl.SSLCertVerificationError``) is also a ``ValueError``."""
+    return isinstance(exc, _MESSAGE_ERRORS) and not isinstance(exc, ssl.SSLError)
 
 
 def _is_temporary(exc: Exception) -> bool:

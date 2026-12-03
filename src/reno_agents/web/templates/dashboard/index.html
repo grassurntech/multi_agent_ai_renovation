@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Portfolio{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
+{% block content %}
+<h1>Portfolio</h1>
+
+<section aria-labelledby="h-stages">
+  <h2 id="h-stages" class="visually-hidden">Units by stage</h2>
+  <ul class="stat-grid">
+    {% for key, title, count in stage_counts %}
+    <li><a class="stat{% if filters.stage == key %} is-active{% endif %}" href="/?stage={{ key }}" data-stage="{{ key }}" data-count="{{ count }}">
+      <span class="stat-n">{{ count }}</span>
+      <span class="stat-label">{{ title }}</span>
+    </a></li>
+    {% endfor %}
+  </ul>
+</section>
+
+<div class="dash-grid">
+  <section class="card" aria-labelledby="h-budget">
+    <h2 id="h-budget">In progress</h2>
+    <dl class="figures">
+      <div><dt>Approved</dt><dd data-budget="approved">{{ budget.approved }}</dd></div>
+      <div><dt>Spent</dt><dd data-budget="spent">{{ budget.spent }}</dd></div>
+      <div><dt>Projected</dt><dd data-budget="projected">{{ budget.projected }}</dd></div>
+    </dl>
+    <p class="muted">At risk: <a href="/?at_risk=1" data-at-risk="{{ at_risk_count }}">{{ at_risk_count }} unit{{ "" if at_risk_count == 1 else "s" }}</a></p>
+  </section>
+
+  <section class="card" aria-labelledby="h-pending">
+    <h2 id="h-pending">Waiting on a decision</h2>
+    <dl class="figures">
+      <div><dt>Approvals</dt><dd>{{ pending.approvals }}</dd></div>
+      <div><dt>Draft POs</dt><dd>{{ pending.draft_pos }}</dd></div>
+      <div><dt>QA reviews</dt><dd>{{ pending.qa_reviews }}</dd></div>
+    </dl>
+    {% if completed_yesterday %}
+    <p class="muted">Completed yesterday: {{ completed_yesterday|join(", ") }}</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card" aria-labelledby="h-summary">
+  <h2 id="h-summary">Latest daily summary{% if summary %} <span class="muted">· {{ summary.run_date }}</span>{% endif %}</h2>
+  {% if summary %}
+  <pre class="summary">{{ summary.body }}</pre>
+  {% else %}
+  <p class="muted">No daily summary yet. The first one is written after the next daily run.</p>
+  {% endif %}
+</section>
+
+<section aria-labelledby="h-units" class="units-list">
+  <h2 id="h-units">Units</h2>
+  <form class="filters" method="get" action="/">
+    <div class="field">
+      <label for="f-stage">Stage</label>
+      <select id="f-stage" name="stage">
+        <option value="">All stages</option>
+        {% for key, title in stages %}
+        <option value="{{ key }}"{% if filters.stage == key %} selected{% endif %}>{{ title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-pm">PM</label>
+      <select id="f-pm" name="pm">
+        <option value="">Any PM</option>
+        <option value="{{ unassigned }}"{% if filters.pm == unassigned %} selected{% endif %}>No PM assigned</option>
+        {% for uid, name in pm_options %}
+        <option value="{{ uid }}"{% if filters.pm == uid %} selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field field-check">
+      <label for="f-risk"><input id="f-risk" type="checkbox" name="at_risk" value="1"{% if filters.at_risk %} checked{% endif %}> At risk only</label>
+    </div>
+    <div class="filter-actions">
+      <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+      <a class="btn btn-ghost btn-sm" href="/">Clear</a>
+    </div>
+  </form>
+
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Code</th><th scope="col">Label</th><th scope="col">Stage</th><th scope="col">PM</th><th scope="col">Risks</th></tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr data-unit-code="{{ row.code }}">
+          <td data-label="Code"><a href="/units/{{ row.id }}">{{ row.code }}</a></td>
+          <td data-label="Label">{{ row.label }}</td>
+          <td data-label="Stage"><span class="badge stage-{{ row.stage }}">{{ row.stage_label }}</span></td>
+          <td data-label="PM">{{ row.pm_name or "—" }}</td>
+          <td data-label="Risks">{% for risk in row.risks %}<span class="tag warn">{{ risk }}</span> {% else %}—{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No units match.</p>
+  {% endif %}
+  {% include "units/_pager.html" %}
+</section>
+{% endblock %}

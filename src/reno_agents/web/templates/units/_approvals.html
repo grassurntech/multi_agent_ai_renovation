@@ -1,0 +1,26 @@
+<section class="card unit-section" id="sec-approvals" aria-labelledby="h-approvals">
+  <h2 id="h-approvals">Approvals</h2>
+  {% if approval_rows %}
+  <div class="table-wrap">
+    <table class="data-table stack-table">
+      <thead>
+        <tr><th scope="col">Kind</th><th scope="col" class="num">Total</th><th scope="col">Decision</th><th scope="col">By</th><th scope="col">Note</th></tr>
+      </thead>
+      <tbody>
+        {% for a in approval_rows %}
+        <tr>
+          <td data-label="Kind">{{ a.kind }}</td>
+          <td data-label="Total" class="num">{{ a.total }}{% if a.original_total %} <span class="muted">(was {{ a.original_total }})</span>{% endif %}</td>
+          <td data-label="Decision"><span class="tag{% if a.decision == "pending" %} warn{% elif a.decision == "rejected" %} danger{% else %} teal{% endif %}">{{ a.decision }}</span>{% if a.decided_at != "—" %} <span class="muted small">{{ a.decided_at }}</span>{% endif %}</td>
+          <td data-label="By">{% if a.decided_by %}{{ a.decided_by }}{% elif a.requested_by %}asked by {{ a.requested_by }}{% else %}—{% endif %}</td>
+          <td data-label="Note">{{ a.note or "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if approvals_pending %}<p><a href="/approvals">Open the approvals inbox</a></p>{% endif %}
+  {% else %}
+  <p class="muted">No approvals yet.</p>
+  {% endif %}
+</section>

@@ -14,9 +14,9 @@ split unless it alone is over a limit; then each part keeps a share of its ``bef
 whose room has no media, go in the first batch, with any media that has no room or whose room
 has no rows. If that media cannot share a batch it gets a batch of its own with every row, so it
 is never dropped. Such a batch has no room context, so its answers only fill gaps: they never
-outrank a verifiable answer from a room's batch. The model is called once per batch,
-sequentially. A unit that fits one batch gets
-exactly the unbatched message (``qa_message``).
+outrank a verifiable answer from a room's batch, and among themselves the worst wins. The model
+is called once per batch, sequentially. A unit that fits one batch gets exactly the unbatched
+message (``qa_message``).
 
 Every answer is **reconciled** against the records before anything is stored, which is the
 security boundary against text inside a photo that tries to steer the model:
@@ -26,6 +26,8 @@ security boundary against text inside a photo that tries to steer the model:
   ``not_verifiable``;
 - a photo result is kept only for an issue of that batch; the first wins; a missing one is
   ``None`` (not verifiable);
+- a verdict, photo result or summary counts only from a call that carried ``after`` media able to
+  show it (media of the row's room, or media with no room), whatever the model claimed;
 - when a line or issue sits in several batches (a split room), a verifiable answer beats "not
   verifiable" and the worst one wins (``missing`` over ``partial`` over ``installed_mismatch``
   over ``done_different_item`` over ``done_as_specified``; ``False`` over ``True``), so the
@@ -65,11 +67,14 @@ from reno_agents.calc.schedule import ScheduleTask, WorkCalendar, build_schedule
 from reno_agents.config import Settings
 from reno_agents.db.base import new_id
 from reno_agents.db.models import (
+    Activity,
+    Approval,
     Baseline,
     CostEntry,
     Issue,
     Job,
     Media,
+    PurchaseOrder,
     QaReport,
     ScopeLine,
     StageEvent,
@@ -78,12 +83,13 @@ from reno_agents.db.models import (
     User,
 )
 from reno_agents.domain.enums import Event, LineVerdict, QaResult, Stage
+from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import InvalidTransition, transition
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.jobs.queue import enqueue
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
-from reno_agents.media.adapter import media_parts
+from reno_agents.media.adapter import media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
@@ -144,7 +150,6 @@ _BLANK_GLYPHS = frozenset("\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 log = logging.getLogger(__name__)
 
 V = TypeVar("V")
-_Fits = Callable[[Sequence[Media]], bool]
 
 
 class QaChanged(InvalidTransition):
@@ -285,7 +290,7 @@ def _batch_message(
         ("before", "BEFORE media: photos and videos taken before the work."),
         ("after", "AFTER media: photos and videos taken after the work."),
     ):
-        chunks = [parts[m.id] for m in batch.media if m.phase == phase]
+        chunks = [parts[m.id] for m in batch.media if m.phase == phase and m.id in parts]
         message.append(types.Part.from_text(text=heading if chunks else f"{heading} None."))
         message.extend(p for chunk in chunks for p in chunk)
     return message
@@ -346,15 +351,29 @@ def _room_key(room: str | None) -> str | None:
     return normalize_room(room)
 
 
+def _row_room(room: str | None) -> str:
+    """The room whose ``after`` media a row is judged on. A change line stored before migration
+    0003 has no room: like ``mark_work_complete``, it is judged on ``Other``."""
+    return _room_key(room) or "Other"
+
+
+def _judgeable(
+    ids: Iterable[str], rooms: Mapping[str, str], after_rooms: set[str | None]
+) -> list[str]:
+    """The rows of one call that it can judge, given the rooms of the after media it carried
+    (``None``: media with no room, which may show any row)."""
+    return [i for i in ids if None in after_rooms or rooms[i] in after_rooms]
+
+
 def _plan_batches(
     rec: _Records, media: Sequence[Media], sizes: Mapping[str, int], settings: Settings
 ) -> list[_Batch]:
     """Pack the rooms' rows and media into batches (see the module docstring)."""
     max_items, max_bytes = settings.batch_max_items, settings.batch_max_mb * MB
-    line_rooms = {line.id: _room_key(rec.line_room(line)) for line in rec.lines}
-    issue_rooms = {issue.id: _room_key(issue.room) for issue in rec.issues}
+    line_rooms = {line.id: _row_room(rec.line_room(line)) for line in rec.lines}
+    issue_rooms = {issue.id: _row_room(issue.room) for issue in rec.issues}
     media_rooms = {m.id: _room_key(m.room) for m in media}
-    row_rooms = [r for r in dict.fromkeys([*line_rooms.values(), *issue_rooms.values()]) if r]
+    row_rooms = list(dict.fromkeys([*line_rooms.values(), *issue_rooms.values()]))
     rooms = [r for r in row_rooms if r in set(media_rooms.values())]
 
     def group(key: str | None) -> str | None:
@@ -375,7 +394,7 @@ def _plan_batches(
     open_batch: _Batch | None = None  # the last batch, while more rooms may join it
     stray = _Batch()  # rows with no media to go with them: they join the first batch
     for g in groups.values():
-        chunks = _chunks(g.media, fits)
+        chunks = room_chunks(g.media, fits)
         if not chunks:
             stray.line_ids += g.line_ids
             stray.issue_ids += g.issue_ids
@@ -402,37 +421,6 @@ def _plan_batches(
         b.issue_ids.sort(key=[issue.id for issue in rec.issues].index)
         b.media.sort(key=lambda m: (m.phase != "before", m.created_at, m.id))
     return kept
-
-
-def _chunks(media: Sequence[Media], fits: _Fits) -> list[list[Media]]:
-    """A room's media in as few parts as fit, each part keeping a share of the ``before`` and of
-    the ``after`` media so it can still compare them. One item over the limits gets its own part.
-    """
-    if not media:
-        return []
-    if fits(media):
-        return [list(media)]
-    before = [m for m in media if m.phase == "before"]
-    after = [m for m in media if m.phase != "before"]
-    for n in range(2, max(len(before), len(after)) + 1):
-        parts = [_share(before, n, i) + _share(after, n, i) for i in range(n)]
-        if all(fits(p) or len(p) == 1 for p in parts):
-            return parts
-    out: list[list[Media]] = []  # the limits are tiny: fill parts in order instead
-    for m in media:
-        if out and fits([*out[-1], m]):
-            out[-1].append(m)
-        else:
-            out.append([m])
-    return out
-
-
-def _share(items: Sequence[Media], n: int, i: int) -> list[Media]:
-    """Part ``i`` of ``n`` of ``items``. With fewer items than parts, every part still gets one
-    (so a part never lacks all its before, or all its after, media)."""
-    if len(items) < n:
-        return [items[i * len(items) // n]] if items else []
-    return list(items[len(items) * i // n : len(items) * (i + 1) // n])
 
 
 def _inline_bytes(parts: Iterable[types.Part]) -> int:
@@ -480,17 +468,50 @@ def run_qa(
     )
 
     model = settings.qa_model
-    parts = _media(s, store, [*rec.before, *rec.after], model=model, settings=settings)
-    if not any(m.id in parts for m in rec.after):
+    # Cost limits that can be judged before any media is decoded: the files per phase, and the
+    # fewest batches that many files could possibly make.
+    for phase, held in (("before", len(rec.before)), ("after", len(rec.after))):
+        if held > settings.max_media_per_unit_phase:  # only data written around the upload limit
+            raise RunTooLarge(
+                f"this unit has {held} {phase} files, over the limit of "
+                f"{settings.max_media_per_unit_phase} (an admin can raise "
+                "RENO_MAX_MEDIA_PER_UNIT_PHASE)"
+            )
+    fewest = -(-(len(rec.before) + len(rec.after)) // settings.batch_max_items)
+    if fewest > settings.max_batches_per_run:
+        raise RunTooLarge(
+            f"this unit's media needs at least {fewest} QA model batches, over the limit of "
+            f"{settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN)"
+        )
+    # First pass: how big is each readable item as model parts? One item is held at a time and
+    # released, so memory does not grow with the unit's media; the parts are built again, a batch
+    # at a time, when that batch is sent.
+    sizes: dict[str, int] = {}
+    for m in (*rec.before, *rec.after):
+        built = _media(s, store, [m], model=model, settings=settings)
+        if m.id in built:
+            sizes[m.id] = _inline_bytes(built[m.id])
+        del built
+    if not any(m.id in sizes for m in rec.after):
         raise ValueError("no usable after media")
-    usable = [m for m in (*rec.before, *rec.after) if m.id in parts]
-    sizes = {m.id: _inline_bytes(parts[m.id]) for m in usable}
+    usable = [m for m in (*rec.before, *rec.after) if m.id in sizes]
     batches = _plan_batches(rec, usable, sizes, settings)
-    requests = [
-        _batch_message(rec, b, parts, ref=ref, number=n, total=len(batches))
-        for n, b in enumerate(batches, start=1)
-    ]
-    answers = asyncio.run(_ask(model, requests))
+    if len(batches) > settings.max_batches_per_run:  # a cost limit, checked before any model call
+        raise RunTooLarge(
+            f"this unit's media needs {len(batches)} QA model batches, over the limit of "
+            f"{settings.max_batches_per_run} per run "
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
+        )
+    answers, shown = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
+    # Rooms that have after media on record, none of which reached the model (unreadable, or gone
+    # between the two passes): nothing in them can count as verified, whatever the model said.
+    reached = set().union(*shown)
+    unseen = {_room_key(m.room) for m in rec.after} - {
+        _room_key(m.room) for m in rec.after if m.id in reached
+    }
+    line_rooms = {line.id: _row_room(rec.line_room(line)) for line in rec.lines}
+    issue_rooms = {issue.id: _row_room(issue.room) for issue in rec.issues}
 
     # --- reconcile: concrete collections only (TD-003), every id from the records ---
     line_ids = [line.id for line in rec.lines]
@@ -501,23 +522,40 @@ def run_qa(
     photo_notes: dict[str, str] = {}
     weak_lines: set[str] = set()
     weak_photos: set[str] = set()
-    for batch, answer in zip(batches, answers, strict=True):
+    summaries: list[str] = []
+    for batch, answer, sent in zip(batches, answers, shown, strict=True):
+        # A call can only judge a row it had after media for: the row's room, or media with no
+        # room. A part of a split room, or a batch of spare files, may hold ``before`` media only.
+        after_rooms = {
+            _room_key(m.room) for m in batch.media if m.phase == "after" and m.id in sent
+        }
+        if after_rooms:
+            summaries.append(answer.summary)
         got, notes = _first_by_id(
-            ((v.line_id, v.verdict, v.note) for v in answer.lines), batch.line_ids
+            ((v.line_id, v.verdict, v.note) for v in answer.lines),
+            _judgeable(batch.line_ids, line_rooms, after_rooms),
         )
         _keep_worst(
             said, line_notes, weak_lines, got, notes, _VERDICT_RANK.__getitem__, batch.supporting
         )
         got_photos, notes = _first_by_id(
-            ((p.issue_id, p.resolved_as_planned, p.note) for p in answer.photos), batch.issue_ids
+            ((p.issue_id, p.resolved_as_planned, p.note) for p in answer.photos),
+            _judgeable(batch.issue_ids, issue_rooms, after_rooms),
         )
         _keep_worst(
             photos_said, photo_notes, weak_photos, got_photos, notes, _photo_rank, batch.supporting
         )
+    blind_lines = {i for i, room in line_rooms.items() if room in unseen}
+    blind_issues = {i for i, room in issue_rooms.items() if room in unseen}
     verdicts: dict[str, LineVerdict] = {
-        i: said.get(i, LineVerdict.NOT_VERIFIABLE) for i in line_ids
+        i: LineVerdict.NOT_VERIFIABLE
+        if i in blind_lines
+        else said.get(i, LineVerdict.NOT_VERIFIABLE)
+        for i in line_ids
     }
-    photo_results: dict[str, bool | None] = {i: photos_said.get(i) for i in issue_ids}
+    photo_results: dict[str, bool | None] = {
+        i: None if i in blind_issues else photos_said.get(i) for i in issue_ids
+    }
     approved_costs = {line.id: line.total for line in rec.lines}
     recorded_swaps = frozenset(
         line.id
@@ -537,7 +575,7 @@ def run_qa(
     judged = {
         ln.line_id: ln.verdict for ln in judge_lines(approved_costs, verdicts, recorded_swaps)
     }
-    summary = " ".join(t for t in (_text(a.summary, SUMMARY_MAX) for a in answers) if t)
+    summary = " ".join(t for t in (_text(text, SUMMARY_MAX) for text in summaries) if t)
 
     # --- writes start here. apply_event locks the unit row and re-checks the stored stage. ---
     apply_event(s, unit_id, Event.QA_RUN, actor_id=None)
@@ -584,12 +622,27 @@ def run_qa(
     return report
 
 
-async def _ask(model: str, requests: list[list[types.Part]]) -> list[QaAgentOutput]:
-    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit.
-    return [
-        await run_with_retry(lambda: build_qa_agent(model), parts, QaAgentOutput)
-        for parts in requests
-    ]
+async def _ask(
+    s: Session,
+    store: MediaStore,
+    model: str,
+    settings: Settings,
+    rec: _Records,
+    batches: list[_Batch],
+    ref: Reference,
+) -> tuple[list[QaAgentOutput], list[set[str]]]:
+    """One answer per batch, and per batch the ids of the media in that call. Sequential on
+    purpose: one unit's batches shouldn't burst a provider's rate limit, and only one batch of
+    media is held as model parts at a time."""
+    out: list[QaAgentOutput] = []
+    shown: list[set[str]] = []
+    for n, batch in enumerate(batches, start=1):
+        parts = _media(s, store, batch.media, model=model, settings=settings)
+        shown.append(set(parts))
+        message = _batch_message(rec, batch, parts, ref=ref, number=n, total=len(batches))
+        del parts
+        out.append(await run_with_retry(lambda: build_qa_agent(model), message, QaAgentOutput))
+    return out, shown
 
 
 def _photo_rank(value: bool | None) -> int:
@@ -607,15 +660,17 @@ def _keep_worst(
 ) -> None:
     """Merge one batch's answers: a new id is kept; a repeated one only if it ranks higher.
 
-    A supporting batch (media no room could claim) only fills gaps: its answer is kept when
-    nothing verifiable is there yet, and marked ``weak``. A room batch's verifiable answer then
-    replaces a weak one, whatever its rank.
+    A supporting batch (media no room could claim) only fills gaps: its answer is kept when no
+    room batch has given a verifiable one, and marked ``weak``. Between supporting batches the
+    higher rank wins, like between room batches. A room batch's verifiable answer replaces a weak
+    one, whatever its rank.
     """
     for key, value in got.items():
         if key not in values:
             take = True
         elif supporting:
-            take = rank(values[key]) == 0 and rank(value) > 0
+            fills = rank(values[key]) == 0 and rank(value) > 0
+            take = fills or (key in weak and rank(value) > rank(values[key]))
         elif key in weak:
             take = rank(value) > 0
         else:
@@ -774,7 +829,8 @@ def request_qa_rerun(s: Session, unit_id: str, *, actor_id: str) -> Job:
 
 
 def _locked_unit(s: Session, unit_id: str) -> Unit:
-    """The unit row, locked (``SELECT … FOR UPDATE`` where supported) and re-read."""
+    """The unit row, locked (``SELECT … FOR UPDATE``; SQLite takes its write lock instead, see
+    ``db.base.make_engine``) and re-read."""
     unit = (
         s.scalars(
             select(Unit)
@@ -809,17 +865,53 @@ def _require_reviewer(s: Session, unit: Unit, reviewer_id: str) -> User:
         or QA_REVIEWER_ROLE not in user.roles
     ):
         raise PermissionError("only an active QA reviewer can decide QA")
-    completed_by = {
-        e.actor_user_id
-        for e in s.scalars(
-            select(StageEvent).where(
-                StageEvent.unit_id == unit.id, StageEvent.event == Event.WORK_COMPLETED.value
-            )
-        )
-    }
-    if user.id == unit.pm_user_id or user.id in completed_by:
+    if user.id == unit.pm_user_id or user.id in acted_as_pm(s, unit.id):
         raise PermissionError("the unit's PM cannot review its QA")
     return user
+
+
+# The stage events only a unit's PM causes: submitting the scope, signing the first PO, completing.
+_PM_EVENTS = (Event.SCOPE_SUBMITTED, Event.FIRST_PO_SIGNED, Event.WORK_COMPLETED)
+_PM_ACTIVITY = ("task_status_set", "installed_item_set", "procurement_line_linked")
+
+
+def acted_as_pm(s: Session, unit_id: str) -> set[str]:
+    """Who ran this unit's work as its PM, whoever the unit names as PM (it may name none): the
+    people behind the PM-only stage events, signed POs and change requests. QA must be someone
+    else (separation of duties)."""
+    actors: set[str | None] = set(
+        s.scalars(
+            select(StageEvent.actor_user_id).where(
+                StageEvent.unit_id == unit_id,
+                StageEvent.event.in_([e.value for e in _PM_EVENTS]),
+            )
+        )
+    )
+    actors |= set(
+        s.scalars(select(PurchaseOrder.signed_by).where(PurchaseOrder.unit_id == unit_id))
+    )
+    actors |= set(  # record_cost / record_invoice are PM-only
+        s.scalars(
+            select(CostEntry.entered_by)
+            .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
+            .where(ScopeLine.unit_id == unit_id)
+        )
+    )
+    actors |= set(  # task updates, installed items and procurement links are PM-only
+        s.scalars(
+            select(Activity.actor_user_id).where(
+                Activity.unit_id == unit_id, Activity.action.in_(_PM_ACTIVITY)
+            )
+        )
+    )
+    actors |= set(
+        s.scalars(
+            select(Approval.requested_by).where(
+                Approval.unit_id == unit_id, Approval.kind == "change_request"
+            )
+        )
+    )
+    return {a for a in actors if a is not None}
 
 
 def _plan_rework(

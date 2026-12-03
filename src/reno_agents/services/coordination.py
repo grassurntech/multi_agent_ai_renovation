@@ -543,8 +543,9 @@ def link_procurement_line(
     - Any other stage: ``ValueError`` (an awaiting scope must not change under the approver).
 
     The item must be measured in the line's unit, and the new total must fit the database.
-    ``PermissionError`` unless ``actor_id`` is the unit's PM. The line row is locked first, so
-    two concurrent links can't both draft a PO.
+    On an approved or in-progress unit the line keeps its approved labor: only the materials are
+    repriced from the item. ``PermissionError`` unless ``actor_id`` is the unit's PM. The line row
+    is locked first, so two concurrent links can't both draft a PO.
     """
     line = _scope_line(s, scope_line_id)
     s.flush()  # the locked re-read below would overwrite unflushed changes to this line
@@ -577,6 +578,12 @@ def link_procurement_line(
         )
     labor = ref.labor.get(line.task_code) if line.task_code else None
     cost = line_cost(line.measured_qty, item, labor)
+    if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
+        # Only materials change. The approved labor is what the scope was approved at: a labor
+        # upload since then (or a dropped task code) must not move an approved price (TD-014).
+        cost = LineCost(
+            cost.purchase_qty, cost.materials, line.labor, to_money(cost.materials + line.labor)
+        )
     if cost.total > MAX_SCOPE_TOTAL:
         raise ValueError(f"line total {cost.total} is too large to store")
     if stage in (Stage.APPROVED, Stage.IN_PROGRESS) and cost.total > line.total:

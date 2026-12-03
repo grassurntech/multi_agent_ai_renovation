@@ -12,10 +12,14 @@ from reno_agents.db.base import Base, make_engine, make_session_factory
 
 @pytest.fixture
 def file_factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
-    """A session factory on a file-based SQLite DB, so sessions use separate connections."""
+    """A session factory on a file-based SQLite DB, so sessions use separate connections.
+
+    Lazy transactions, like the worker's own factory (``reno-worker`` never takes SQLite's write
+    lock for a session that has only read): these tests hold several sessions open at once.
+    """
     eng = make_engine(f"sqlite:///{tmp_path / 'jobs.sqlite3'}")
     Base.metadata.create_all(eng)
-    yield make_session_factory(eng)
+    yield make_session_factory(eng, lazy=True)
     eng.dispose()
 
 

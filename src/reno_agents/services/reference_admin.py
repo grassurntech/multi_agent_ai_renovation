@@ -13,6 +13,7 @@ import hashlib
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar, get_args
 
@@ -204,7 +205,33 @@ def _validate(kind: Kind, text: str, currency: str) -> tuple[LoadResult[Any], by
         return result, None
     if not result.items:
         return _refused("the file has no rows; nothing would be left to plan with"), None
+    size = _planner_chars(kind, result.items)
+    if size > PLANNER_REFERENCE_MAX_CHARS:
+        return _refused(
+            f"the planner could not read this much reference data ({size:,} characters of "
+            f"{'groups' if kind == 'inventory' else 'tasks'}; the limit is "
+            f"{PLANNER_REFERENCE_MAX_CHARS:,}): remove rows or merge groups"
+        ), None
     return result, data
+
+
+# The Planner is sent every substitution group and labor task by name (agents/planner.py), next to
+# up to 200 issues, in a request capped at PLANNER_MAX_CHARS. A reference file that alone takes more
+# than this share would make every plan fail, so it is refused at upload instead.
+PLANNER_REFERENCE_MAX_CHARS = 30_000  # per file: two files and 200 issues still fit
+
+
+def _planner_chars(kind: Kind, items: Sequence[Any]) -> int:
+    """About how many characters these rows add to the Planner's request."""
+    if kind == "inventory":
+        groups = {i.substitution_group: i for i in items}
+        return sum(
+            len(g) + len(i.category) + len(i.subcategory) + len(i.coverage_unit) + 40
+            for g, i in groups.items()
+        )
+    return sum(
+        len(r.task_code) + len(r.task_name) + len(r.category) + len(r.unit) + 12 for r in items
+    )
 
 
 def _deactivate(s: Session, kind: Kind) -> None:

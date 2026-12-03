@@ -2,7 +2,7 @@
 
 import pytest
 from conftest import LoginAs, csrf
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,20 +17,14 @@ def _units(factory: sessionmaker[Session]) -> list[Unit]:
 
 
 def test_new_unit_form_is_served_not_shadowed_by_a_unit_id_route(
-    app: FastAPI, client: TestClient, login_as: LoginAs
+    client: TestClient, login_as: LoginAs
 ) -> None:
     """Task 8 serves ``GET /units/{unit_id}``; ``/units/new`` must still reach this form."""
-    shadow = APIRouter()
-
-    @shadow.get("/units/{unit_id}")
-    def unit_page(unit_id: str) -> dict[str, str]:  # stands in for Task 8's route
-        return {"unit": unit_id}
-
-    app.include_router(shadow)  # registered after every module, like ``units`` after ``new_unit``
     login_as("pm")
     page = client.get("/units/new")
     assert page.status_code == 200 and "New unit" in page.text
-    assert client.get("/units/abc").json() == {"unit": "abc"}
+    other = client.get("/units/no-such-unit")  # the real Task 8 route, not this form
+    assert other.status_code == 404 and "New unit" not in other.text
 
 
 def test_new_unit_module_is_included_before_units() -> None:

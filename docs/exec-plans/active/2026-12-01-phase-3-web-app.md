@@ -1,5 +1,7 @@
 # Phase 3 — Web App, Delivery and Deploy Implementation Plan
 
+**Status (2026-12-03):** Tasks 1–13 are built (waves 0–1 merged in PR #9; waves 2–3 and the fixes from an early Rule 2 run in PR #10). Tasks 14–16 are open. Open findings are in the [tech-debt tracker](../tech-debt-tracker.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A simple, secure web app on top of the Phase 2 services, so field inspectors, PMs, asset
@@ -925,6 +927,8 @@ minutes, with no web app and no Python code.
   - Secret Manager for keys.
 
   Documented only; not a CI target, per spec §7.
+
+**From the Rule 2 fixes:** `reno-web` listens on loopback unless `RENO_APP_ENV=prod` or `RENO_WEB_HOST` is set, so the image must set one of them.
 
 - [ ] **Step 1: Failing tests:**
   - `test_cron_endpoint_404_without_token_setting`

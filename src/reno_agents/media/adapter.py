@@ -7,7 +7,7 @@ evidence; services then check that every id/timestamp it names really exists.
 import io
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -188,3 +188,36 @@ def batches(media: Sequence[Media], *, max_items: int, max_bytes: int) -> list[l
         if current:
             out.append(current)
     return out
+
+
+def room_chunks(
+    media: Sequence[Media], fits: Callable[[Sequence[Media]], bool]
+) -> list[list[Media]]:
+    """A room's media in as few parts as fit, each part keeping a share of the ``before`` and of
+    the ``after`` media so it can still compare them. One item over the limits gets its own part.
+    """
+    if not media:
+        return []
+    if fits(media):
+        return [list(media)]
+    before = [m for m in media if m.phase == "before"]
+    after = [m for m in media if m.phase != "before"]
+    for n in range(2, max(len(before), len(after)) + 1):
+        parts = [_share(before, n, i) + _share(after, n, i) for i in range(n)]
+        if all(fits(p) or len(p) == 1 for p in parts):
+            return parts
+    out: list[list[Media]] = []  # the limits are tiny: fill parts in order instead
+    for m in media:
+        if out and fits([*out[-1], m]):
+            out[-1].append(m)
+        else:
+            out.append([m])
+    return out
+
+
+def _share(items: Sequence[Media], n: int, i: int) -> list[Media]:
+    """Part ``i`` of ``n`` of ``items``. With fewer items than parts, every part still gets one
+    (so a part never lacks all its before, or all its after, media)."""
+    if len(items) < n:
+        return [items[i * len(items) // n]] if items else []
+    return list(items[len(items) * i // n : len(items) * (i + 1) // n])
