@@ -68,16 +68,17 @@ class _Deadline:
         if self._done.wait(self._seconds):
             return  # finished in time
         self.fired.set()
-        # The socket does not exist while the name is still being resolved; once it does (the
-        # banner read follows), cut it. Keep trying until the send ends.
+        # Keep cutting until the send ends. There is no socket while the name is being resolved,
+        # and STARTTLS replaces it: during that handshake ``smtp.sock`` is a detached shell (the
+        # handshake itself ends within the socket timeout), and the new socket is cut next.
         while not self._done.is_set():
             sock = getattr(self._smtp, "sock", None)
             if sock is not None:
+                # Shut down below any TLS layer and leave closing to the sender:
+                # ``SSLSocket.shutdown``/``close`` forget the TLS state first, and a write from
+                # the sending thread at that moment would go out unencrypted.
                 with contextlib.suppress(Exception):
-                    sock.shutdown(socket.SHUT_RDWR)
-                with contextlib.suppress(Exception):
-                    sock.close()
-                return
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
             self._done.wait(0.05)
 
 

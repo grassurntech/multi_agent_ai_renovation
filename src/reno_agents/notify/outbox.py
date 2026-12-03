@@ -12,7 +12,8 @@ commit sends nothing (TD-015) and no recipient sees the others' addresses (TD-01
 3. **Record.** ``sent``; or back off ``60·2^(n-1)`` s (at most an hour) after the n-th failed
    attempt; or ``failed``. A permanent message-level failure (a 5xx refusal of one address, bad
    content) fails the row after ``settings.outbox_max_attempts``. Anything else (connection
-   refused, timeout, authentication, or a temporary 4xx reply such as greylisting or throttling)
+   refused, timeout, a TLS or certificate failure, authentication, or a temporary 4xx reply such
+   as greylisting or throttling)
    fails it only after the row is also ``GIVE_UP_AFTER_S`` old, so an SMTP outage of several hours
    loses nothing (Review Focus 5).
 
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import ssl
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -280,7 +282,7 @@ def _send_one(
         try:
             notifier.send(list(to), subject, body)
         except Exception as exc:
-            message_level = isinstance(exc, _MESSAGE_ERRORS)
+            message_level = _is_message_level(exc)
             permanent = message_level and not _is_temporary(exc)
             final = attempts >= settings.outbox_max_attempts and (
                 permanent or now - created_at >= timedelta(seconds=GIVE_UP_AFTER_S)
@@ -304,6 +306,12 @@ def _send_one(
         _record(s, outbox_id, attempts, {"status": "sent", "sent_at": now, "last_error": None})
         log.info("outbox id=%s sent attempt=%d", outbox_id, attempts)
         return _Outcome.SENT
+
+
+def _is_message_level(exc: Exception) -> bool:
+    """The failure is about this one message. No TLS failure is, although a refused certificate
+    (``ssl.SSLCertVerificationError``) is also a ``ValueError``."""
+    return isinstance(exc, _MESSAGE_ERRORS) and not isinstance(exc, ssl.SSLError)
 
 
 def _is_temporary(exc: Exception) -> bool:

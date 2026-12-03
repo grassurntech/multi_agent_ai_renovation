@@ -3,12 +3,16 @@
 import logging
 import os
 import smtplib
+import socket
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from reno_agents.config import Settings
+from reno_agents.notify import smtp as smtp_mod
 from reno_agents.notify.base import LogNotifier
 from reno_agents.notify.smtp import SMTP_TIMEOUT_S, SmtpNotifier
 
@@ -385,4 +389,74 @@ def test_tls_checks_the_certificate_against_the_configured_host(
     with pytest.raises(_Handshake):
         notifier.send(["a@example.com"], "[Reno] Hi", "Body")
     assert context.names == ["127.0.0.1"]
+    srv.close()
+
+
+class _KernelOnlySocket(socket.socket):
+    """Records how the deadline cuts a connection."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def shutdown(self, how: int) -> None:  # what ``SSLSocket`` overrides to drop its TLS state
+        self.calls.append("shutdown")
+
+    def close(self) -> None:
+        self.calls.append("close")
+
+
+def test_the_deadline_cuts_below_the_tls_layer_and_leaves_closing_to_the_sender() -> None:
+    """``SSLSocket.shutdown``/``close`` forget the TLS state first, so a send running in the other
+    thread could go out unencrypted. The deadline must only shut the connection down."""
+    smtp = SimpleNamespace(sock=_KernelOnlySocket())
+    with smtp_mod._Deadline(smtp, 0.01) as deadline:
+        assert deadline.fired.wait(2)
+        time.sleep(0.2)
+    assert smtp.sock.calls == []
+    socket.socket.close(smtp.sock)
+
+
+def test_the_deadline_cuts_a_socket_that_replaces_the_first_one() -> None:
+    """STARTTLS swaps ``smtp.sock``: cutting once is not enough."""
+    old, mine, theirs = socket.socket(), *socket.socketpair()
+    smtp = SimpleNamespace(sock=old)
+    with smtp_mod._Deadline(smtp, 0.01) as deadline:
+        assert deadline.fired.wait(2)
+        time.sleep(0.2)
+        smtp.sock = mine
+        theirs.settimeout(2)
+        assert theirs.recv(1) == b""  # the new connection was shut down too
+    for sock in (old, mine, theirs):
+        sock.close()
+
+
+@pytest.mark.parametrize("implicit", [False, True], ids=["starttls", "implicit-tls"])
+def test_a_handshake_that_drips_ends_within_the_socket_timeout(
+    implicit: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deadline cannot reach the socket during STARTTLS; the handshake's own limit must."""
+
+    def script(conn: Any) -> None:
+        if not implicit:
+            conn.sendall(b"220 hi\r\n")
+            conn.recv(1024)
+            conn.sendall(b"250-test\r\n250 STARTTLS\r\n")
+            conn.recv(1024)
+            conn.sendall(b"220 go\r\n")
+        conn.recv(4096)  # the ClientHello
+        conn.sendall(b"\x16\x03\x03\x40\x00")  # a 16 kB handshake record, one byte at a time
+        for _ in range(100):
+            time.sleep(0.1)
+            conn.sendall(b"\x00")
+
+    port, srv = _slow_server(script)
+    monkeypatch.setattr(smtp_mod, "SMTP_TIMEOUT_S", 1.0)
+    if implicit:
+        monkeypatch.setattr(smtp_mod, "IMPLICIT_TLS_PORT", port)
+    notifier = SmtpNotifier(_settings(smtp_host="127.0.0.1", smtp_port=port))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        notifier.send(["a@example.com"], "s", "b")
+    assert time.monotonic() - started < 3.0  # one timeout, well inside the 4 s deadline
     srv.close()
