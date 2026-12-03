@@ -386,8 +386,8 @@ def _persist(
 
     A new file is refused once the unit holds ``max_media_per_unit_phase`` files in this phase (a
     cost limit: every model run reads all of a phase's media). A re-sent file is not new, so it
-    is never refused. The count is read without a lock, so a few simultaneous uploads can pass
-    it together; the limit is a soft one.
+    is never refused. The limit is checked before the file is stored (no lock, to save the work)
+    and again under the unit's write lock just before the row is added.
     """
     sha = clean.sha256
     existing = _existing(s, unit_id, sha, phase)

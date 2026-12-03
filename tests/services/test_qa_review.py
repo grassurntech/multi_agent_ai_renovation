@@ -1216,7 +1216,9 @@ def test_qa_batches_by_room_and_merges(
         w.lines["paint"].id: "partial",
         w.lines["dish"].id: "done_as_specified",
         w.lines["floor"].id: "missing",
-        cr.id: "done_as_specified",
+        # No room, so it is judged on "Other" after media (as ``mark_work_complete`` asks for).
+        # There is none, so the kitchen call's "done" doesn't count (P3RC3-1).
+        cr.id: "not_verifiable",
     }
     assert {r["issue_id"]: r["resolved_as_planned"] for r in report.photo_results} == {
         w.issues["paint"].id: False,
@@ -1682,6 +1684,49 @@ def test_untagged_media_batch_only_fills_gaps(
     assert verdicts[dish] == "missing"  # the room could not tell: the untagged answer fills it
     photos = {r["issue_id"]: r["resolved_as_planned"] for r in report.photo_results}
     assert photos[w.issues["paint"].id] is True and photos[w.issues["dish"].id] is False
+
+
+@pytest.mark.parametrize(
+    ("extra_room", "expected"),
+    [("Other", "done_as_specified"), (None, "done_as_specified"), ("", "not_verifiable")],
+    ids=["other-photo", "untagged-photo", "no-photo-that-can-show-it"],
+)
+def test_a_change_line_with_no_room_needs_after_media_that_can_show_it(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
+    model_override: Callable[..., FakeLlm], extra_room: str | None, expected: str,
+) -> None:  # fmt: skip
+    """P3RC3-1/2: "Other" media or media with no room can show it; another room's can't."""
+    w = world
+    cr = _scope_line(
+        session, w.unit, None, description="Fix closet door", sku="PNT-002", total="10.00", order=9
+    )
+    if extra_room != "":
+        add_media(session, store, w.unit.id, room=extra_room, phase="after", order=30)
+    model_override(answer({cr.id: DONE}, {}))
+    report = run_qa(session, store, w.unit.id, settings=settings, ref=ref)
+    assert verdicts_of(report)[cr.id] == expected
+
+
+def test_a_change_line_with_no_room_shares_a_batch_with_the_other_media(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference,
+    model_override: Callable[..., FakeLlm],
+) -> None:  # fmt: skip
+    """With another row in "Other", the row with no room must travel with the "Other" photo."""
+    w = world
+    roomless, other = (
+        _scope_line(session, w.unit, None, description=d, sku="PNT-002", total="10.00", order=o)
+        for d, o in (("Fix closet door", 9), ("Fix fence", 10))
+    )
+    other.room = "Other"
+    photo = add_media(session, store, w.unit.id, room="Other", phase="after", order=30)
+    both = answer({roomless.id: DONE, other.id: DONE}, {})
+    fake = model_override(*[both] * 6)
+    report = run_qa(
+        session, store, w.unit.id, settings=_batched(settings, batch_max_items=2), ref=ref
+    )
+    with_photo = [r for r in fake.requests if photo.id in _media_ids(r)]
+    assert with_photo and {roomless.id, other.id} <= _row_ids(with_photo[0], "LINE")
+    assert verdicts_of(report)[roomless.id] == "done_as_specified"
 
 
 @pytest.mark.parametrize("text", ["price 300.00 in total", "paid 1250.00 in cash", "300.00 m"])

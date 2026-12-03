@@ -26,6 +26,8 @@ security boundary against text inside a photo that tries to steer the model:
   ``not_verifiable``;
 - a photo result is kept only for an issue of that batch; the first wins; a missing one is
   ``None`` (not verifiable);
+- a verdict, photo result or summary counts only from a call that carried ``after`` media able to
+  show it (media of the row's room, or media with no room), whatever the model claimed;
 - when a line or issue sits in several batches (a split room), a verifiable answer beats "not
   verifiable" and the worst one wins (``missing`` over ``partial`` over ``installed_mismatch``
   over ``done_different_item`` over ``done_as_specified``; ``False`` over ``True``), so the
@@ -349,15 +351,29 @@ def _room_key(room: str | None) -> str | None:
     return normalize_room(room)
 
 
+def _row_room(room: str | None) -> str:
+    """The room whose ``after`` media a row is judged on. A change line stored before migration
+    0003 has no room: like ``mark_work_complete``, it is judged on ``Other``."""
+    return _room_key(room) or "Other"
+
+
+def _judgeable(
+    ids: Iterable[str], rooms: Mapping[str, str], after_rooms: set[str | None]
+) -> list[str]:
+    """The rows of one call that it can judge, given the rooms of the after media it carried
+    (``None``: media with no room, which may show any row)."""
+    return [i for i in ids if None in after_rooms or rooms[i] in after_rooms]
+
+
 def _plan_batches(
     rec: _Records, media: Sequence[Media], sizes: Mapping[str, int], settings: Settings
 ) -> list[_Batch]:
     """Pack the rooms' rows and media into batches (see the module docstring)."""
     max_items, max_bytes = settings.batch_max_items, settings.batch_max_mb * MB
-    line_rooms = {line.id: _room_key(rec.line_room(line)) for line in rec.lines}
-    issue_rooms = {issue.id: _room_key(issue.room) for issue in rec.issues}
+    line_rooms = {line.id: _row_room(rec.line_room(line)) for line in rec.lines}
+    issue_rooms = {issue.id: _row_room(issue.room) for issue in rec.issues}
     media_rooms = {m.id: _room_key(m.room) for m in media}
-    row_rooms = [r for r in dict.fromkeys([*line_rooms.values(), *issue_rooms.values()]) if r]
+    row_rooms = list(dict.fromkeys([*line_rooms.values(), *issue_rooms.values()]))
     rooms = [r for r in row_rooms if r in set(media_rooms.values())]
 
     def group(key: str | None) -> str | None:
@@ -490,9 +506,12 @@ def run_qa(
     answers, shown = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
     # Rooms that have after media on record, none of which reached the model (unreadable, or gone
     # between the two passes): nothing in them can count as verified, whatever the model said.
+    reached = set().union(*shown)
     unseen = {_room_key(m.room) for m in rec.after} - {
-        _room_key(m.room) for m in rec.after if m.id in shown
+        _room_key(m.room) for m in rec.after if m.id in reached
     }
+    line_rooms = {line.id: _row_room(rec.line_room(line)) for line in rec.lines}
+    issue_rooms = {issue.id: _row_room(issue.room) for issue in rec.issues}
 
     # --- reconcile: concrete collections only (TD-003), every id from the records ---
     line_ids = [line.id for line in rec.lines]
@@ -503,21 +522,31 @@ def run_qa(
     photo_notes: dict[str, str] = {}
     weak_lines: set[str] = set()
     weak_photos: set[str] = set()
-    for batch, answer in zip(batches, answers, strict=True):
+    summaries: list[str] = []
+    for batch, answer, sent in zip(batches, answers, shown, strict=True):
+        # A call can only judge a row it had after media for: the row's room, or media with no
+        # room. A part of a split room, or a batch of spare files, may hold ``before`` media only.
+        after_rooms = {
+            _room_key(m.room) for m in batch.media if m.phase == "after" and m.id in sent
+        }
+        if after_rooms:
+            summaries.append(answer.summary)
         got, notes = _first_by_id(
-            ((v.line_id, v.verdict, v.note) for v in answer.lines), batch.line_ids
+            ((v.line_id, v.verdict, v.note) for v in answer.lines),
+            _judgeable(batch.line_ids, line_rooms, after_rooms),
         )
         _keep_worst(
             said, line_notes, weak_lines, got, notes, _VERDICT_RANK.__getitem__, batch.supporting
         )
         got_photos, notes = _first_by_id(
-            ((p.issue_id, p.resolved_as_planned, p.note) for p in answer.photos), batch.issue_ids
+            ((p.issue_id, p.resolved_as_planned, p.note) for p in answer.photos),
+            _judgeable(batch.issue_ids, issue_rooms, after_rooms),
         )
         _keep_worst(
             photos_said, photo_notes, weak_photos, got_photos, notes, _photo_rank, batch.supporting
         )
-    blind_lines = {line.id for line in rec.lines if _room_key(rec.line_room(line)) in unseen}
-    blind_issues = {issue.id for issue in rec.issues if _room_key(issue.room) in unseen}
+    blind_lines = {i for i, room in line_rooms.items() if room in unseen}
+    blind_issues = {i for i, room in issue_rooms.items() if room in unseen}
     verdicts: dict[str, LineVerdict] = {
         i: LineVerdict.NOT_VERIFIABLE
         if i in blind_lines
@@ -546,7 +575,7 @@ def run_qa(
     judged = {
         ln.line_id: ln.verdict for ln in judge_lines(approved_costs, verdicts, recorded_swaps)
     }
-    summary = " ".join(t for t in (_text(a.summary, SUMMARY_MAX) for a in answers) if t)
+    summary = " ".join(t for t in (_text(text, SUMMARY_MAX) for text in summaries) if t)
 
     # --- writes start here. apply_event locks the unit row and re-checks the stored stage. ---
     apply_event(s, unit_id, Event.QA_RUN, actor_id=None)
@@ -601,15 +630,15 @@ async def _ask(
     rec: _Records,
     batches: list[_Batch],
     ref: Reference,
-) -> tuple[list[QaAgentOutput], set[str]]:
-    """One answer per batch, and the ids of the media that reached the model. Sequential on
+) -> tuple[list[QaAgentOutput], list[set[str]]]:
+    """One answer per batch, and per batch the ids of the media in that call. Sequential on
     purpose: one unit's batches shouldn't burst a provider's rate limit, and only one batch of
     media is held as model parts at a time."""
     out: list[QaAgentOutput] = []
-    shown: set[str] = set()
+    shown: list[set[str]] = []
     for n, batch in enumerate(batches, start=1):
         parts = _media(s, store, batch.media, model=model, settings=settings)
-        shown.update(parts)
+        shown.append(set(parts))
         message = _batch_message(rec, batch, parts, ref=ref, number=n, total=len(batches))
         del parts
         out.append(await run_with_retry(lambda: build_qa_agent(model), message, QaAgentOutput))
