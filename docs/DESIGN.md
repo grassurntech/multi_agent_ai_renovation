@@ -42,5 +42,6 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 - **Tags and badges:** `.tag`, `.tag.teal`, `.tag.warn`, `.tag.danger`; stage badges are
   `.badge.stage-<stage value>` for every `Stage`.
 - **Alerts:** `.alert` with `.alert-error`, `.alert-warn` (409 "this unit changed"), `.alert-ok`.
+- **PDFs** (PO, QA report) use Helvetica, not Montserrat: reportlab can't embed the vendored WOFF2.
 - **Error pages:** `errors/{403,404,409,500}.html` and `errors/error.html` extend `base.html`;
   HTMX requests get `errors/_fragment.html`.

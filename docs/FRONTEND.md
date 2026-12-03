@@ -8,8 +8,9 @@
 - Sessions use Starlette's signed-cookie `SessionMiddleware`. The `reno_session` cookie is
   HttpOnly and SameSite=Lax, and also Secure when `RENO_APP_ENV=prod`. It lasts
   `RENO_SESSION_MAX_AGE_S`.
-- `uv run reno-web` serves the app on `0.0.0.0:$PORT` (default 8000). `uv run reno-admin`
-  creates the first admin or resets a password.
+- `uv run reno-web` serves the app on `$PORT` (default 8000): on `127.0.0.1` in dev and `0.0.0.0`
+  in prod, unless `RENO_WEB_HOST` says otherwise. In dev without a real `RENO_SECRET_KEY`,
+  restarting signs everyone out. `uv run reno-admin` creates the first admin or resets a password.
 
 ## Conventions
 - **Layout.** `web/app.py` (`create_app`, `include_routes`) and `web/deps.py` are shared and
@@ -40,7 +41,9 @@
 - **Dependencies** (`web/deps.py`):
   - `s: Session = DB` (or `s: DbSession`): one session per request. It commits when the handler
     returns, **before the response is sent**, and rolls back on an exception. Never write
-    `Depends(db)`: that commits after the response, and a test fails on it.
+    `Depends(db)`: that commits after the response, and a test fails on it. On SQLite a POST
+    holds the write lock from the start, so keep slow work out of it; a POST that must do slow
+    work before writing is listed in `deps.LAZY_POST_PATHS`.
   - `current_user`: re-reads the user and checks `active` and `session_epoch`. Templates get a
     plain `UserView` copy, so an error page still renders after a rollback. Logout bumps the
     epoch, which signs the user out everywhere.
@@ -51,7 +54,8 @@
   - `PermissionError` → 403;
   - `LookupError` → 404;
   - `InvalidTransition` / `GuardFailed`, or an `IntegrityError` at commit → 409;
-  - `ValueError` / `MissingEstimate` → 422.
+  - `ValueError` / `MissingEstimate` → 422;
+  - a database still locked after the busy timeout → 503.
 
   Built-in errors that aren't service rules are a logged 500, not a friendly page: an
   `OSError`-style `PermissionError`, `KeyError`/`IndexError`, or `UnicodeError`. Reasons are

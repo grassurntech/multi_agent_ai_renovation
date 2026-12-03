@@ -37,12 +37,13 @@ The repository is **public and open source**. Two audiences:
 | **Field inspector** | Walks the unit, uploads photos/videos, triggers the Assessor. Uploads completion media. |
 | **Renovation PM** | Owns the unit. Reviews Planner tiers, selects scope, signs off POs, updates task progress and actual costs, receives escalations. Is the "human coordinator". |
 | **Asset manager** | Approves plans above the budget threshold. Receives the daily exec summary. |
-| **QA reviewer** | Reviews and signs off the QA report. **Must not be the PM of that unit.** |
+| **QA reviewer** | Reviews and signs off the QA report. **Must not be the PM of that unit**, or anyone who acted as its PM or marked its work complete. |
 | **Leasing** | Sees units that are QA-passed and "Ready to lease". Read-only. |
 | **Admin** | Manages users, roles, settings, inventory and labor-rate uploads. |
 
 One user may hold several roles, but the app enforces: a user cannot QA-sign-off a unit where they
-are the assigned PM.
+are the assigned PM or have acted as it (PM stage events, signed POs, change requests, costs, task
+or item updates).
 
 ---
 
@@ -83,7 +84,9 @@ Rules:
   Other). If untagged, the Assessor infers the room.
 - Each media item is tagged **phase = before | progress | after**.
 - **Privacy on upload:** strip EXIF metadata including GPS before storing.
-- **Limits** are settings (defaults: 50 MB per photo, 500 MB per video, 100 items per upload).
+- **Limits** are settings (defaults: 50 MB per photo, 500 MB per video, 100 items per upload,
+  200 items per unit and phase). The last one bounds the model calls of a run; a cap of 400 batches
+  per run is only a backstop. A unit that is Ready to lease takes no more media.
   Phone-friendly upload with progress display; uploads that fail can be retried per file.
 
 **Video analysis**
@@ -118,7 +121,10 @@ QA independent.
   area, count), confidence (0–1), evidence (media IDs + timestamps).
 - Low-confidence issues (below a setting, default 0.5) are shown as "needs a human look" rather
   than dropped.
-- Field inspector or PM can edit, add, or remove issues before planning. Edits are kept.
+- Field inspector or PM can edit, add, or remove issues before planning. Edits are kept, and editing
+  an issue's room moves its scope lines with it.
+- A unit holds at most 200 live issues (the most severe are kept) and 400 issue rows; past that, the
+  oldest removed issues with no scope line are deleted.
 
 ### 5.2 Reno Planner Agent
 
@@ -156,10 +162,13 @@ QA independent.
     line lacking an estimate cannot be submitted.
   - No PO can be drafted for it until it is resolved: an admin adds a suitable item to the
     inventory, then the PM links that item to the line (or re-runs the Planner for that line).
+    On an approved or in-progress unit, linking reprices materials only; approved labor stands.
 - **PM selection:** the PM picks tiers and can include/exclude individual lines and swap primary for
   a fallback. The selected set is the **approved scope** once approval completes.
 - **Approval threshold:** a setting (default 15,000 in the configured currency per unit). Above it,
   the asset manager must approve.
+- **Size limits:** the Planner request is capped at 200,000 characters, and an inventory or labor
+  upload that would take more than 30,000 of them is refused.
 
 ### 5.3 Reno Coordinator Agent
 
@@ -263,7 +272,7 @@ cabinetry, every substitution group having at least 3 approved items — plus ma
 
 - **Stack:** Python 3.11+, FastAPI, server-rendered Jinja2 templates with HTMX for interactivity
   (no JavaScript build step), SQLAlchemy with **SQLite by default** (PostgreSQL via config),
-  APScheduler for the daily run, ffmpeg for video frames.
+  the worker's own schedule for the daily run, ffmpeg for video frames.
 - **Screens:**
   - **Portfolio dashboard:** all units, filter by stage / PM / at-risk; key numbers.
   - **Unit page:** media gallery (photos + video player with evidence jumps), issues, plan tiers,
@@ -404,7 +413,8 @@ API only (nobody can use it on its own), **simple web app** (chosen).
   substitution group.
 - QA "not verifiable" lines excluded from % and force a "Needs evidence" result.
 - Background job queue + worker; DB-locked daily run; Cloud Run documented, not CI-tested.
-- Stack (FastAPI, Jinja2 + HTMX, SQLAlchemy/SQLite, APScheduler, ffmpeg); built-in auth; SMTP email.
+- Stack (FastAPI, Jinja2 + HTMX, SQLAlchemy/SQLite, ffmpeg; APScheduler was dropped in phase 3 for
+  the worker's own schedule); built-in auth; SMTP email.
 - Apache-2.0 licence; uv; Nixpacks + Docker Compose + Cloud Run guide.
 - EXIF/GPS stripping; upload size limits; video frame caps.
 
