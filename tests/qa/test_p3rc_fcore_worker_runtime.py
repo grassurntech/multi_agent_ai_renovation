@@ -26,7 +26,7 @@ from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings
-from reno_agents.db.base import make_engine, make_session_factory
+from reno_agents.db.base import lazy_session, make_engine, make_session_factory
 from reno_agents.db.models import (
     Baseline,
     Job,
@@ -115,7 +115,9 @@ class Rig:
     def wait_job(self, job_id: str, timeout: float = 90) -> Job:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            with self.web() as s:
+            # Polled the way a GET page reads (lazy). A default session would take the write lock
+            # itself, and the lock probe in ``RcLlm`` would then blame the worker for it.
+            with lazy_session(self.web) as s:
                 job = s.get(Job, job_id)
                 assert job is not None
                 if job.status in ("done", "failed"):
@@ -234,7 +236,7 @@ def drive_unit(r: Rig, code: str, errors: list[BaseException]) -> str | None:
             mark_work_complete(s, unit_id, pm_id=people["pm"], today=finish_on)
             s.commit()
         for _ in range(900):
-            with r.web() as s:
+            with lazy_session(r.web) as s:  # lazy for the same reason as ``Rig.wait_job``
                 job = s.scalars(
                     select(Job).where(Job.unit_id == unit_id, Job.kind == "qa_unit")
                 ).first()
