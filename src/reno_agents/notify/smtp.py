@@ -125,6 +125,8 @@ class SmtpNotifier:
                         raise TimeoutError("past the time limit")  # a slow name lookup used it up
                 if self._starttls and self._port != IMPLICIT_TLS_PORT:
                     smtp.starttls(context=ssl.create_default_context())
+                    if deadline.fired.is_set():
+                        raise TimeoutError("past the time limit")  # during the handshake
                 if self._user and self._password:
                     smtp.login(self._user, self._password.get_secret_value())
                 for msg in messages:

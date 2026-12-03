@@ -423,8 +423,8 @@ def test_a_deadline_that_falls_inside_the_implicit_tls_handshake_still_ends_the_
 def test_a_deadline_that_falls_inside_the_starttls_handshake_still_ends_the_send(
     python: str, serve: Callable[..., Server], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """BUG: during ``starttls`` ``smtp.sock`` is still the old, detached socket. ``_Deadline``
-    "cuts" that one (a no-op) and its thread exits, so nothing bounds the rest of the send."""
+    """During ``starttls`` ``smtp.sock`` is still the old, detached socket: the new one must be
+    cut too, or nothing bounds the rest of the send."""
 
     def script(server: Server, conn: socket.socket) -> None:
         start = time.monotonic()
@@ -508,9 +508,8 @@ def test_a_bad_server_certificate_is_a_server_failure_not_a_bad_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """BUG: ``ssl.SSLCertVerificationError`` subclasses ``ValueError``, which the outbox reads as
-    "this message is bad": no pause, every row tries its own connection, and each row is failed
-    for good after ``outbox_max_attempts`` (minutes), not after ``GIVE_UP_AFTER_S`` (a day)."""
+    """``ssl.SSLCertVerificationError`` subclasses ``ValueError``, but it is no message's fault:
+    the batch stops and pauses, and no row fails before ``GIVE_UP_AFTER_S`` (a day)."""
     server = serve(cert, implicit=False)
     notifier = _notifier(server, monkeypatch)
     engine = make_engine(f"sqlite:///{tmp_path / 'o.sqlite3'}")

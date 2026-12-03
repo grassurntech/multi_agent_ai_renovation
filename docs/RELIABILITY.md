@@ -19,7 +19,7 @@ _TBD_
 | Two workers, one job | Atomic claim (`UPDATE … RETURNING` on SQLite, `SKIP LOCKED` on PostgreSQL) | Exactly one claim succeeds; duplicate unfinished jobs per unit and kind are blocked by a unique index |
 | Daily run missed, failed or triggered twice | Worker checks every tick after the local run hour; named lock `daily:<date>` plus the stored summary row | A refused or failed run is enqueued again that day (at most 3 failures); a second run sends nothing |
 | SMTP down or refusing | Outbox row not sent | Retried with backoff (at most hourly); an outage (a refused certificate counts as one) fails a row only after a day, a permanent refusal after `outbox_max_attempts`; admins can retry |
-| SMTP slow or dripping | 30 s per socket read, 120 s per send (a STARTTLS handshake under way then can add 30 s) | The send is cut; one outbox step starts no new send after 60 s, so jobs keep running |
+| SMTP slow or dripping | 30 s per socket read, 120 s per send (a TLS handshake under way then can add 30 s) | The send is cut; one outbox step starts no new send after 60 s, so jobs keep running |
 | Server accepts mail, then the result is lost | — | The message can be sent twice (TD-025) |
 | Orphaned media files | Daily `sweep_media` job | Deletes files older than 1 h that no row names; refuses if that would be most of what it sees |
 | Model answer invalid | Pydantic validation | One retry with the error appended, then the job fails and the queue retries |
