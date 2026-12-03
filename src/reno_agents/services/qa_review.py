@@ -87,7 +87,7 @@ from reno_agents.inventory.schema import InventoryItem
 from reno_agents.jobs.queue import enqueue
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
-from reno_agents.media.adapter import batch_estimate, media_parts, room_chunks
+from reno_agents.media.adapter import media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
@@ -452,14 +452,21 @@ def run_qa(
     )
 
     model = settings.qa_model
-    # A cost limit, checked first from the stored sizes (the same bound the upload gate applies),
-    # before any media is decoded.
-    needed = batch_estimate([*rec.before, *rec.after], settings)
-    if needed > settings.max_batches_per_run:
+    # Cost limits that can be judged before any media is decoded: the files per phase, and the
+    # fewest batches that many files could possibly make.
+    for phase, held in (("before", len(rec.before)), ("after", len(rec.after))):
+        if held > settings.max_media_per_unit_phase:  # only data written around the upload limit
+            raise RunTooLarge(
+                f"this unit has {held} {phase} files, over the limit of "
+                f"{settings.max_media_per_unit_phase} (an admin can raise "
+                "RENO_MAX_MEDIA_PER_UNIT_PHASE)"
+            )
+    fewest = -(-(len(rec.before) + len(rec.after)) // settings.batch_max_items)
+    if fewest > settings.max_batches_per_run:
         raise RunTooLarge(
-            f"this unit's media needs {needed} QA model batches, over the limit of "
+            f"this unit's media needs at least {fewest} QA model batches, over the limit of "
             f"{settings.max_batches_per_run} per run "
-            "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
+            "(an admin can raise RENO_MAX_BATCHES_PER_RUN)"
         )
     # First pass: how big is each readable item as model parts? One item is held at a time and
     # released, so memory does not grow with the unit's media; the parts are built again, a batch
@@ -480,7 +487,12 @@ def run_qa(
             f"{settings.max_batches_per_run} per run "
             "(an admin can raise RENO_MAX_BATCHES_PER_RUN), or use fewer or smaller files"
         )
-    answers = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
+    answers, shown = asyncio.run(_ask(s, store, model, settings, rec, batches, ref))
+    # Rooms that have after media on record, none of which reached the model (unreadable, or gone
+    # between the two passes): nothing in them can count as verified, whatever the model said.
+    unseen = {_room_key(m.room) for m in rec.after} - {
+        _room_key(m.room) for m in rec.after if m.id in shown
+    }
 
     # --- reconcile: concrete collections only (TD-003), every id from the records ---
     line_ids = [line.id for line in rec.lines]
@@ -504,10 +516,17 @@ def run_qa(
         _keep_worst(
             photos_said, photo_notes, weak_photos, got_photos, notes, _photo_rank, batch.supporting
         )
+    blind_lines = {line.id for line in rec.lines if _room_key(rec.line_room(line)) in unseen}
+    blind_issues = {issue.id for issue in rec.issues if _room_key(issue.room) in unseen}
     verdicts: dict[str, LineVerdict] = {
-        i: said.get(i, LineVerdict.NOT_VERIFIABLE) for i in line_ids
+        i: LineVerdict.NOT_VERIFIABLE
+        if i in blind_lines
+        else said.get(i, LineVerdict.NOT_VERIFIABLE)
+        for i in line_ids
     }
-    photo_results: dict[str, bool | None] = {i: photos_said.get(i) for i in issue_ids}
+    photo_results: dict[str, bool | None] = {
+        i: None if i in blind_issues else photos_said.get(i) for i in issue_ids
+    }
     approved_costs = {line.id: line.total for line in rec.lines}
     recorded_swaps = frozenset(
         line.id
@@ -582,22 +601,19 @@ async def _ask(
     rec: _Records,
     batches: list[_Batch],
     ref: Reference,
-) -> list[QaAgentOutput]:
-    # Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit, and only
-    # one batch of media is held as model parts at a time.
+) -> tuple[list[QaAgentOutput], set[str]]:
+    """One answer per batch, and the ids of the media that reached the model. Sequential on
+    purpose: one unit's batches shouldn't burst a provider's rate limit, and only one batch of
+    media is held as model parts at a time."""
     out: list[QaAgentOutput] = []
+    shown: set[str] = set()
     for n, batch in enumerate(batches, start=1):
         parts = _media(s, store, batch.media, model=model, settings=settings)
-        if any(m.phase == "after" for m in batch.media) and not any(
-            m.id in parts for m in batch.media if m.phase == "after"
-        ):
-            # Readable when sized, gone now: never judge work without its after media (the job
-            # is retried; a file that stays unreadable ends in a plain failure).
-            raise ValueError("a batch's after media could not be read; QA was not run")
+        shown.update(parts)
         message = _batch_message(rec, batch, parts, ref=ref, number=n, total=len(batches))
         del parts
         out.append(await run_with_retry(lambda: build_qa_agent(model), message, QaAgentOutput))
-    return out
+    return out, shown
 
 
 def _photo_rank(value: bool | None) -> int:

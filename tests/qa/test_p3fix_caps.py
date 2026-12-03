@@ -89,12 +89,10 @@ class _EventLlm(FakeLlm):
 
 def test_the_defaults_leave_room_for_a_real_unit() -> None:
     settings = Settings()
-    # 200 files per phase fit in the 25 batches one run may use at the default 20 per batch.
+    # The per-phase upload limit is the cost ceiling; the batch backstop sits exactly at the most
+    # batches a unit inside that limit could ever need (before and after, one file each).
     assert settings.max_media_per_unit_phase == 200
-    assert settings.max_batches_per_run == 25
-    assert (
-        settings.max_media_per_unit_phase <= settings.max_batches_per_run * settings.batch_max_items
-    )
+    assert settings.max_batches_per_run == 2 * settings.max_media_per_unit_phase
     assert MAX_ISSUES_PER_UNIT == 200
 
 
@@ -419,31 +417,20 @@ def test_highlights_carry_no_links_or_figures_outside_the_facts(text: str, expec
 # --- review follow-ups: a unit must stay runnable; removed issues; stage gate in intake ----------
 
 
-def test_a_file_that_would_make_the_unit_unrunnable_is_refused_at_upload(
-    session: Session, store: LocalMediaStore
-) -> None:
-    """Batches are by stored size, so a few large files can need more batches than one run may
-    use. The file that crosses the line is refused while it can still be chosen."""
+def test_large_files_never_block_other_uploads(session: Session, store: LocalMediaStore) -> None:
+    """Only the per-phase count limits uploads: big files cannot use up room that other photos
+    (the after evidence above all) will need."""
     unit = Unit(code="U-CAP-6", label="a")
     session.add(unit)
     session.flush()
     settings = _settings(max_batches_per_run=2, batch_max_mb=1)
-    for i in range(2):  # two "big" photos in one room: one batch each at 1 MB
+    for i in range(3):
         _big_media(session, unit, i, size=2 * 1024 * 1024)
     result = ingest_many(
         session, store, unit_id=unit.id, files=[("p.jpg", _tinted(7), "Kitchen")],
-        phase="before", uploader_id=None, settings=settings,
+        phase="after", uploader_id=None, settings=settings,
     )  # fmt: skip
-    # The small photo fits into a third batch? It joins no existing batch (both are over 1 MB), so
-    # it would be batch 3 > 2.
-    assert result.stored == []
-    assert "model batches" in result.rejected[0][1]
-    # A phase no model reads is not held to it.
-    progress = ingest_many(
-        session, store, unit_id=unit.id, files=[("p.jpg", _tinted(7), "Kitchen")],
-        phase="progress", uploader_id=None, settings=settings,
-    )  # fmt: skip
-    assert len(progress.stored) == 1
+    assert len(result.stored) == 1 and not result.rejected
 
 
 def _big_media(session: Session, unit: Unit, i: int, *, size: int) -> None:
@@ -454,6 +441,20 @@ def _big_media(session: Session, unit: Unit, i: int, *, size: int) -> None:
         )
     )  # fmt: skip
     session.flush()
+
+
+def test_runs_refuse_a_phase_over_the_media_limit_before_reading_anything(
+    session: Session, store: LocalMediaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit = Unit(code="U-CAP-9", label="a")
+    session.add(unit)
+    session.flush()
+    _photos(session, store, unit, 6)  # written around the upload limit
+    fake = FakeLlm([EMPTY_ASSESSMENT] * 3)
+    monkeypatch.setattr(assessor_agent, "build_model", lambda name: fake)
+    with pytest.raises(RunTooLarge, match="RENO_MAX_MEDIA_PER_UNIT_PHASE"):
+        run_assessment(session, store, unit.id, settings=_settings(max_media_per_unit_phase=5))
+    assert fake.requests == []
 
 
 def test_nothing_is_ingested_into_a_unit_that_passed_qa(

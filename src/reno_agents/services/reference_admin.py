@@ -218,7 +218,7 @@ def _validate(kind: Kind, text: str, currency: str) -> tuple[LoadResult[Any], by
 # The Planner is sent every substitution group and labor task by name (agents/planner.py), next to
 # up to 200 issues, in a request capped at PLANNER_MAX_CHARS. A reference file that alone takes more
 # than this share would make every plan fail, so it is refused at upload instead.
-PLANNER_REFERENCE_MAX_CHARS = 60_000
+PLANNER_REFERENCE_MAX_CHARS = 30_000  # per file: two files and 200 issues still fit
 
 
 def _planner_chars(kind: Kind, items: Sequence[Any]) -> int:

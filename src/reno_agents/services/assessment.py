@@ -197,8 +197,15 @@ def _payload_actor(s: Session, job: Job) -> str | None:
 
 def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Media]]:
     """The model batches for these ``before`` media, or ``RunTooLarge`` (a ``ValueError``) when
-    one run would need more than ``max_batches_per_run``. The web app calls this when it queues a
-    run, so the person is told at once; ``run_assessment`` checks again before any model call."""
+    there are more files than ``max_media_per_unit_phase`` or one run would need more than
+    ``max_batches_per_run``. The web app calls this when it queues a run, so the person is told at
+    once; ``run_assessment`` checks again before any model call."""
+    if len(media) > settings.max_media_per_unit_phase:  # only data written around the upload limit
+        raise RunTooLarge(
+            f"this unit has {len(media)} before files, over the limit of "
+            f"{settings.max_media_per_unit_phase} (an admin can raise "
+            "RENO_MAX_MEDIA_PER_UNIT_PHASE)"
+        )
     groups = batches(
         media, max_items=settings.batch_max_items, max_bytes=settings.batch_max_mb * MB
     )

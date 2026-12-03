@@ -180,10 +180,8 @@ def test_cli_with_a_batch_limit_of_exactly_the_need_runs(
     got = run("media", "add", "C-3", *[str(tmp_path / f"r{i}.jpg") for i in range(5 - 1)],
               "--phase", "before", "--room", "Kitchen", "--json")  # fmt: skip
     assert len(json.loads(got.out)["stored"]) == 4
-    _jpg(tmp_path / "r4.jpg", 99)
-    over = run("media", "add", "C-3", str(tmp_path / "r4.jpg"), "--phase", "before",
-               "--room", "Kitchen", "--json")  # fmt: skip
-    assert len(json.loads(over.out)["rejected"]) == 1  # a 5th file would need a 3rd batch
+    # Changed with the fix: uploads are limited by file count only (the QA original expected a 5th
+    # file to be refused because it would need a 3rd batch); a run at exactly the batch limit works.
     assert run("assess", "C-3").code == 0
 
 

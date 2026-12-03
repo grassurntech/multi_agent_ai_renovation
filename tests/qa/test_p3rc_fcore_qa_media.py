@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.agents import qa as qa_agent
-from reno_agents.db.models import Media, QaReport
+from reno_agents.db.models import Media
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.media import MediaRejected
 from reno_agents.reference import load_reference
@@ -111,12 +111,13 @@ def test_one_rooms_after_media_gone_between_the_passes_is_not_verified(
         return real(s, st, items, **kw)
 
     monkeypatch.setattr(qa_review, "_media", wrapped)
-    # Changed from the QA original (it asserted the report would not call the lines done): the run
-    # now refuses to judge a batch whose after media vanished (the job is retried), so no report
-    # is written at all.
-    with pytest.raises(ValueError, match="after media could not be read"):
-        run_qa(session, built.store, built.unit.id, settings=built.settings, ref=ref)
-    assert not list(session.scalars(select(QaReport).where(QaReport.unit_id == built.unit.id)))
+    report = run_qa(session, built.store, built.unit.id, settings=built.settings, ref=ref)
+    kitchen_line = next(ln for ln in built.lines if ln.issue_id == built.issues[1].id)
+    rooms = {i.id: i.room for i in built.issues}
+    kitchen_lines = [ln for ln in built.lines if rooms[ln.issue_id] == "Kitchen"]
+    assert kitchen_lines and kitchen_line is not None
+    by_id = {v["line_id"]: v["verdict"] for v in report.line_verdicts}
+    assert all(by_id[ln.id] != "done_as_specified" for ln in kitchen_lines), by_id
 
 
 def test_some_after_media_gone_between_the_passes_keeps_the_rest(
@@ -186,7 +187,9 @@ def test_a_unit_at_the_upload_limit_can_still_be_run_by_qa(
     from reno_agents.media.intake import ingest_many
 
     built = qa_unit(session, tmp_path, 0, qa_model="gemini-qa-test", video_mode="native")
-    settings = built.settings.model_copy(update={"batch_max_items": 2, "max_batches_per_run": 5})
+    # Changed with the fix: uploads are limited by count only and the batch backstop (default 400)
+    # is never below what an accepted unit can need; this used to lower the backstop to 5.
+    settings = built.settings.model_copy(update={"batch_max_items": 2})
     ref = load_reference(settings)
     n = 0
     for phase, count in (("before", 2), ("after", 40)):

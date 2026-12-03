@@ -25,7 +25,7 @@ from typing import Final, NamedTuple
 
 import pillow_heif
 from PIL import Image, ImageCms, ImageOps
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -86,7 +86,6 @@ _PIL_FORMATS = {
     "image/heic": {"HEIF"},
     "image/heif": {"HEIF"},
 }
-MODEL_PHASES = ("before", "after")  # the phases a model reads; "progress" is never sent
 _EXT = {"image/jpeg": "jpg", "image/png": "png", "video/mp4": "mp4", "video/quicktime": "mov"}
 
 
@@ -394,7 +393,7 @@ def _persist(
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return Ingested(existing, False)
-    _check_can_add(s, unit_id, phase, room, clean.size, settings, lock=False)
+    _check_can_add(s, unit_id, phase, settings, lock=False)
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
@@ -411,12 +410,17 @@ def _persist(
         if shared_key is None:
             store.delete(key)
 
-    # The first check ran without a lock, before the slow store write. Take the lock and read the
-    # stage and the counts again, so concurrent uploads cannot pass the limits together and a
-    # QA pass that landed meanwhile is seen.
+    # The first check ran without a lock, before the slow store write. Take the lock and look
+    # again: the same file may have arrived meanwhile (a duplicate, never a refusal), concurrent
+    # uploads must not pass the limit together, and a QA pass that landed meanwhile must be seen.
     try:
-        _check_can_add(s, unit_id, phase, room, clean.size, settings, lock=True)
-    except MediaRejected:
+        s.execute(select(Unit.id).where(Unit.id == unit_id).with_for_update())
+        winner = _existing(s, unit_id, sha, phase)
+        if winner is not None:
+            discard()
+            return Ingested(winner, False)
+        _check_can_add(s, unit_id, phase, settings, lock=True)
+    except BaseException:  # a refusal, or the lock never came: leave no stray file
         discard()
         raise
 
@@ -457,48 +461,31 @@ def _refuse_if_closed(s: Session, unit_id: str) -> None:
         raise MediaRejected("QA has already passed for this unit, so no more media can be added")
 
 
-def _check_can_add(
-    s: Session,
-    unit_id: str,
-    phase: str,
-    room: str | None,
-    size: int,
-    settings: Settings,
-    *,
-    lock: bool,
-) -> None:
-    """Refuse a new file the unit may not take: it passed QA (media closed), its phase is full, or
-    it would leave the unit needing more model batches than one run may use (``batch_estimate``:
-    the same bound QA's pre-check applies, so a unit that gets in here is never refused there).
+def _check_can_add(s: Session, unit_id: str, phase: str, settings: Settings, *, lock: bool) -> None:
+    """Refuse a new file the unit may not take: it passed QA (media closed), or its phase already
+    holds ``max_media_per_unit_phase`` files. That count is the only upload limit: it also bounds
+    what any model run can cost, so a unit that gets in here is never refused by a run at the
+    default limits.
 
     ``lock=True`` reads the stage with ``FOR UPDATE`` (SQLite: takes the write lock), so the
     answer is current and stays so until the row is added.
     """
-    from reno_agents.media.adapter import batch_estimate  # adapter imports this module
-
     stage_query = select(Unit.stage).where(Unit.id == unit_id)
     if lock:
         stage_query = stage_query.with_for_update()
     if s.scalar(stage_query) == Stage.READY_TO_LEASE.value:
         # QA has passed: the record is closed (and /leasing shows its media at once).
         raise MediaRejected("QA has already passed for this unit, so no more media can be added")
-    rows = list(s.scalars(select(Media).where(Media.unit_id == unit_id)))
-    held = sum(1 for m in rows if m.phase == phase)
-    if held >= settings.max_media_per_unit_phase:
+    held = s.scalar(
+        select(func.count())
+        .select_from(Media)
+        .where(Media.unit_id == unit_id, Media.phase == phase)
+    )
+    if (held or 0) >= settings.max_media_per_unit_phase:
         raise MediaRejected(
             f"this unit already has {held} {phase} files, the most it can hold; ask an admin "
             "if more are needed"
         )
-    if phase in MODEL_PHASES:
-        # A unit must stay runnable: refuse the file that would make it unrunnable now, while it
-        # can still be chosen, rather than leave a unit no run will accept.
-        new = Media(room=normalize_room(room), bytes=size, phase=phase)
-        needed = batch_estimate([*rows, new], settings)
-        if needed > settings.max_batches_per_run:
-            raise MediaRejected(
-                f"this unit's photos and videos would need {needed} model batches, over the "
-                f"limit of {settings.max_batches_per_run} per run: use fewer or smaller files"
-            )
 
 
 def _existing(s: Session, unit_id: str, sha: str, phase: str) -> Media | None:

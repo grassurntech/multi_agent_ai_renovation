@@ -242,27 +242,22 @@ def test_assess_in_the_wrong_stage_is_409(env: Env) -> None:
 # --- the two batch estimates must agree ------------------------------------------------------------
 
 
-def test_the_upload_gate_and_the_qa_planner_agree_on_how_many_batches_a_unit_needs() -> None:
-    """The upload gate refuses the file that would make a unit "unrunnable" using
-    ``media.adapter.batches``; the QA run then plans with ``qa_review._plan_batches`` and refuses
-    over the same limit. If QA needs more than the gate counted, a unit passes every upload and
-    only fails once the PM has completed the work (P3RC-FWEB-3)."""
+def test_qa_never_plans_more_batches_than_the_unit_has_files() -> None:
+    """Replaces the P3RC-FWEB-3 pin (the upload gate counted batches differently from QA). Uploads
+    are now limited by file count alone; QA can never need more batches than there are files, so
+    the default backstop (twice the per-phase limit) covers every unit an upload accepted."""
     from datetime import UTC, datetime
     from types import SimpleNamespace as NS
 
     from reno_agents.config import Settings
-    from reno_agents.media.adapter import batch_estimate
     from reno_agents.services import qa_review
 
     settings = Settings()
-    mb = 1024 * 1024
     media = []
     for i in range(40):  # one room: 39 before photos and 1 after photo
         m = Media(room="Kitchen", bytes=100_000, phase="before" if i < 39 else "after")
         m.id, m.created_at = f"m{i}", datetime.now(UTC)
         media.append(m)
-    del mb
-    gate = batch_estimate(media, settings)  # what the upload gate and QA's pre-check both use
     rec = NS(
         lines=[NS(id="l", room="Kitchen", issue_id="i")],
         issues=[NS(id="i", room="Kitchen")],
@@ -271,4 +266,4 @@ def test_the_upload_gate_and_the_qa_planner_agree_on_how_many_batches_a_unit_nee
         line_room=lambda line: line.room,
     )
     planned = len(qa_review._plan_batches(rec, media, {m.id: 100_000 for m in media}, settings))
-    assert planned <= gate, f"upload gate counted {gate} batches, QA needs {planned}"
+    assert 0 < planned <= len(media) <= settings.max_batches_per_run

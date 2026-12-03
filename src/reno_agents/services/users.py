@@ -8,10 +8,11 @@ import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, literal, or_, select, update
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
+from reno_agents.db.base import UtcDateTime
 from reno_agents.db.models import User
 from reno_agents.emailaddr import strict_address
 from reno_agents.passwords import (
@@ -221,14 +222,20 @@ def authenticate(
         )
         s.refresh(user, ["failed_logins", "locked_until"])
         if needs_rehash(user.password_hash):
-            user.password_hash = hash_password(password)
+            # Only over the hash that was just verified: a password reset that landed while it was
+            # being checked must not be overwritten with the old password's new hash.
+            s.execute(
+                update(User)
+                .where(User.id == user.id, User.password_hash == user.password_hash)
+                .values(password_hash=hash_password(password))
+                .execution_options(synchronize_session=False)
+            )
+            s.refresh(user, ["password_hash"])
         s.flush()
         return user
-    s.refresh(user, ["failed_logins"])
-    if user.failed_logins >= settings.login_max_failures:
-        user.locked_until = now + timedelta(seconds=settings.login_lockout_s)
-        user.failed_logins = 0  # a fresh count once the lock expires
-    s.flush()
+    # A wrong password needs no further write: the reservation already counted it (and locked the
+    # account if it was the last one).
+    s.refresh(user, ["failed_logins", "locked_until"])
     return None
 
 
@@ -242,14 +249,23 @@ def _reserve_attempt(s: Session, user: User, now: datetime, settings: Settings) 
     The caller commits right after (``authenticate`` does), so the lock this UPDATE takes on SQLite
     is not held across the password hash.
     """
+    # The reservation that uses up the last slot also locks the account, in the same statement,
+    # and starts a fresh count: the reservation is committed on its own, so if anything later
+    # fails (a busy database, a restart mid-hash) the account must still come unlocked by itself.
+    last = User.failed_logins + 1 >= settings.login_max_failures
     result = s.execute(
         update(User)
         .where(
             User.id == user.id,
             or_(User.locked_until.is_(None), User.locked_until <= now),
-            User.failed_logins < settings.login_max_failures,
         )
-        .values(failed_logins=User.failed_logins + 1)
+        .values(
+            failed_logins=case((last, 0), else_=User.failed_logins + 1),
+            locked_until=case(
+                (last, literal(now + timedelta(seconds=settings.login_lockout_s), UtcDateTime())),
+                else_=User.locked_until,  # an expired lock stays on record until a success
+            ),
+        )
         .execution_options(synchronize_session=False)
     )
     return bool(getattr(result, "rowcount", 0))

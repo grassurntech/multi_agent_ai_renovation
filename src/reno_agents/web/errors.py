@@ -192,7 +192,7 @@ async def _operational(request: Request, exc: Exception) -> Response:
     return error_response(
         request,
         503,
-        "The system is busy. Nothing was saved; try again in a moment.",
+        "The system is busy. Try again in a moment.",
         headers={"Retry-After": "5"},
     )
 

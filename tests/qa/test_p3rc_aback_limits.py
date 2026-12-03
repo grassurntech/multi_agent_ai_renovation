@@ -146,8 +146,10 @@ def test_simultaneous_uploads_cannot_exceed_the_per_phase_cap(tmp_path: Path) ->
 def test_a_unit_the_upload_gate_accepted_can_still_be_qa_reviewed(
     session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Changed with the fix: uploads are limited by count only, and the batch backstop (default 400)
+    # is never below what an accepted unit can need, so this runs at the default backstop.
     built = qa_unit(session, tmp_path, 0, qa_model="gemini-qa-test", video_mode="native",
-                    batch_max_items=4, max_batches_per_run=6)  # fmt: skip
+                    batch_max_items=4)  # fmt: skip
     settings = built.settings
     files = [("b0.jpg", _jpeg(1), "Kitchen")]
     for i in range(20):
@@ -160,10 +162,7 @@ def test_a_unit_the_upload_gate_accepted_can_still_be_qa_reviewed(
         session, built.store, unit_id=built.unit.id, files=files[1:], phase="after",
         uploader_id=None, settings=settings,
     )  # fmt: skip
-    # Changed from the QA original (it asserted the gate accepted all 21 files): the gate is now
-    # the conservative bound QA's pre-check uses, so it may refuse the last files. The invariant
-    # that matters is below: whatever the gate accepted, QA can run.
-    assert stored_before.stored and stored_after.stored
+    assert len(stored_before.stored) == 1 and len(stored_after.stored) == 20
     ref = load_reference(settings)
     answer = json.dumps(
         {

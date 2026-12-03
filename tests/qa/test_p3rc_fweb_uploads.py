@@ -268,18 +268,20 @@ def test_two_uploads_at_once_cannot_exceed_the_phase_limit(
     assert env.bad == []
 
 
-def test_batch_limit_refuses_the_file_that_makes_the_unit_unrunnable(env_factory: Any) -> None:
+def test_a_lowered_batch_limit_refuses_the_run_not_the_upload(env_factory: Any) -> None:
+    """Changed with the fix (the QA original expected the upload to be refused): uploads are
+    limited by file count only. An operator who lowers the batch backstop is told at once when
+    queueing a run, with a plain message."""
     env: Env = env_factory(max_batches_per_run=1, batch_max_items=2)
     fi, _ = env.signed_in("field_inspector")
-    unit_id = _unit(env)
-    assert fi.upload(unit_id, "before", [("Kitchen", "a.jpg", jpeg(50))]).status_code == 200
-    assert fi.upload(unit_id, "after", [("Kitchen", "b.jpg", jpeg(51))]).status_code == 200
-    over = fi.upload(unit_id, "after", [("Kitchen", "c.jpg", jpeg(52))], htmx=True)
+    unit_id = _unit(env, "draft")
+    for i in range(3):
+        resp = fi.upload(unit_id, "before", [("Kitchen", f"{i}.jpg", jpeg(50 + i))])
+        assert resp.status_code == 200
+    over = fi.post(f"/units/{unit_id}/assess", {})
     assert over.status_code == 422
-    assert "model batches" in over.text and "use fewer or smaller files" in over.text
+    assert "model batches" in over.text
     _no_leak(over.text)
-    # a progress photo is never sent to a model: no batch limit applies
-    assert fi.upload(unit_id, "progress", [("Kitchen", "p.jpg", jpeg(53))]).status_code == 200
     assert env.bad == []
 
 
