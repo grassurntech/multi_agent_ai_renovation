@@ -393,7 +393,14 @@ def _persist(
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
         return Ingested(existing, False)
-    _check_can_add(s, unit_id, phase, settings, lock=False)
+    try:
+        _check_can_add(s, unit_id, phase, settings, lock=False)
+    except MediaRejected:
+        # With no lock yet, a twin of this upload may have taken the last slot since the read above.
+        twin = _existing(s, unit_id, sha, phase)
+        if twin is None:
+            raise
+        return Ingested(twin, False)
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
