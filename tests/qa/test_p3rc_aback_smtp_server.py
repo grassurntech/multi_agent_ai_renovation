@@ -386,19 +386,16 @@ def test_a_server_that_takes_the_message_and_hangs_does_not_cause_a_second_deliv
     assert len(server.delivered) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3RC-ABACK-11: the deadline bounds one send, not the outbox step. A server that is slow "
-        "but never fails (each send just under the deadline) is a success every time, so the "
-        "circuit breaker never trips, and one tick sends up to 50 rows in a row before the "
-        "worker claims a job: 50 x 120 s = 100 minutes at the real limits."
-    ),
-)
 @pytest.mark.parametrize("server", ["slow_ok"], indirect=True)
 def test_a_slow_but_working_mail_server_cannot_starve_the_job_queue(
-    server: StallServer, factory: sessionmaker[Session]
+    server: StallServer, factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Added with the fix (P3RC-ABACK-11): the outbox step has a time budget of its own
+    # (STEP_BUDGET_S, 60 s). This test shortens the send deadline, so the budget is shortened in
+    # proportion.
+    from reno_agents.notify import outbox as outbox_mod
+
+    monkeypatch.setattr(outbox_mod, "STEP_BUDGET_S", DEADLINE / 2)
     saved = dict(worker.HANDLERS)
     try:
         ran: list[str] = []
