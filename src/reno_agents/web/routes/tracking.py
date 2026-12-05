@@ -16,6 +16,7 @@ request never calls a model.
 
 import re
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -200,31 +201,70 @@ def _item_label(item: InventoryItem) -> str:
     return f"{item.sku} · {item.item_name} ({item.grade.value})"
 
 
-def tasks_and_lines(
-    s: Session, unit: Unit, ref: Reference, today: date
-) -> tuple[list[TaskRow], list[LineRow]]:
+def live_lines(s: Session, unit_id: str) -> list[ScopeLine]:
+    """The unit's included lines that are approved or done, oldest first."""
     lines = [
         line
-        for line in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit.id))
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit_id))
         if line.included and line.status in LIVE_LINE_STATUSES
     ]
-    lines.sort(key=lambda line: (line.created_at, line.id))
-    by_id = {line.id: line for line in lines}
-    spent: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
-    if by_id:
-        for entry in s.scalars(select(CostEntry).where(CostEntry.scope_line_id.in_(list(by_id)))):
-            spent[entry.scope_line_id] += entry.amount
+    return sorted(lines, key=lambda line: (line.created_at, line.id))
 
-    tasks = list(s.scalars(select(Task).where(Task.unit_id == unit.id)))
+
+def spend_by_line(s: Session, lines: Sequence[ScopeLine]) -> dict[str, Decimal]:
+    """The cost entries of each of ``lines``, summed in Python (TD-008)."""
+    spent: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+    ids = [line.id for line in lines]
+    if ids:
+        for entry in s.scalars(select(CostEntry).where(CostEntry.scope_line_id.in_(ids))):
+            spent[entry.scope_line_id] += entry.amount
+    return spent
+
+
+@dataclass(frozen=True)
+class TrackingOverview:
+    tasks_done: int
+    tasks_total: int
+    blocked: int
+    approved: Decimal
+    spent: Decimal
+    remaining: Decimal  # approved minus spent; negative when over
+    planned_finish: date | None
+
+
+def tracking_overview(
+    tasks: Sequence[Task], lines: Sequence[ScopeLine], spent: Mapping[str, Decimal]
+) -> TrackingOverview:
+    """The figures at the top of the progress page, over the same lines the page lists."""
+    approved = sum((line.total for line in lines), Decimal(0))
+    paid = sum((spent.get(line.id, Decimal(0)) for line in lines), Decimal(0))
+    return TrackingOverview(
+        tasks_done=sum(t.status == "done" for t in tasks),
+        tasks_total=len(tasks),
+        blocked=sum(t.status == "blocked" for t in tasks),
+        approved=approved,
+        spent=paid,
+        remaining=approved - paid,
+        planned_finish=max((t.planned_finish for t in tasks), default=None),
+    )
+
+
+def tasks_and_lines(
+    s: Session,
+    tasks: Sequence[Task],
+    lines: Sequence[ScopeLine],
+    spent: Mapping[str, Decimal],
+    ref: Reference,
+    today: date,
+) -> tuple[list[TaskRow], list[LineRow]]:
     all_lines = {line.id: line for line in lines}
     missing = {t.scope_line_id for t in tasks} - set(all_lines)
     if missing:  # a task whose line was later excluded still shows its description
         for line in s.scalars(select(ScopeLine).where(ScopeLine.id.in_(missing))):
             all_lines[line.id] = line
     order = {trade: i for i, trade in enumerate(TRADE_ORDER)}
-    tasks.sort(key=lambda t: (order.get(t.trade, len(order)), t.planned_start, t.id))
     task_rows = []
-    for t in tasks:
+    for t in sorted(tasks, key=lambda t: (order.get(t.trade, len(order)), t.planned_start, t.id)):
         owner = all_lines.get(t.scope_line_id)
         task_rows.append(
             TaskRow(
@@ -264,8 +304,8 @@ def tasks_and_lines(
                 tier=line.tier,
                 status=label(line.status),
                 approved=money(line.total),
-                spent=money(spent[line.id]),
-                over=spent[line.id] > line.total,
+                spent=money(spent.get(line.id, Decimal(0))),
+                over=spent.get(line.id, Decimal(0)) > line.total,
                 primary_sku=line.primary_sku,
                 installed_sku=line.installed_sku,
                 group=line.substitution_group,
@@ -286,7 +326,11 @@ def page_context(
     stage = Stage(unit.stage)
     today = local_today(settings)
     ref = active_reference(s, settings)
-    task_rows, line_rows = tasks_and_lines(s, unit, ref, today)
+    tasks = list(s.scalars(select(Task).where(Task.unit_id == unit.id)))
+    lines = live_lines(s, unit.id)
+    spent = spend_by_line(s, lines)
+    task_rows, line_rows = tasks_and_lines(s, tasks, lines, spent, ref, today)
+    overview = tracking_overview(tasks, lines, spent)
     has_po = s.scalars(select(PurchaseOrder.id).where(PurchaseOrder.unit_id == unit.id)).first()
     pending_change = s.scalars(
         select(Approval.id).where(
@@ -307,6 +351,16 @@ def page_context(
         "notice": NOTICES.get(notice, ""),
         "tasks": task_rows,
         "lines": line_rows,
+        "overview": {
+            "tasks_done": overview.tasks_done,
+            "tasks_total": overview.tasks_total,
+            "blocked": overview.blocked,
+            "approved": money(overview.approved),
+            "spent": money(overview.spent),
+            "remaining": money(overview.remaining),
+            "over": overview.remaining < 0,
+            "planned_finish": date_text(overview.planned_finish),
+        },
         "statuses": sorted(
             TASK_STATUSES, key=["not_started", "in_progress", "blocked", "done"].index
         ),

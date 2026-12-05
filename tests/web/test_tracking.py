@@ -5,12 +5,14 @@ The unit's PM is the only one who can change anything; everyone with access to t
 """
 
 from collections.abc import Callable
+from datetime import date
 from decimal import Decimal
 
 import pytest
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from plan_support import post_form
+from seed_units import add_line, add_task, add_unit
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from tracking_support import (
@@ -24,6 +26,7 @@ from tracking_support import (
 
 from reno_agents.config import Settings
 from reno_agents.db.models import CostEntry, Job, ScopeLine, Task, Unit, User
+from reno_agents.web.routes.tracking import tracking_overview
 
 pytestmark = pytest.mark.usefixtures("pin_tracking_today")
 _ = pin_tracking_today  # the fixture lives in tracking_support; importing registers it
@@ -914,3 +917,86 @@ def test_hours_over_the_cap_say_so(
         {"status": "in_progress", "remaining_hours": "100000"},
     )
     assert resp.status_code == 422 and "more than 10000" in resp.text
+
+
+# --- the overview strip -------------------------------------------------------------------------
+
+
+def _ov_task(status: str, finish: date) -> Task:
+    return Task(status=status, planned_finish=finish)
+
+
+def _ov_line(line_id: str, total: str) -> ScopeLine:
+    return ScopeLine(id=line_id, total=Decimal(total))
+
+
+def test_overview_counts_tasks_and_money() -> None:
+    tasks = [
+        _ov_task("done", date(2026, 12, 3)),
+        _ov_task("blocked", date(2026, 12, 9)),
+        _ov_task("not_started", date(2026, 12, 5)),
+    ]
+    lines = [_ov_line("a", "1000.00"), _ov_line("b", "500.00")]
+    ov = tracking_overview(tasks, lines, {"a": Decimal("300.00"), "gone": Decimal("99.00")})
+    assert (ov.tasks_done, ov.tasks_total, ov.blocked) == (1, 3, 1)
+    assert (ov.approved, ov.spent, ov.remaining) == (
+        Decimal("1500.00"),
+        Decimal("300.00"),
+        Decimal("1200.00"),
+    )
+    assert ov.planned_finish == date(2026, 12, 9)
+
+
+def test_overview_remaining_goes_negative_when_over() -> None:
+    ov = tracking_overview([], [_ov_line("a", "100.00")], {"a": Decimal("150.00")})
+    assert ov.remaining == Decimal("-50.00")
+
+
+def test_overview_with_no_tasks_has_no_finish() -> None:
+    ov = tracking_overview([], [], {})
+    assert ov.planned_finish is None
+    assert (ov.approved, ov.spent, ov.remaining) == (Decimal(0), Decimal(0), Decimal(0))
+
+
+def _overview_unit(
+    factory: sessionmaker[Session], pm_id: str, *, cost: str = "300.00", stage: str = "in_progress"
+) -> str:
+    unit_id = add_unit(factory, "OV-1", stage=stage, pm_user_id=pm_id)
+    first = add_line(factory, unit_id, total="1000.00")
+    second = add_line(factory, unit_id, total="500.00")
+    add_task(factory, unit_id, first, status="done", finish=date(2026, 12, 3))
+    add_task(factory, unit_id, first, status="blocked", finish=date(2026, 12, 9))
+    add_task(factory, unit_id, second, status="not_started", finish=date(2026, 12, 5))
+    with factory() as s:
+        s.add(CostEntry(scope_line_id=first, kind="materials", amount=Decimal(cost)))
+        s.commit()
+    return unit_id
+
+
+def test_tracking_page_shows_overview_and_jump_links(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    pm = login_as("pm")
+    unit_id = _overview_unit(factory, pm.id)
+    html = client.get(f"/units/{unit_id}/tracking").text
+    strip = html.split('class="trk-overview"', 1)[1].split("</dl>", 1)[0]
+    assert "1 of 3 tasks done" in strip
+    assert "1,500.00" in strip and "300.00" in strip and "1,200.00" in strip
+    assert "2026-12-09" in strip
+    assert "danger" not in strip
+    assert '<nav class="jump-nav"' in html
+    for anchor in ("h-tasks", "h-lines", "h-invoice"):
+        assert f'href="#{anchor}"' in html
+        assert f'id="{anchor}"' in html
+    assert html.index('class="trk-overview"') < html.index('id="h-tasks"')
+
+
+def test_overview_flags_overspend_and_hides_a_missing_invoice_section(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    owner = login_as("asset_manager")  # reads the page; no invoice form
+    unit_id = _overview_unit(factory, owner.id, cost="1600.00")
+    html = client.get(f"/units/{unit_id}/tracking").text
+    strip = html.split('class="trk-overview"', 1)[1].split("</dl>", 1)[0]
+    assert 'class="tag danger">-100.00' in strip
+    assert 'href="#h-invoice"' not in html
