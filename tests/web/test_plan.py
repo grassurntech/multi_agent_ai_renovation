@@ -530,6 +530,20 @@ def test_submit_without_the_saved_choices_token_is_refused(
     assert _stage(factory, planned.unit_id) == "planned"
 
 
+def test_only_a_plan_page_that_can_submit_loads_the_script_that_holds_submit(
+    client: TestClient, login_as: LoginAs, planned: PlannedUnit
+) -> None:
+    assert "/static/plan.js" in client.get(f"/units/{planned.unit_id}/plan").text
+    login_as("asset_manager")
+    assert "/static/plan.js" not in client.get(f"/units/{planned.unit_id}/plan").text
+
+
+def test_the_script_holds_submit_while_a_save_is_on_its_way(client: TestClient) -> None:
+    """Behaviour is checked in a browser; this pins what the script keys on."""
+    js = client.get("/static/plan.js").text
+    assert '"htmx-request"' in js and "preventDefault()" in js and "form.submit()" in js
+
+
 def test_submit_after_the_planner_replaced_the_lines_is_409(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
 ) -> None:
