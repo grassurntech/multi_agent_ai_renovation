@@ -132,6 +132,7 @@ ROWS: list[Row] = [
             "include": f"{PREFIX}paint",
             "stage_seen": "planned",
             "lines_seen": lines_digest(LINE_IDS),
+            "choices_seen": choices_digest(STORED_CHOICES),
         },
         params=_unit_params,
     ),

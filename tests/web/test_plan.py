@@ -485,6 +485,51 @@ def test_stale_submit_is_409(
         assert len(events) == 1
 
 
+def test_submit_over_choices_saved_since_the_page_read_them_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    behind = full_form(client, planned)
+    newer = {**full_form(client, planned), "include": [planned.lines["paint"]]}
+    assert "Choices saved" in _autosave(client, planned, newer).text
+    saved = _stored(factory, planned)
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", behind)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert _stored(factory, planned) == saved
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_submit_goes_through_when_the_pages_own_save_landed_unseen(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    """A save is stored but its answer never reaches the page: Submit carries the old
+    ``choices_seen`` with exactly the stored choices, so nothing is overwritten."""
+    paint, odd = planned.lines["paint"], planned.lines["odd"]
+    form = full_form(client, planned, odd_estimate="250.5")
+    form["include"] = [paint, odd]
+    form[f"swap_{paint}"] = "PNT-002"
+    assert "Choices saved" in _autosave(client, planned, form).text
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+
+    assert resp.status_code == 303
+    assert _stage(factory, planned.unit_id) != "planned"
+
+
+def test_submit_without_the_saved_choices_token_is_refused(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    del form["choices_seen"]
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+
+    assert resp.status_code == 422
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
 def test_submit_after_the_planner_replaced_the_lines_is_409(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
 ) -> None:
@@ -604,7 +649,9 @@ def test_submit_with_another_units_line_id_is_422(
 
 def test_submit_on_an_unknown_unit_is_404(client: TestClient, pm: User) -> None:
     resp = post_form(
-        client, "/units/nope/plan/submit", {"stage_seen": "planned", "lines_seen": "x"}
+        client,
+        "/units/nope/plan/submit",
+        {"stage_seen": "planned", "lines_seen": "x", "choices_seen": "x"},
     )
     assert resp.status_code == 404
 

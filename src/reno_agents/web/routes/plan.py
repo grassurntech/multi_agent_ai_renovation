@@ -97,6 +97,23 @@ def choices_digest(lines: Iterable[ScopeLine]) -> str:
     return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
 
 
+def _already_stored(lines: Iterable[ScopeLine], selection: ScopeSelection) -> bool:
+    """Whether the proposed lines already hold exactly what ``selection`` chooses.
+
+    ``selection`` is read against ``lines`` (``selection_from_form``), so it only names a swap
+    for a line whose stored item differs.
+    """
+    for line in lines:
+        if line.included != (line.id in selection.included_line_ids) or line.id in selection.swaps:
+            return False
+        estimate = selection.estimates.get(line.id)
+        if line.procurement_needed and line.pm_estimate != (
+            None if estimate is None else to_money(estimate)
+        ):
+            return False
+    return True
+
+
 def form_data(request: Request) -> FormData:
     """The parsed request form (cached by Starlette when the CSRF check already read it)."""
 
@@ -484,17 +501,27 @@ def plan_submit(
     unit_id: str,
     stage_seen: str = Form(max_length=40),
     lines_seen: str = Form(max_length=64),
+    choices_seen: str = Form(max_length=64),
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
+    """Submit the form's selection as the unit's scope.
+
+    409, with nothing written, when the plan changed since the page was loaded, or when the
+    saved choices did and the form doesn't match them: a page that is behind can't submit over
+    newer choices. A form that matches them goes through (its own save may not have answered).
+    """
     unit = unit_for(unit_id, s)
     require_unit_pm(unit, user)
+    unit = lock_unit(s, unit.id)  # nothing may change between the checks and the write
     lines = proposed(scope_lines(s, unit.id))
     if _changed_since(s, unit, lines, stage_seen, lines_seen):
         return error_response(request, 409, STALE_MESSAGE)
     settings: Settings = request.app.state.settings
     selection = selection_from_form(form_data(request), lines)
     _refuse_unknown_lines(selection, lines)
+    if choices_seen != choices_digest(lines) and not _already_stored(lines, selection):
+        return error_response(request, 409, STALE_MESSAGE)
     missing = [
         line
         for line in lines
