@@ -165,8 +165,8 @@ def test_evidence_link_has_timestamp_fragment(
     add_issue(factory, unit_id, description="Crack", evidence=(photo, None))
     login_as("pm")
     page = client.get(f"/units/{unit_id}/_issues").text
-    assert f'href="/units/{unit_id}/media/{video}#t=12.5"' in page
-    assert f'href="/units/{unit_id}/media/{photo}"' in page  # no timestamp, no fragment
+    assert f'href="/units/{unit_id}/media/{video}/view?back=unit&amp;t=12.5"' in page
+    assert f'href="/units/{unit_id}/media/{photo}/view?back=unit"' in page  # no timestamp
 
 
 def test_evidence_naming_another_units_media_is_not_linked(

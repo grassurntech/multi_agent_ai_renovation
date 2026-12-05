@@ -18,7 +18,7 @@
     {% if u.photos %}
     <ul class="thumbs">
       {% for media_id, alt in u.photos %}
-      <li><a href="/units/{{ u.id }}/media/{{ media_id }}"><img src="/units/{{ u.id }}/media/{{ media_id }}/thumb" alt="{{ alt }}" loading="lazy" width="160" height="120"></a></li>
+      <li><a href="{{ evidence_url(u.id, media_id, "leasing") }}"><img src="/units/{{ u.id }}/media/{{ media_id }}/thumb" alt="{{ alt }}" loading="lazy" width="160" height="120"></a></li>
       {% endfor %}
     </ul>
     {% endif %}

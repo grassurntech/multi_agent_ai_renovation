@@ -49,6 +49,13 @@ ROWS: list[Row] = [
     ),
     Row(
         "GET",
+        "/units/{unit_id}/media/{media_id}/view",
+        MEDIA_ROLES,
+        ok=frozenset({404}),
+        params=_media,
+    ),
+    Row(
+        "GET",
         "/units/{unit_id}/media/{media_id}/thumb",
         MEDIA_ROLES,
         ok=frozenset({404}),

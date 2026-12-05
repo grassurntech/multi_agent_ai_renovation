@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
@@ -66,6 +67,20 @@ def static_url(path: str) -> str:
     return f"/static/{path}?v={_asset_version(path)}"
 
 
+def evidence_url(unit_id: str, media_id: str, back: str, fragment: str = "") -> str:
+    """The in-app evidence page for one photo or video.
+
+    ``back`` names where the page's Back button goes (``media.BACK_TARGETS``). ``fragment`` is ""
+    or a video time as the views write it, ``#t=<seconds>``.
+    """
+    query = {"back": back}
+    if fragment.startswith("#t="):
+        query["t"] = fragment.removeprefix("#t=")
+    return (
+        f"/units/{quote(unit_id, safe='')}/media/{quote(media_id, safe='')}/view?{urlencode(query)}"
+    )
+
+
 def make_templates() -> Jinja2Templates:
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
@@ -75,6 +90,7 @@ def make_templates() -> Jinja2Templates:
         lstrip_blocks=True,
     )
     env.globals["static_url"] = static_url
+    env.globals["evidence_url"] = evidence_url
     return Jinja2Templates(env=env)
 
 

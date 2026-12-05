@@ -1,0 +1,12 @@
+/* The evidence page. Tokens from app.css only. */
+
+.evidence { margin: 0 0 var(--space-4); }
+.evidence img, .evidence video {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  height: auto;
+  border-radius: var(--radius);
+  background: var(--gray-100);
+}
+.evidence video { width: 100%; }
