@@ -95,6 +95,7 @@ def test_room_select_starts_on_an_optional_placeholder(
     assert '<option value="">Choose a room (optional)</option>' in select
     assert " selected" not in select
     assert "Leave the room blank and the assessor works it out." in html
+    assert "If one went up without a room, send it again with the room picked." in html
 
 
 def test_upload_page_with_an_unknown_unit_is_404(client: TestClient, login_as: LoginAs) -> None:

@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from conftest import LoginAs
+from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
 from plan_support import post_form
 from seed_units import add_line, add_task, add_unit
@@ -23,6 +23,7 @@ from tracking_support import (
     pin_tracking_today,
     task_ids,
 )
+from upload_helpers import jpeg, post_upload
 
 from reno_agents.config import Settings
 from reno_agents.db.models import CostEntry, Job, ScopeLine, Task, Unit, User
@@ -638,6 +639,29 @@ def test_complete_with_no_after_media_names_every_room(
     resp = post_form(client, f"/units/{planned.unit_id}/complete", {})
     assert resp.status_code == 409
     assert "Kitchen" in resp.text and "Living" in resp.text
+
+
+def test_after_photos_sent_without_a_room_can_be_sent_again_with_one(
+    client: TestClient, live: tuple[User, PlannedUnit], factory: sessionmaker[Session]
+) -> None:
+    _pm, planned = live
+    token = csrf(client)
+
+    def send(color: int, room: str) -> str:
+        files = [(f"after-{color}.jpg", jpeg(color))]
+        resp = post_upload(client, planned.unit_id, files, csrf=token, phase="after", room=room)
+        assert resp.status_code == 200, resp.text[:300]
+        return str(resp.text)
+
+    send(1, "Kitchen")
+    send(2, "")  # left on "Choose a room (optional)"
+    assert post_form(client, f"/units/{planned.unit_id}/complete", {}).status_code == 409
+
+    again = send(2, "Living")
+
+    assert 'data-state="duplicate"' in again and "its room is now set" in again
+    assert post_form(client, f"/units/{planned.unit_id}/complete", {}).status_code == 303
+    assert "its room is now set" not in send(2, "Living")  # nothing left to fill
 
 
 def test_complete_enqueues_qa(
