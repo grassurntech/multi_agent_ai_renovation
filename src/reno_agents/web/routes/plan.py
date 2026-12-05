@@ -36,6 +36,7 @@ from reno_agents.reference import Reference
 from reno_agents.services.planning import (
     ScopeSelection,
     clean_text,
+    lock_unit,
     save_scope_draft,
     submit_scope,
 )
@@ -74,6 +75,26 @@ def lines_digest(line_ids: Iterable[str], latest_approval: str = "") -> str:
     """
     joined = "\n".join([*sorted(line_ids), "|", latest_approval])
     return hashlib.sha256(joined.encode()).hexdigest()[:16]
+
+
+def choices_digest(lines: Iterable[ScopeLine]) -> str:
+    """A short fingerprint of the choices stored on the proposed lines.
+
+    It changes when another tab, or another PM, saves a draft, so a page that is behind can't
+    write its older choices over theirs.
+    """
+    rows = sorted(
+        "|".join(
+            (
+                line.id,
+                "in" if line.included else "out",
+                line.primary_sku or "",
+                "" if line.pm_estimate is None else str(to_money(line.pm_estimate)),
+            )
+        )
+        for line in lines
+    )
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
 
 
 def form_data(request: Request) -> FormData:
@@ -362,6 +383,7 @@ def plan_page(
         "lines_seen": lines_digest(
             (line.id for line in editable_lines), approval.id if approval else ""
         ),
+        "choices_seen": choices_digest(editable_lines),
         "total": total,
         "total_text": _money(total.total),
         "saved": False,
@@ -400,19 +422,24 @@ def plan_total(
 ) -> Response:
     """The total of the form as it stands now, priced in code (an HTMX fragment).
 
-    A form that carries ``stage_seen`` and ``lines_seen`` (the plan page's does) also saves the
-    PM's choices, so they survive leaving the page. Nothing is saved when the plan changed since
-    the page was loaded (409) or when the form doesn't validate (the fragment says why). Without
-    those two fields this only prices.
+    A form that carries ``stage_seen``, ``lines_seen`` and ``choices_seen`` (the plan page's
+    does) also saves the PM's choices, so they survive leaving the page. Nothing is saved when
+    the plan or the saved choices changed since the page last saw them (409), or when the form
+    doesn't validate (the fragment says why). A save hands the page the next ``choices_seen``.
+    Without those three fields this only prices.
     """
     unit = unit_for(unit_id, s)
     form = form_data(request)
-    saving = "stage_seen" in form and "lines_seen" in form
-    lines = proposed(scope_lines(s, unit.id))
+    saving = all(name in form for name in ("stage_seen", "lines_seen", "choices_seen"))
     if saving:
         require_unit_pm(unit, user)
-        if _changed_since(s, unit, lines, _text(form, "stage_seen"), _text(form, "lines_seen")):
-            return error_response(request, 409, STALE_MESSAGE)
+        unit = lock_unit(s, unit.id)  # nothing may change between the check and the write
+    lines = proposed(scope_lines(s, unit.id))
+    if saving and (
+        _changed_since(s, unit, lines, _text(form, "stage_seen"), _text(form, "lines_seen"))
+        or _text(form, "choices_seen") != choices_digest(lines)
+    ):
+        return error_response(request, 409, STALE_MESSAGE)
     settings: Settings = request.app.state.settings
     ref = active_reference(s, settings)
     today = local_today(settings)
@@ -431,7 +458,8 @@ def plan_total(
         request,
         "plan/_total.html",
         {"total": total, "total_text": _money(total.total), "tier_labels": dict(TIERS),
-         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()}, "saved": saved},
+         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()}, "saved": saved,
+         "choices_seen": choices_digest(lines) if saved else ""},
     )  # fmt: skip
 
 

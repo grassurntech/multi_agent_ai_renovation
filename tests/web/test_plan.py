@@ -247,13 +247,14 @@ def test_choices_survive_leaving_the_page(
         assert s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).all() == []
 
 
+@pytest.mark.parametrize("absent", ["stage_seen", "lines_seen", "choices_seen"])
 def test_total_without_the_stale_check_fields_saves_nothing(
-    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, absent: str
 ) -> None:
     before = _stored(factory, planned)
     form = full_form(client, planned, odd_estimate="250.50")
     form["include"] = [planned.lines["paint"]]
-    del form["lines_seen"]
+    del form[absent]
 
     resp = _autosave(client, planned, form)
 
@@ -366,6 +367,52 @@ def test_cleared_estimate_is_highlighted_and_blocks_submit(
     assert resp.status_code == 422
     assert "Add a materials estimate" in resp.text
     assert _stage(factory, planned.unit_id) == "planned"
+
+
+_NEXT_TOKEN = re.compile(
+    r'name="choices_seen" value="([0-9a-f]{16})" id="choices-seen"[^>]*hx-swap-oob="true"'
+)
+
+
+def test_a_second_tab_cannot_overwrite_saved_choices(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint = planned.lines["paint"]
+    first_tab = {**full_form(client, planned, odd_estimate="250"), f"swap_{paint}": "PNT-003"}
+    second_tab = full_form(client, planned, odd_estimate="")  # loaded before the first tab saved
+    second_tab["include"] = [paint]
+    assert _autosave(client, planned, first_tab).status_code == 200
+    before = _stored(factory, planned)
+
+    resp = _autosave(client, planned, second_tab)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert "Choices saved" not in resp.text
+    assert not _NEXT_TOKEN.search(resp.text)  # no fresh token for the page that is behind
+    assert _stored(factory, planned) == before
+
+
+def test_each_save_hands_the_page_the_token_for_the_next_one(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint, trim, odd = (planned.lines[n] for n in ("paint", "trim", "odd"))
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    assert html.count('id="choices-seen"') == 1 and "hx-swap-oob" not in html
+    form = {**full_form(client, planned, odd_estimate="250"), f"swap_{paint}": "PNT-003"}
+
+    first = _autosave(client, planned, form)
+    token = _NEXT_TOKEN.search(first.text)
+    assert token
+    form["choices_seen"] = token.group(1)  # what htmx puts back into the same page
+    form["include"] = [paint, odd]
+    second = _autosave(client, planned, form)
+
+    assert second.status_code == 200 and "Choices saved" in second.text
+    assert _stored(factory, planned)[trim][0] is False
+    latest = _NEXT_TOKEN.search(second.text)
+    assert latest
+    assert page_tokens(client, planned.unit_id)["choices_seen"] == latest.group(1)
 
 
 # --- submit -----------------------------------------------------------------------------------

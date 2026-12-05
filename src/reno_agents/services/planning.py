@@ -433,7 +433,7 @@ def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
     The unit row is locked and re-read, so a draft save and a submit cannot overtake each other:
     whichever comes second sees what the first one stored.
     """
-    unit = _locked_unit(s, unit_id)
+    unit = lock_unit(s, unit_id)
     actor = _active_user_with_role(s, actor_id, PM_ROLE)
     if actor is None or (unit.pm_user_id is not None and unit.pm_user_id != actor.id):
         raise PermissionError("only the unit's PM can submit its scope")
@@ -614,7 +614,8 @@ def _unit(s: Session, unit_id: str) -> Unit:
     return unit
 
 
-def _locked_unit(s: Session, unit_id: str) -> Unit:
+def lock_unit(s: Session, unit_id: str) -> Unit:
+    """The unit as stored, with its row locked until commit (``LookupError`` if unknown)."""
     unit = s.scalars(
         select(Unit)
         .where(Unit.id == unit_id)
