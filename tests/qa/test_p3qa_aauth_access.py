@@ -158,7 +158,10 @@ OTHER_PM_POSTS = [
             "estimate": "5",
         },
     ),  # fmt: skip
-    ("/units/{u}/plan/submit", {"stage_seen": "in_progress", "lines_seen": "x"}),
+    (
+        "/units/{u}/plan/submit",
+        {"stage_seen": "in_progress", "lines_seen": "x", "choices_seen": "x"},
+    ),
 ]
 
 

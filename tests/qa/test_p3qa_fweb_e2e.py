@@ -494,12 +494,16 @@ def test_unit_lifecycle_over_http(
             paint_id, subfloor_id = lines[kitchen_id].id, lines[bath_id].id
         page = pm.get(f"/units/{unit_id}/plan").text
         tokens = dict(
-            re.findall(r'<input type="hidden" name="(stage_seen|lines_seen)" value="([^"]*)"', page)
+            re.findall(
+                r'<input type="hidden" name="(stage_seen|lines_seen|choices_seen)" value="([^"]*)"',
+                page,
+            )
         )
-        assert set(tokens) == {"stage_seen", "lines_seen"}
+        assert set(tokens) == {"stage_seen", "lines_seen", "choices_seen"}
         form = [
             ("stage_seen", tokens["stage_seen"]),
             ("lines_seen", tokens["lines_seen"]),
+            ("choices_seen", tokens["choices_seen"]),
             ("include", paint_id),
             ("include", subfloor_id),
             (f"estimate_{subfloor_id}", SUBFLOOR_ESTIMATE),

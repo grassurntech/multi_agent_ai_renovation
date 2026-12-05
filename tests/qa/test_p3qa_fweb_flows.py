@@ -45,7 +45,9 @@ from reno_agents.services.units import apply_event
 
 TODAY = date(2026, 12, 1)
 MakeUser = Callable[..., User]
-_HIDDEN = re.compile(r'<input type="hidden" name="(stage_seen|lines_seen)" value="([^"]*)"')
+_HIDDEN = re.compile(
+    r'<input type="hidden" name="(stage_seen|lines_seen|choices_seen)" value="([^"]*)"'
+)
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +132,7 @@ def _tokens(client: TestClient, unit_id: str) -> dict[str, str]:
     page = client.get(f"/units/{unit_id}/plan")
     assert page.status_code == 200, page.text[:300]
     found = dict(_HIDDEN.findall(page.text))
-    assert set(found) == {"stage_seen", "lines_seen"}
+    assert set(found) == {"stage_seen", "lines_seen", "choices_seen"}
     return found
 
 

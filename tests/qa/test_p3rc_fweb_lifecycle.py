@@ -163,11 +163,15 @@ def test_needs_evidence_then_failed_review_then_rework_then_pass(
         # submit (over the threshold), approve, sign
         page = pm.get(f"/units/{unit_id}/plan").text
         tokens = dict(
-            re.findall(r'<input type="hidden" name="(stage_seen|lines_seen)" value="([^"]*)"', page)
+            re.findall(
+                r'<input type="hidden" name="(stage_seen|lines_seen|choices_seen)" value="([^"]*)"',
+                page,
+            )
         )
         form = [
             ("stage_seen", tokens["stage_seen"]),
             ("lines_seen", tokens["lines_seen"]),
+            ("choices_seen", tokens["choices_seen"]),
             ("include", paint_id),
             ("include", floor_id),
             (f"estimate_{floor_id}", SUBFLOOR_ESTIMATE),
