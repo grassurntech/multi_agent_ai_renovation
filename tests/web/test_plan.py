@@ -23,6 +23,9 @@ from reno_agents.calc.costing import line_cost
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, StageEvent, Unit, User
 from reno_agents.reference import load_reference
+from reno_agents.web import templating
+
+STATIC = templating.STATIC_DIR
 
 pytestmark = pytest.mark.usefixtures("pin_today")
 
@@ -497,3 +500,40 @@ def test_total_of_only_an_unpriced_line_asks_for_the_estimate(
     )
     assert "estimate" in resp.text.lower()
     assert "greater than 0" not in resp.text
+
+
+# --- included lines that still need a price ---------------------------------------------------
+
+
+def test_total_links_each_line_missing_a_price(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned, odd_estimate="")
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+    assert resp.status_code == 200
+    assert f'href="#line-{planned.lines["odd"]}"' in resp.text
+    assert "Living: " in resp.text  # the link says which line
+    assert f'href="#line-{planned.lines["paint"]}"' not in resp.text
+
+
+def test_total_with_every_price_links_nothing(client: TestClient, planned: PlannedUnit) -> None:
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", full_form(client, planned))
+    assert 'href="#line-' not in resp.text
+
+
+def test_plan_lines_carry_anchor_and_procurement_class(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    assert f'id="line-{planned.lines["odd"]}"' in html
+    assert 'class="plan-line is-procurement' in html
+    assert html.count("is-procurement") == 1
+    assert 'class="input estimate-input"' in html
+
+
+def test_plan_css_outlines_an_included_line_with_an_empty_estimate() -> None:
+    css = (STATIC / "plan.css").read_text(encoding="utf-8")
+    selector = (
+        '.plan-line.is-procurement:has(input[name="include"]:checked)'
+        ":has(.estimate-input:placeholder-shown)"
+    )
+    assert selector in css
+    assert 'content: "Needs a price"' in css

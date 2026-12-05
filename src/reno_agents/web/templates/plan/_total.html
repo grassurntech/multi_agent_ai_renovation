@@ -14,7 +14,12 @@
   {% endfor %}
 </ul>
 {% if total.missing %}
-<p class="alert alert-warn">{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a cost estimate.</p>
+<div class="alert alert-warn plan-missing">
+  <p>{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a cost estimate:</p>
+  <ul>
+    {% for line_id, name in total.missing_lines %}<li><a href="#line-{{ line_id }}">{{ name }}</a></li>{% endfor %}
+  </ul>
+</div>
 {% endif %}
 {% if total.needs_asset_manager %}
 <p class="alert alert-warn">Over the {{ total.currency }} {{ "{:,.2f}".format(total.threshold) }} limit: the asset manager must approve this scope.</p>

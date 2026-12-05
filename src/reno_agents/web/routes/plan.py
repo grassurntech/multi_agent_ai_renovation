@@ -157,6 +157,7 @@ class PlanTotal:
     threshold: Decimal
     currency: str
     error: str | None = None
+    missing_lines: tuple[tuple[str, str], ...] = ()  # (line id, name) of each, in page order
 
 
 def price_selection(
@@ -175,7 +176,8 @@ def price_selection(
     items: Mapping[str, InventoryItem] = {i.sku: i for i in ref.catalog.active(today)}
     by_tier = {key: _ZERO for key, _ in TIERS}
     total = _ZERO
-    included = missing = 0
+    included = 0
+    unpriced: list[ScopeLine] = []
     for line in lines:
         labor = ref.labor.get(line.task_code) if line.task_code else None
         sku = selection.swaps.get(line.id)
@@ -196,11 +198,14 @@ def price_selection(
                 line.measured_qty, None, labor, estimate=selection.estimates[line.id]
             ).total
         elif line.procurement_needed:
-            missing += 1
+            unpriced.append(line)
         total += amount
         if line.tier in by_tier:
             by_tier[line.tier] += amount
     total = to_money(total)
+    column = {key: i for i, (key, _) in enumerate(TIERS)}
+    unpriced.sort(key=lambda line: column.get(line.tier, len(column)))  # stable: oldest first
+    missing = len(unpriced)
     return PlanTotal(
         total=total,
         by_tier={k: to_money(v) for k, v in by_tier.items()},
@@ -209,6 +214,7 @@ def price_selection(
         needs_asset_manager=total > settings.approval_threshold,
         threshold=settings.approval_threshold,
         currency=settings.currency,
+        missing_lines=tuple((line.id, _short(line)) for line in unpriced),
         error=(
             "Include at least one line."
             if included == 0

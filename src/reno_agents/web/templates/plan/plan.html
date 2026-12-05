@@ -48,7 +48,7 @@
       <h2 class="tier-title" id="tier-{{ col.key }}">{{ col.label }}</h2>
       <p class="tier-sub">{{ col.included }} of {{ col.lines|length }} included · {{ col.subtotal }}</p>
       {% for line in col.lines %}
-      <article class="plan-line{% if not line.included %} is-out{% endif %}">
+      <article id="line-{{ line.id }}" class="plan-line{% if line.procurement_needed %} is-procurement{% endif %}{% if not line.included %} is-out{% endif %}">
         <div class="plan-line-top">
           {% if editable %}
           <div class="check-row">
@@ -70,7 +70,7 @@
           {% if editable %}
           <div class="field">
             <label for="est-{{ line.id }}">Your materials estimate</label>
-            <input class="input" type="text" inputmode="decimal" autocomplete="off" id="est-{{ line.id }}"
+            <input class="input estimate-input" type="text" inputmode="decimal" autocomplete="off" id="est-{{ line.id }}"
                    name="estimate_{{ line.id }}" value="{{ line.estimate }}" placeholder="e.g. 500.00">
           </div>
           {% endif %}
