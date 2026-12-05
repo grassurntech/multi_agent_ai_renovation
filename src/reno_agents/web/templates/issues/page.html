@@ -48,7 +48,7 @@
   <div id="add-issue-result" role="status"></div>
   <div class="field">
     <label for="add-room">Room</label>
-    <select id="add-room" name="room">{% for r in rooms %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
+    <select id="add-room" name="room" required><option value="" selected>Choose a room</option>{% for r in rooms %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
   </div>
   <div class="field">
     <label for="add-category">Category</label>

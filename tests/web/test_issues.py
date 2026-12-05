@@ -211,6 +211,32 @@ def test_add_creates_a_manual_issue(
         assert issue.edited_by == user.id and issue.confirmed_quantity == Decimal("2.00")
 
 
+def test_add_issue_room_has_a_required_placeholder(
+    client: TestClient, login_as: LoginAs, assessed: str
+) -> None:
+    login_as("pm")
+    html = client.get(URL.format(unit=assessed)).text
+    assert (
+        '<select id="add-room" name="room" required>'
+        '<option value="" selected>Choose a room</option>'
+    ) in html
+
+
+def test_add_issue_without_a_room_is_422_and_adds_nothing(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("pm")
+    resp = _post(
+        client,
+        URL.format(unit=assessed) + "/add",
+        {"room": "", "category": "paint", "description": "Scuffed wall", "severity": "minor"},
+    )
+    assert resp.status_code == 422  # type: ignore[attr-defined]
+    assert "Choose a room" in resp.text  # type: ignore[attr-defined]
+    with factory() as s:
+        assert list(s.scalars(select(Issue).where(Issue.unit_id == assessed))) == []
+
+
 def test_add_with_an_unknown_category_is_422(
     client: TestClient, login_as: LoginAs, assessed: str
 ) -> None:

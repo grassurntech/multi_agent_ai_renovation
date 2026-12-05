@@ -86,6 +86,17 @@ def test_upload_page_lists_units_and_loads_its_own_script(
     assert re.search(r"<script(?![^>]*\bsrc=)", html) is None
 
 
+def test_room_select_starts_on_an_optional_placeholder(
+    client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("pm")
+    html = client.get(f"/upload?unit_id={unit_id}").text
+    select = html.split('id="room"', 1)[1].split("</select>", 1)[0]
+    assert '<option value="">Choose a room (optional)</option>' in select
+    assert " selected" not in select
+    assert "Leave the room blank and the assessor works it out." in html
+
+
 def test_upload_page_with_an_unknown_unit_is_404(client: TestClient, login_as: LoginAs) -> None:
     login_as("pm")
     assert client.get("/upload?unit_id=nope").status_code == 404
