@@ -322,7 +322,7 @@ def test_view_page_starts_a_video_at_the_cited_second(
     login_as("pm")
     html = client.get(f"/units/{u}/media/{m}/view?back=unit&t=12.5").text
     assert f'src="/units/{u}/media/{m}#t=12.5"' in html
-    assert "<video controls preload=\"metadata\"" in html
+    assert '<video controls preload="metadata"' in html
     assert f'src="/units/{u}/media/{m}"' in client.get(f"/units/{u}/media/{m}/view").text
 
 

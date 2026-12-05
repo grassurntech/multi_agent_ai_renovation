@@ -256,9 +256,7 @@ def test_at_risk_filter_lists_only_in_progress_units(
 
 
 @pytest.mark.parametrize("role", ["pm", "admin"])
-def test_pm_and_admin_see_new_unit_button(
-    client: TestClient, login_as: LoginAs, role: str
-) -> None:
+def test_pm_and_admin_see_new_unit_button(client: TestClient, login_as: LoginAs, role: str) -> None:
     login_as(role)
     assert 'href="/units/new"' in client.get("/").text
 
