@@ -348,6 +348,25 @@ img, video { max-width: 100%; height: auto; }
 .btn-ghost-dark { background: transparent; color: var(--white); border-color: var(--gray-500); }
 .btn-ghost-dark:hover:not(:disabled) { background: var(--white); color: var(--black); }
 
+/* Links that jump to a section of the page, shown as small outlined buttons. */
+.jump-nav { margin-bottom: var(--space-4); }
+.jump-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.jump-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--black);
+  border-radius: var(--radius-pill);
+  background: var(--white);
+  color: var(--black);
+  font-size: var(--text-small);
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--motion), color var(--motion);
+}
+.jump-nav a:hover { background: var(--black); color: var(--white); }
+
 /* ---- Cards, alerts, tags, badges ----------------------------------------------------- */
 
 .card {

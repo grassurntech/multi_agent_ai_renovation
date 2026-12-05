@@ -462,3 +462,14 @@ def test_the_201st_issue_is_refused_with_a_422(
     assert "limit" in resp.text  # type: ignore[attr-defined]
     with factory() as s:
         assert len(s.scalars(select(Issue).where(Issue.unit_id == assessed)).all()) == 2
+
+
+def test_upload_button_says_add_more_images_once_there_is_media(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("pm")
+    html = client.get(URL.format(unit=assessed)).text
+    assert ">Upload images<" in html and ">Add more images<" not in html
+    _before_media(factory, assessed)
+    html = client.get(URL.format(unit=assessed)).text
+    assert ">Add more images<" in html and ">Upload images<" not in html

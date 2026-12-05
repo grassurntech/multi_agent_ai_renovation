@@ -608,3 +608,17 @@ def test_a_unit_phase_stops_taking_new_files_at_the_limit(
     assert 'data-state="duplicate"' in again.text  # a retry of a stored file is not "new"
     after = post_upload(client, unit_id, [("a.jpg", jpeg(99))], csrf=csrf(client), phase="after")
     assert 'data-state="stored"' in after.text  # the limit counts each phase on its own
+
+
+def test_unit_picker_offers_new_unit_to_a_pm(
+    client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("pm")
+    assert 'href="/units/new"' in client.get("/upload").text
+
+
+def test_unit_picker_hides_new_unit_from_a_field_inspector(
+    client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("field_inspector")
+    assert 'href="/units/new"' not in client.get("/upload").text

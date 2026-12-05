@@ -4,7 +4,7 @@
 {% block content %}
 <p class="crumbs"><a href="/">Portfolio</a></p>
 {% include "units/_header.html" %}
-<nav class="section-nav" aria-label="Sections">
+<nav class="jump-nav" aria-label="Sections">
   <ul>
     {% for sec in sections %}
     <li><a href="#sec-{{ sec.name }}">{{ sec.title }}</a></li>

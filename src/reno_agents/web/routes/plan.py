@@ -36,7 +36,7 @@ from reno_agents.reference import Reference
 from reno_agents.services.planning import ScopeSelection, clean_text, submit_scope
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
-from reno_agents.web.deps import DB, has_role, require_roles, unit_for
+from reno_agents.web.deps import DB, has_role, is_unit_pm, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.forms import parse_money
 from reno_agents.web.templating import render
@@ -82,7 +82,7 @@ def form_data(request: Request) -> FormData:
 
 def require_unit_pm(unit: Unit, user: User) -> None:
     """``PermissionError`` unless ``user`` is the unit's PM (any PM while the unit has none)."""
-    if not has_role(user, "pm") or (unit.pm_user_id is not None and unit.pm_user_id != user.id):
+    if not is_unit_pm(unit, user):
         raise PermissionError("only the unit's PM can do this")
 
 

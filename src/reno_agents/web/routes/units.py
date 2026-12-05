@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from starlette.responses import Response
 
 from reno_agents.db.models import Unit, User
-from reno_agents.web.deps import DB, has_role, require_roles, unit_for
+from reno_agents.domain.enums import Stage
+from reno_agents.web.deps import DB, has_role, is_unit_pm, require_roles, unit_for
 from reno_agents.web.templating import render
 from reno_agents.web.unit_view import SECTION_BY_NAME, SECTIONS, build_sections, unit_header
 
@@ -33,6 +34,7 @@ def unit_page(
     settings = request.app.state.settings
     context = build_sections(s, unit, settings, show_errors=has_role(user, "admin"))
     context.update({"unit": unit_header(s, unit), "sections": SECTIONS})
+    context["plan_is_mine"] = unit.stage == Stage.PLANNED and is_unit_pm(unit, user)
     return render(request, "units/page.html", context)
 
 

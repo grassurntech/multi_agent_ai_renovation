@@ -13,6 +13,8 @@
       {% if unit.sq_ft %}<div><dt>Square feet</dt><dd>{{ unit.sq_ft }}</dd></div>{% endif %}
     </dl>
     <p class="unit-links">
+      {% if unit.stage not in ("draft", "assessed") and ("pm" in user.roles or "asset_manager" in user.roles or "admin" in user.roles) %}<a class="btn {{ "btn-primary" if plan_is_mine else "btn-ghost" }} btn-sm" href="/units/{{ unit.id }}/plan">Open the plan</a>{% endif %}
+      {% if "field_inspector" in user.roles or "pm" in user.roles %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/issues">Issues</a>{% endif %}
       {% if ("field_inspector" in user.roles or "pm" in user.roles) and unit.stage != "ready_to_lease" %}<a class="btn btn-ghost btn-sm" href="/upload?unit_id={{ unit.id }}">Upload photos</a>{% endif %}
       {% if unit.stage in ("approved", "in_progress", "complete", "qa_review", "ready_to_lease") and ("pm" in user.roles or "asset_manager" in user.roles or "admin" in user.roles) %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/tracking">Progress and costs</a>{% endif %}
       {% if unit.stage in ("complete", "qa_review", "ready_to_lease") and ("qa_reviewer" in user.roles or "pm" in user.roles or "asset_manager" in user.roles) %}<a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa">QA review</a>{% endif %}

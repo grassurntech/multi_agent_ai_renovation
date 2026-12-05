@@ -142,6 +142,11 @@ def has_role(user: User | UserView, role: str) -> bool:
     return isinstance(user.roles, (list, tuple)) and role in user.roles
 
 
+def is_unit_pm(unit: Unit, user: User | UserView) -> bool:
+    """The unit's PM, or any PM while the unit has none."""
+    return has_role(user, "pm") and unit.pm_user_id in (None, user.id)
+
+
 def require_roles(*roles: str) -> Callable[..., User]:
     """A dependency: the signed-in user if they hold one of ``roles``, else 403."""
     unknown = [r for r in roles if r not in ROLES]

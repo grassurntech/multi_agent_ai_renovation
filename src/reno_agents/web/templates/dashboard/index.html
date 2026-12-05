@@ -2,7 +2,10 @@
 {% block title %}Portfolio{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
 {% block content %}
-<h1>Portfolio</h1>
+<div class="page-head">
+  <h1>Portfolio</h1>
+  {% if "pm" in user.roles or "admin" in user.roles %}<a class="btn btn-primary btn-sm" href="/units/new">New unit</a>{% endif %}
+</div>
 
 <section aria-labelledby="h-stages">
   <h2 id="h-stages" class="visually-hidden">Units by stage</h2>

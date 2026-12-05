@@ -18,6 +18,7 @@
     </select>
   </div>
   <button class="btn btn-primary btn-block" type="submit">Continue</button>
+  {% if units and ("pm" in user.roles or "admin" in user.roles) %}<p class="hint"><a href="/units/new">Or create a new unit</a></p>{% endif %}
   {% if not units %}<p class="hint">There are no units yet. A PM or admin can <a href="/units/new">create one</a>.</p>{% endif %}
 </form>
 {% else %}

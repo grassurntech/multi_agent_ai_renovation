@@ -438,3 +438,80 @@ def test_video_without_a_frame_gets_a_placeholder_not_a_broken_thumbnail(
     assert f"/media/{bare}/thumb" not in page
     assert f"/media/{framed}/thumb" in page
     assert "No preview" in page
+
+
+def _head(page: str) -> str:
+    return page.split('class="unit-head"', 1)[1].split("</header>", 1)[0]
+
+
+def test_header_has_plan_and_issues_buttons(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    user = login_as("pm")
+    unit_id = add_unit(factory, "HB-1", stage="planned", pm_user_id=user.id)
+    head = _head(client.get(f"/units/{unit_id}").text)
+    assert f'class="btn btn-primary btn-sm" href="/units/{unit_id}/plan"' in head
+    assert f'href="/units/{unit_id}/issues"' in head
+
+
+def test_plan_button_is_primary_for_any_pm_while_the_unit_has_none(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = add_unit(factory, "HB-2", stage="planned")
+    login_as("pm")
+    head = _head(client.get(f"/units/{unit_id}").text)
+    assert f'class="btn btn-primary btn-sm" href="/units/{unit_id}/plan"' in head
+
+
+@pytest.mark.parametrize(
+    ("role", "stage"),
+    [("asset_manager", "planned"), ("pm", "planned"), ("pm", "approved")],
+)
+def test_plan_button_is_secondary_for_everyone_else(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+    role: str,
+    stage: str,
+) -> None:
+    owner = make_user("pm")
+    viewer = login_as(role)
+    pm_id = viewer.id if stage == "approved" else owner.id
+    unit_id = add_unit(factory, "HB-3", stage=stage, pm_user_id=pm_id)
+    head = _head(client.get(f"/units/{unit_id}").text)
+    assert f'class="btn btn-ghost btn-sm" href="/units/{unit_id}/plan"' in head
+
+
+@pytest.mark.parametrize(("role", "stage"), [("pm", "draft"), ("pm", "assessed")])
+def test_unplanned_unit_has_no_plan_button(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    role: str,
+    stage: str,
+) -> None:
+    unit_id = add_unit(factory, "HB-4", stage=stage)
+    login_as(role)
+    head = _head(client.get(f"/units/{unit_id}").text)
+    assert f"/units/{unit_id}/plan" not in head
+    assert f'href="/units/{unit_id}/issues"' in head
+
+
+@pytest.mark.parametrize("role", ["field_inspector", "qa_reviewer"])
+def test_header_buttons_follow_roles(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], role: str
+) -> None:
+    unit_id = add_unit(factory, "HB-5", stage="planned")
+    login_as(role)
+    head = _head(client.get(f"/units/{unit_id}").text)
+    assert f"/units/{unit_id}/plan" not in head
+    assert (f'href="/units/{unit_id}/issues"' in head) == (role == "field_inspector")
+
+
+def test_section_links_use_jump_nav(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = add_unit(factory, "JN-1")
+    login_as("pm")
+    assert '<nav class="jump-nav"' in client.get(f"/units/{unit_id}").text
