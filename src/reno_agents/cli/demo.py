@@ -291,7 +291,6 @@ _SAMPLE_ROOMS = (
     ("Entry", (160, 150, 140), (60, 60, 64)),
     ("Bedroom 1", (190, 196, 214), (150, 120, 96)),
 )
-_ROOM_ALIASES = {"bath": "Bath 1", "bathroom": "Bath 1", "bedroom": "Bedroom 1"}
 
 
 def write_sample_photos(folder: Path) -> list[tuple[Path, str | None]]:
@@ -317,9 +316,6 @@ def room_hint(path: Path, root: Path) -> str | None:
     candidates = [path.parent.name] if path.parent != root else []
     candidates += [path.stem, re.sub(r"[\s_\-]*\d+$", "", path.stem)]
     for candidate in candidates:
-        alias = _ROOM_ALIASES.get(candidate.strip().casefold())
-        if alias is not None:
-            return alias
         room = normalize_room(candidate)
         if room is not None and room != "Other":
             return room

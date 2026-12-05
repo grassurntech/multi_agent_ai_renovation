@@ -17,7 +17,7 @@ import shutil
 import tempfile
 import threading
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -44,6 +44,7 @@ __all__ = [
     "ALLOWED",
     "DECODE_LOCK",
     "ROOMS",
+    "ROOM_ALIASES",
     "IngestResult",
     "Ingested",
     "MediaRejected",
@@ -61,6 +62,12 @@ ROOMS: Final = (
     "Kitchen", "Bath 1", "Bath 2", "Bedroom 1", "Bedroom 2", "Bedroom 3",
     "Living", "Entry", "Exterior", "Other",
 )  # fmt: skip
+# Common words people (and the model) use for a room, matched only when no listed room is.
+ROOM_ALIASES: Final[Mapping[str, str]] = {
+    "bath": "Bath 1",
+    "bathroom": "Bath 1",
+    "bedroom": "Bedroom 1",
+}
 PHASES: Final = frozenset({"before", "progress", "after"})
 ROOM_MAX_CHARS: Final = 40
 JPEG_QUALITY: Final = 92
@@ -112,7 +119,8 @@ def normalize_room(room: str | None) -> str | None:
     """Trim to 40 characters and map onto the fixed room list; anything unknown is ``Other``.
 
     Matching ignores case and repeated spaces, and drops a trailing word "room", so a typed
-    ``living room`` is ``Living`` (TD-017). Migration 0003 holds a frozen copy of this rule.
+    ``living room`` is ``Living`` (TD-017); ``bathroom`` and ``bedroom`` mean the first of each
+    (``ROOM_ALIASES``). Migration 0003 holds a frozen copy of the rule without the aliases.
     """
     if room is None:
         return None
@@ -127,6 +135,9 @@ def normalize_room(room: str | None) -> str | None:
         for known in ROOMS:
             if candidate == known.casefold():
                 return known
+    for candidate in candidates:
+        if candidate in ROOM_ALIASES:
+            return ROOM_ALIASES[candidate]
     return "Other"
 
 

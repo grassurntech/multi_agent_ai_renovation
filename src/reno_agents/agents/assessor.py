@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, build_model
 from reno_agents.domain.enums import Severity
+from reno_agents.media.intake import ROOMS
 
 IssueCategory = Literal[
     "paint",
@@ -71,7 +72,9 @@ ASSESSOR_INSTRUCTION = (
     "MEDIA id=<id> room=<room> kind=<photo or video> and, for a video frame, t=<seconds>s.\n\n"
     "For each issue give:\n"
     "- ref: your own short label for the issue, unique in your answer (for example r1, r2).\n"
-    "- room: the room tag from the label; if the room is unknown, the room you infer.\n"
+    "- room: the room tag from the label; if the room is unknown, the closest of: "
+    + ", ".join(ROOMS)
+    + ".\n"
     "- category: one of paint, flooring, appliance, electrical, plumbing, hardware, fixture, "
     "cabinetry, hvac, structural, other.\n"
     "- description: what is wrong, in one or two plain sentences.\n"

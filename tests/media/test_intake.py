@@ -690,3 +690,19 @@ def test_photo_decodes_never_overlap(
     for t in threads:
         t.join()
     assert peak == 1
+
+
+@pytest.mark.parametrize(
+    ("typed", "room"),
+    [
+        ("Bathroom", "Bath 1"),
+        ("bath", "Bath 1"),
+        ("BEDROOM", "Bedroom 1"),
+        ("Bath 2", "Bath 2"),
+        ("living room", "Living"),
+        ("Master bedroom", "Other"),
+        ("Hallway", "Other"),
+    ],
+)
+def test_normalize_room_maps_common_names(typed: str, room: str) -> None:
+    assert normalize_room(typed) == room
