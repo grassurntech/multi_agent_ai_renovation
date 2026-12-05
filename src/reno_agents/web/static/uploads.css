@@ -23,14 +23,18 @@
 .upload-msg { color: var(--gray-700); }
 .upload-row select { min-height: 44px; }
 .upload-row progress { width: 100%; height: var(--space-3); accent-color: var(--teal-dark); }
-.upload-row .btn { justify-self: start; }
+.upload-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .upload-summary { font-weight: 500; color: var(--black); }
 .upload-summary:empty { display: none; }
 .upload-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .upload-actions .btn { flex: 1 1 auto; }
 
 @media (min-width: 768px) {
-  .upload-row { grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); align-items: center; }
+  .upload-row { display: flex; flex-wrap: wrap; align-items: center; }
+  .upload-name { flex: 2 1 0; min-width: 0; }
+  .upload-row select { flex: 0 0 14rem; width: auto; }
+  .upload-msg { flex: 3 1 0; min-width: 0; }
+  .upload-row progress { order: 1; flex: 1 0 100%; }
   .upload-actions .btn { flex: 0 0 auto; }
 }
 

@@ -35,6 +35,8 @@
     item.msg.textContent = message;
     item.bar.hidden = state !== "sending";
     item.retry.hidden = !(state === "failed" || (state === "rejected" && item.retryable));
+    // Only a file that isn't on its way to the server, and isn't already there, can be removed.
+    item.drop.hidden = !(state === "ready" || state === "rejected" || state === "failed");
     item.room.disabled = state === "sending" || state === "stored" || state === "duplicate";
     summarise();
   }
@@ -69,15 +71,28 @@
       var msg = el("span", "upload-msg");
       var retry = el("button", "btn btn-ghost btn-sm", "Retry");
       retry.type = "button"; retry.hidden = true;
-      row.append(name, room, bar, msg, retry);
+      var drop = el("button", "btn btn-ghost btn-sm", "Remove");
+      drop.type = "button";
+      drop.setAttribute("aria-label", "Remove " + file.name);
+      var buttons = el("span", "upload-buttons");
+      buttons.append(retry, drop);
+      row.append(name, room, bar, msg, buttons);
       list.appendChild(row);
-      var item = { file: file, row: row, room: room, bar: bar, msg: msg, retry: retry, state: "ready", tries: 0, retryable: false };
+      var item = { file: file, row: row, room: room, bar: bar, msg: msg, retry: retry, drop: drop, state: "ready", tries: 0, retryable: false };
       retry.addEventListener("click", function () { item.tries = 0; queue(item); pump(); });
+      drop.addEventListener("click", function () { removeItem(item); });
       items.push(item);
       var problem = tooBig(file);
       if (problem) setState(item, "rejected", problem);
       else setState(item, "ready", "Ready");
     });
+  }
+
+  function removeItem(item) {
+    items.splice(items.indexOf(item), 1);
+    item.row.remove();
+    summarise();
+    input.focus(); // the button that had focus is gone
   }
 
   function queue(item) { setState(item, "waiting", "Waiting"); }

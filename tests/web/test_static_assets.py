@@ -81,3 +81,9 @@ def test_brand_tokens_present_and_no_old_emerald() -> None:
 def test_no_logo_images_committed() -> None:
     images = [p for p in STATIC.rglob("*") if p.suffix.lower() in {".png", ".jpg", ".svg", ".gif"}]
     assert images == []
+
+
+def test_upload_script_lets_a_waiting_file_be_removed() -> None:
+    js = (STATIC / "upload.js").read_text(encoding="utf-8")
+    assert '"Remove"' in js
+    assert "items.splice(" in js
