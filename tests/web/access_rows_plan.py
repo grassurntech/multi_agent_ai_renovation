@@ -104,7 +104,11 @@ ROWS: list[Row] = [
         "/units/{unit_id}/plan/_total",
         PM,
         ok=frozenset({200}),
-        data={"include": f"{PREFIX}paint"},
+        data={
+            "include": f"{PREFIX}paint",
+            "stage_seen": "planned",
+            "lines_seen": lines_digest(LINE_IDS),
+        },
         params=_unit_params,
     ),
     Row(

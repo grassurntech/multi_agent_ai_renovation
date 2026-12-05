@@ -1,10 +1,12 @@
 {# The live total. Rendered into #plan-total on the page and returned alone by POST …/plan/_total.
-   Context: total (PlanTotal), total_text, tier_labels, tier_totals. #}
+   Context: total (PlanTotal), total_text, tier_labels, tier_totals, saved (the PM's choices
+   were just stored). #}
 <p class="plan-total-amount">
   <span class="muted">Scope total</span>
   <strong>{{ total.currency }} {{ total_text }}</strong>
   <span class="muted">· {{ total.included }} line{{ "" if total.included == 1 else "s" }} included</span>
 </p>
+{% if saved %}<p class="hint">Choices saved</p>{% endif %}
 {% if total.error %}
 <p class="alert alert-error" role="alert">{{ total.error }}</p>
 {% else %}

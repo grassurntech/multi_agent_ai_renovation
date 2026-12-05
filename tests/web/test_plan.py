@@ -7,6 +7,7 @@ import pytest
 from conftest import LoginAs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 from plan_support import (
     TODAY,
     PlannedUnit,
@@ -206,6 +207,165 @@ def test_total_with_a_bad_estimate_says_what_to_fix(
     assert resp.status_code == 200
     assert "estimate" in resp.text.lower()
     assert "3,172.00" not in resp.text
+
+
+# --- choices are saved as the PM makes them ----------------------------------------------------
+
+
+def _autosave(client: TestClient, planned: PlannedUnit, form: dict[str, object]) -> Response:
+    return post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+
+
+def _stored(factory: sessionmaker[Session], planned: PlannedUnit) -> dict[str, tuple[object, ...]]:
+    with factory() as s:
+        rows = s.scalars(select(ScopeLine).where(ScopeLine.unit_id == planned.unit_id))
+        return {r.id: (r.included, r.primary_sku, r.pm_estimate, r.total) for r in rows}
+
+
+def test_choices_survive_leaving_the_page(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint, trim, odd = (planned.lines[n] for n in ("paint", "trim", "odd"))
+    form = {
+        **full_form(client, planned, odd_estimate="250.50"),
+        "include": [paint, odd],
+        f"swap_{paint}": "PNT-003",
+    }
+    resp = _autosave(client, planned, form)
+    assert resp.status_code == 200
+    assert "Choices saved" in resp.text
+
+    client.get(f"/units/{planned.unit_id}")  # leave the page...
+    html = client.get(f"/units/{planned.unit_id}/plan").text  # ...and come back
+    assert f'id="inc-{trim}" name="include" value="{trim}">' in html  # not checked
+    assert f'id="inc-{paint}" name="include" value="{paint}" checked>' in html
+    assert re.search(r'<option value="PNT-003" selected', html)
+    assert 'value="250.50"' in html
+    assert "Choices saved" not in html  # only the answer to a save says so
+    assert _stage(factory, planned.unit_id) == "planned"
+    with factory() as s:
+        assert s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).all() == []
+
+
+def test_total_without_the_stale_check_fields_saves_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    before = _stored(factory, planned)
+    form = full_form(client, planned, odd_estimate="250.50")
+    form["include"] = [planned.lines["paint"]]
+    del form["lines_seen"]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "Choices saved" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+def test_stale_draft_is_409_and_writes_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    stale = {**full_form(client, planned), "include": [planned.lines["trim"]]}
+    submitted = post_form(
+        client, f"/units/{planned.unit_id}/plan/submit", full_form(client, planned)
+    )
+    assert submitted.status_code == 303
+    before = _stored(factory, planned)
+
+    resp = _autosave(client, planned, stale)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert _stored(factory, planned) == before
+
+
+def test_draft_after_the_planner_replaced_the_lines_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    stale = full_form(client, planned)
+    with factory() as s:  # a re-plan: new line ids, same stage
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == planned.unit_id)):
+            line.id = line.id[:-4] + "ffff"
+        s.commit()
+    before = _stored(factory, planned)
+
+    assert _autosave(client, planned, stale).status_code == 409
+    assert _stored(factory, planned) == before
+
+
+@pytest.mark.parametrize("bad", ["12.", "abc", "-5"])
+def test_bad_estimate_on_draft_saves_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, bad: str
+) -> None:
+    assert _autosave(client, planned, full_form(client, planned)).status_code == 200
+    before = _stored(factory, planned)
+    form = full_form(client, planned, odd_estimate=bad)
+    form["include"] = [planned.lines["paint"], planned.lines["odd"]]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "alert-error" in resp.text and "estimate" in resp.text.lower()
+    assert "Choices saved" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+def test_draft_with_an_unknown_line_id_saves_nothing_and_does_not_echo_it(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    before = _stored(factory, planned)
+    form = full_form(client, planned)
+    form["include"] = ["X" * 5000]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "alert-error" in resp.text
+    assert "XXXXX" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+@pytest.mark.parametrize("who", ["asset_manager", "pm"])
+def test_draft_by_someone_else_is_403(
+    app: FastAPI,
+    login_as: LoginAs,
+    client: TestClient,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+    who: str,
+) -> None:
+    form = {**full_form(client, planned), "include": [planned.lines["trim"]]}
+    before = _stored(factory, planned)
+    with TestClient(app, follow_redirects=False) as other:
+        login_as(who, on=other)
+        resp = _autosave(other, planned, form)
+    assert resp.status_code == 403
+    assert _stored(factory, planned) == before
+
+
+def test_cleared_estimate_is_highlighted_and_blocks_submit(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    odd = planned.lines["odd"]
+    assert _autosave(client, planned, full_form(client, planned)).status_code == 200
+    assert 'value="500.00"' in client.get(f"/units/{planned.unit_id}/plan").text
+
+    cleared = _autosave(client, planned, full_form(client, planned, odd_estimate=""))
+    assert cleared.status_code == 200
+    assert "2,672.00" in cleared.text  # the dropped 500 is not still counted
+
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    field = re.search(rf'<input[^>]*name="estimate_{odd}"[^>]*>', html, re.S)
+    assert field and 'value=""' in field.group(0)
+    assert f'href="#line-{odd}"' in html
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/submit",
+        full_form(client, planned, odd_estimate=""),
+    )
+    assert resp.status_code == 422
+    assert "Add a materials estimate" in resp.text
+    assert _stage(factory, planned.unit_id) == "planned"
 
 
 # --- submit -----------------------------------------------------------------------------------
