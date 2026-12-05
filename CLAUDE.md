@@ -12,6 +12,7 @@ This file is the **table of contents** for the project. Read it first, then open
 | [docs/design-docs/core-beliefs.md](docs/design-docs/core-beliefs.md) | Guiding principles and accepted trade-offs | Any non-obvious design choice |
 | [docs/design-docs/tool-free-agents.md](docs/design-docs/tool-free-agents.md) | Why agents are tool-free and how code reconciles their output | Changing an agent, its schema, or its reconciliation |
 | [docs/design-docs/reno-agents-system.md](docs/design-docs/reno-agents-system.md) | Full system design: roles, unit lifecycle, the four agents, media, inventory, web app | Building or changing any agent or workflow |
+| [docs/design-docs/user-testing-2026-12.md](docs/design-docs/user-testing-2026-12.md) | User testing round 1: feedback batches, order, batch designs | Acting on user-testing feedback |
 | **Execution plans** | | |
 | [docs/PLANS.md](docs/PLANS.md) | How plans are written and moved | Starting multi-step work |
 | [docs/exec-plans/active/](docs/exec-plans/active/) | Plans in progress | Resuming work |
