@@ -1,5 +1,7 @@
 # User Testing Batch 1: Quick Fixes Implementation Plan
 
+> **Outcome (2026-12-07):** shipped in PR #14 (merged). All nine tasks built test-first; 6238 tests. Review and Rule 2 changed the plan: saving and submitting also check a `choices_seen` fingerprint, `static/plan.js` holds Submit during saves, and a re-sent file fills a missing room (see the [design doc](../../design-docs/user-testing-2026-12.md); the code is authoritative). Open findings are TD-030–TD-032.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix the friction and bugs from user testing round 1, batch 1. Room dropdowns start

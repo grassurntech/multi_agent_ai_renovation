@@ -26,6 +26,11 @@
   The CSP forbids them.
 - **State changes are POST** and call a Phase 2 service. A route never writes `unit.stage` and
   never calls a model: model work is enqueued as a job. GET never changes state.
+- **Autosaving forms** send back what the page last saw (the plan's `stage_seen`, `lines_seen`,
+  `choices_seen`). The server writes only against those, and each save returns the next
+  `choices_seen` as an out-of-band htmx swap.
+- **Page scripts** (`static/upload.js`, `static/plan.js`) are enhancements: the page works without
+  them. There is no JavaScript test runner, so check their behaviour in a browser (TD-032).
 - **CSRF.** Every POST sends the session token, in one of three ways:
   - the `X-CSRF-Token` header. `base.html` adds it to every htmx request with `hx-headers`, and
     renders the token in `<meta name="csrf-token">` for scripts such as `upload.js`;

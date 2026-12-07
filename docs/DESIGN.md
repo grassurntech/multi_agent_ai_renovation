@@ -34,6 +34,9 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 - **Buttons:** `.btn-primary` (black → `#374151`), `.btn-teal` (`#2D5C5A` → `#5B9490` with black text,
   because white on `#5B9490` is 3.4:1),
   `.btn-ghost` (outline), `.btn-ghost-dark` (on the black header); `.btn-sm`, `.btn-block`.
+- **Section jump links:** `.jump-nav`, outlined pill buttons with a 44 px tap height.
+- **Needs a price:** an included line without a required estimate gets a `--danger` outline in CSS
+  (`:has()`, no script); the total box links to each one, which is the accessible cue.
 - **Card:** `.card`, gray-50 with 24 px padding; `.card-link` adds the hover lift.
 - **Forms:** `.field` wraps a `<label>` and `.input` (1 px `#E5E7EB`, focus ring
   `0 0 0 3px rgba(10,10,10,.08)`); `.field-error` for a field's message.
