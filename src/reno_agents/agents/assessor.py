@@ -8,16 +8,20 @@ Two tool-free agents, each making one structured-output call:
 
 Nothing the model says is stored as given: ``services.assessment`` reconciles every answer
 against the database first.
+
+Each evidence item may carry a box around the defect. The coordinate convention asked for
+follows the model's family (``media.boxes``), so the instruction is built per model.
 """
 
 from decimal import Decimal
 from typing import Literal
 
 from google.adk.agents import LlmAgent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, build_model
 from reno_agents.domain.enums import Severity
+from reno_agents.media.boxes import BoxFamily, box_family
 from reno_agents.media.intake import ROOMS
 
 IssueCategory = Literal[
@@ -38,6 +42,16 @@ IssueCategory = Literal[
 class EvidenceOut(BaseModel):
     media_id: str
     ts_s: float | None = None
+    # Four numbers in the model family's convention, or null. No length or range limits here:
+    # ``media.boxes`` checks them, and a bad box must never cost the rest of the answer.
+    box: list[float] | None = None
+
+    @field_validator("box", mode="before")
+    @classmethod
+    def _numbers_or_none(cls, value: object) -> object:
+        if isinstance(value, list) and all(type(v) in (int, float, Decimal) for v in value):
+            return value
+        return None
 
 
 class AssessorIssueOut(BaseModel):
@@ -69,7 +83,8 @@ ASSESSOR_INSTRUCTION = (
     + "You are the Reno Assessor. You inspect photos and videos of an apartment unit before "
     "renovation and list every problem a renovation would need to fix.\n\n"
     "Each photo, video or video frame is preceded by a label line of the form "
-    "MEDIA id=<id> room=<room> kind=<photo or video> and, for a video frame, t=<seconds>s.\n\n"
+    "MEDIA id=<id> room=<room> kind=<photo or video>, then size=<width>x<height> (the image's "
+    "pixel size) for a still image and, for a video frame, t=<seconds>s.\n\n"
     "For each issue give:\n"
     "- ref: your own short label for the issue, unique in your answer (for example r1, r2).\n"
     "- room: the room tag from the label; if the room is unknown, the closest of: "
@@ -95,8 +110,31 @@ ASSESSOR_INSTRUCTION = (
     "as written in its label. For a video, also give ts_s, the time in seconds where it is "
     "visible; for a photo, ts_s is null.\n\n"
     "Report the same issue once, citing all the media that show it. If you see no issues, "
-    "return an empty issues list."
+    "return an empty issues list.\n\n"
+    "Never report tenant belongings, furniture, clutter, personal items or people: they are "
+    "not part of the unit. Damage to the unit itself near them is still an issue."
 )
+
+_BOX_RULE = (
+    "Each evidence item also has a box that marks where the issue is in that image. Box the "
+    "defect itself, not the whole object it is on, with one tight box per evidence item.\n"
+)
+_BOX_PARAGRAPHS: dict[BoxFamily | None, str] = {
+    "claude": _BOX_RULE
+    + "box: [x1, y1, x2, y2] in pixels of that image, using the size= in its label: x1, y1 is "
+    "the top-left corner and x2, y2 the bottom-right corner. Use null if you cannot place it, "
+    "or if its label has no size=.",
+    "gemini": _BOX_RULE
+    + "box: [ymin, xmin, ymax, xmax] scaled 0 to 1000 over that image's height and width. Use "
+    "null if you cannot place it, or for a whole video.",
+    None: "box: always null for every evidence item; do not try to mark where the defect "
+    "itself is.",
+}
+
+
+def assessor_instruction(model: str) -> str:
+    """The Assessor's instruction, with the box convention of ``model``'s family."""
+    return f"{ASSESSOR_INSTRUCTION}\n\n{_BOX_PARAGRAPHS[box_family(model)]}"
 
 CONSOLIDATOR_INSTRUCTION = (
     SAFETY_PREAMBLE
@@ -115,7 +153,7 @@ def build_assessor_agent(model: str) -> LlmAgent:
     return LlmAgent(
         name="reno_assessor",
         model=build_model(model),
-        instruction=ASSESSOR_INSTRUCTION,
+        instruction=assessor_instruction(model),
         output_schema=AssessorOutput,
         output_key="assessment",
     )
