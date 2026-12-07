@@ -12,6 +12,7 @@ from seed_units import (
     FAKE_MP4,
     FAKE_MP4_SIZE,
     add_frame,
+    add_issue,
     add_media,
     add_unit,
     jpeg_bytes,
@@ -283,3 +284,153 @@ def test_anonymous_gets_the_login_redirect(
     resp = client.get(f"/units/{unit_id}/media/{media_id}")
     assert resp.status_code == 303
     assert resp.headers["location"].startswith("/login?next=")
+
+
+# --- the evidence page ------------------------------------------------------------------------
+
+
+def test_view_page_shows_the_photo_with_a_back_button(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "V-1")
+    m = add_media(factory, store, u, room="Bath 1")
+    login_as("pm")
+    resp = client.get(f"/units/{u}/media/{m}/view?back=issues")
+    assert resp.status_code == 200
+    html = resp.text
+    assert f'<img src="/units/{u}/media/{m}"' in html
+    assert f'href="/units/{u}/issues">Back to issues</a>' in html
+    assert "Evidence" in html and "Bath 1" in html and "Before" in html
+    assert f'href="/units/{u}/media/{m}">Open the original file</a>' in html
+    assert "media.css" in html
+
+
+def test_view_page_says_when_there_is_no_room(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "V-ROOM")
+    m = add_media(factory, store, u, room=None)
+    login_as("pm")
+    assert "No room" in client.get(f"/units/{u}/media/{m}/view").text
+
+
+def test_view_page_starts_a_video_at_the_cited_second(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "V-VID")
+    m = add_media(factory, store, u, kind="video")
+    login_as("pm")
+    html = client.get(f"/units/{u}/media/{m}/view?back=unit&t=12.5").text
+    assert f'src="/units/{u}/media/{m}#t=12.5"' in html
+    assert '<video controls preload="metadata"' in html
+    assert f'src="/units/{u}/media/{m}"' in client.get(f"/units/{u}/media/{m}/view").text
+
+
+@pytest.mark.parametrize(
+    ("back", "href", "text"),
+    [
+        ("unit", "/units/{u}", "Back to the unit"),
+        ("qa", "/units/{u}/qa", "Back to QA review"),
+        ("leasing", "/leasing", "Back to leasing"),
+    ],
+)
+def test_view_page_back_targets(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    back: str,
+    href: str,
+    text: str,
+) -> None:
+    u = add_unit(factory, "V-BACK")
+    m = add_media(factory, store, u)
+    login_as("pm")
+    html = client.get(f"/units/{u}/media/{m}/view?back={back}").text
+    assert f'href="{href.format(u=u)}">{text}</a>' in html
+
+
+@pytest.mark.parametrize(
+    "back",
+    [
+        "//evil.example.com",
+        "https://evil.example.com",
+        "javascript:alert(1)",
+        "nope",
+        "",
+        "x" * 600,
+    ],
+)
+def test_unknown_back_falls_back_to_the_unit(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    back: str,
+) -> None:
+    u = add_unit(factory, "V-EVIL")
+    m = add_media(factory, store, u)
+    login_as("pm")
+    resp = client.get(f"/units/{u}/media/{m}/view", params={"back": back})
+    assert resp.status_code == 200
+    assert f'href="/units/{u}">Back to the unit</a>' in resp.text
+    assert "evil" not in resp.text and "alert(1)" not in resp.text
+
+
+@pytest.mark.parametrize("t", ["-1", "86401", "abc", "nan", "inf"])
+def test_bad_timestamp_is_422(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    t: str,
+) -> None:
+    u = add_unit(factory, "V-T")
+    m = add_media(factory, store, u, kind="video")
+    login_as("pm")
+    assert client.get(f"/units/{u}/media/{m}/view", params={"t": t}).status_code == 422
+
+
+def test_view_of_another_units_media_is_404(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "V-MINE")
+    other = add_unit(factory, "V-THEIRS")
+    m = add_media(factory, store, u)
+    login_as("pm")
+    assert client.get(f"/units/{other}/media/{m}/view").status_code == 404
+
+
+def test_leasing_sees_only_finished_photos_of_a_ready_unit(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    ready = add_unit(factory, "V-READY", stage="ready_to_lease")
+    after = add_media(factory, store, ready, phase="after")
+    before = add_media(factory, store, ready, phase="before")
+    other = add_unit(factory, "V-DRAFT")
+    draft_after = add_media(factory, store, other, phase="after")
+    login_as("leasing")
+    ok = client.get(f"/units/{ready}/media/{after}/view?back=unit")
+    assert ok.status_code == 200
+    # A leasing user can't open the unit page, so the way back is always the leasing view.
+    assert 'href="/leasing">Back to leasing</a>' in ok.text
+    assert client.get(f"/units/{ready}/media/{before}/view").status_code == 404
+    assert client.get(f"/units/{other}/media/{draft_after}/view").status_code == 404
+
+
+def test_evidence_links_open_the_view_page(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "V-LINK", stage="assessed")
+    photo = add_media(factory, store, u)
+    video = add_media(factory, store, u, kind="video")
+    add_issue(factory, u, description="Crack", evidence=(photo, None))
+    add_issue(factory, u, description="Drip", evidence=(video, "4.5"))
+    login_as("pm")
+    issues = client.get(f"/units/{u}/issues").text
+    assert f'href="/units/{u}/media/{photo}/view?back=issues"' in issues
+    assert f"/units/{u}/media/{video}/view?back=issues&amp;t=4.5" in issues
+    unit_page = client.get(f"/units/{u}").text
+    assert f'href="/units/{u}/media/{photo}/view?back=unit"' in unit_page  # gallery and table
+    assert f"/units/{u}/media/{video}/view?back=unit&amp;t=4.5" in unit_page
+    assert f'href="/units/{u}/media/{video}/view?back=unit"' in unit_page  # the video tile

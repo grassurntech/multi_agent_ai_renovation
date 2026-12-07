@@ -218,7 +218,7 @@ def add(
     request: Request,
     user: User = Depends(require_roles(*REVIEWERS)),
     unit: Unit = Depends(unit_for),
-    room: str = Form(max_length=200),
+    room: str = Form(default="", max_length=200),
     category: str = Form(max_length=40),
     description: str = Form(max_length=2000),
     severity: str = Form(max_length=20),
@@ -226,6 +226,8 @@ def add(
     quantity_unit: str = Form(default="", max_length=40),
     s: Session = DB,
 ) -> Response:
+    if not room.strip():
+        raise ValueError("Choose a room")
     sev = _parse_severity(severity)
     if sev is None:
         raise ValueError("Pick a severity from the list.")

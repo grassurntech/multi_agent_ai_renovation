@@ -7,6 +7,7 @@ import pytest
 from conftest import LoginAs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 from plan_support import (
     TODAY,
     PlannedUnit,
@@ -23,6 +24,9 @@ from reno_agents.calc.costing import line_cost
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, StageEvent, Unit, User
 from reno_agents.reference import load_reference
+from reno_agents.web import templating
+
+STATIC = templating.STATIC_DIR
 
 pytestmark = pytest.mark.usefixtures("pin_today")
 
@@ -205,6 +209,212 @@ def test_total_with_a_bad_estimate_says_what_to_fix(
     assert "3,172.00" not in resp.text
 
 
+# --- choices are saved as the PM makes them ----------------------------------------------------
+
+
+def _autosave(client: TestClient, planned: PlannedUnit, form: dict[str, object]) -> Response:
+    return post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+
+
+def _stored(factory: sessionmaker[Session], planned: PlannedUnit) -> dict[str, tuple[object, ...]]:
+    with factory() as s:
+        rows = s.scalars(select(ScopeLine).where(ScopeLine.unit_id == planned.unit_id))
+        return {r.id: (r.included, r.primary_sku, r.pm_estimate, r.total) for r in rows}
+
+
+def test_choices_survive_leaving_the_page(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint, trim, odd = (planned.lines[n] for n in ("paint", "trim", "odd"))
+    form = {
+        **full_form(client, planned, odd_estimate="250.50"),
+        "include": [paint, odd],
+        f"swap_{paint}": "PNT-003",
+    }
+    resp = _autosave(client, planned, form)
+    assert resp.status_code == 200
+    assert "Choices saved" in resp.text
+
+    client.get(f"/units/{planned.unit_id}")  # leave the page...
+    html = client.get(f"/units/{planned.unit_id}/plan").text  # ...and come back
+    assert f'id="inc-{trim}" name="include" value="{trim}">' in html  # not checked
+    assert f'id="inc-{paint}" name="include" value="{paint}" checked>' in html
+    assert re.search(r'<option value="PNT-003" selected', html)
+    assert 'value="250.50"' in html
+    assert "Choices saved" not in html  # only the answer to a save says so
+    assert _stage(factory, planned.unit_id) == "planned"
+    with factory() as s:
+        assert s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id)).all() == []
+
+
+@pytest.mark.parametrize("absent", ["stage_seen", "lines_seen", "choices_seen"])
+def test_total_without_the_stale_check_fields_saves_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, absent: str
+) -> None:
+    before = _stored(factory, planned)
+    form = full_form(client, planned, odd_estimate="250.50")
+    form["include"] = [planned.lines["paint"]]
+    del form[absent]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "Choices saved" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+def test_stale_draft_is_409_and_writes_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    stale = {**full_form(client, planned), "include": [planned.lines["trim"]]}
+    submitted = post_form(
+        client, f"/units/{planned.unit_id}/plan/submit", full_form(client, planned)
+    )
+    assert submitted.status_code == 303
+    before = _stored(factory, planned)
+
+    resp = _autosave(client, planned, stale)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert _stored(factory, planned) == before
+
+
+def test_draft_after_the_planner_replaced_the_lines_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    stale = full_form(client, planned)
+    with factory() as s:  # a re-plan: new line ids, same stage
+        for line in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == planned.unit_id)):
+            line.id = line.id[:-4] + "ffff"
+        s.commit()
+    before = _stored(factory, planned)
+
+    assert _autosave(client, planned, stale).status_code == 409
+    assert _stored(factory, planned) == before
+
+
+@pytest.mark.parametrize("bad", ["12.", "abc", "-5"])
+def test_bad_estimate_on_draft_saves_nothing(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, bad: str
+) -> None:
+    assert _autosave(client, planned, full_form(client, planned)).status_code == 200
+    before = _stored(factory, planned)
+    form = full_form(client, planned, odd_estimate=bad)
+    form["include"] = [planned.lines["paint"], planned.lines["odd"]]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "alert-error" in resp.text and "estimate" in resp.text.lower()
+    assert "Choices saved" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+def test_draft_with_an_unknown_line_id_saves_nothing_and_does_not_echo_it(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    before = _stored(factory, planned)
+    form = full_form(client, planned)
+    form["include"] = ["X" * 5000]
+
+    resp = _autosave(client, planned, form)
+
+    assert resp.status_code == 200
+    assert "alert-error" in resp.text
+    assert "XXXXX" not in resp.text
+    assert _stored(factory, planned) == before
+
+
+@pytest.mark.parametrize("who", ["asset_manager", "pm"])
+def test_draft_by_someone_else_is_403(
+    app: FastAPI,
+    login_as: LoginAs,
+    client: TestClient,
+    factory: sessionmaker[Session],
+    planned: PlannedUnit,
+    who: str,
+) -> None:
+    form = {**full_form(client, planned), "include": [planned.lines["trim"]]}
+    before = _stored(factory, planned)
+    with TestClient(app, follow_redirects=False) as other:
+        login_as(who, on=other)
+        resp = _autosave(other, planned, form)
+    assert resp.status_code == 403
+    assert _stored(factory, planned) == before
+
+
+def test_cleared_estimate_is_highlighted_and_blocks_submit(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    odd = planned.lines["odd"]
+    assert _autosave(client, planned, full_form(client, planned)).status_code == 200
+    assert 'value="500.00"' in client.get(f"/units/{planned.unit_id}/plan").text
+
+    cleared = _autosave(client, planned, full_form(client, planned, odd_estimate=""))
+    assert cleared.status_code == 200
+    assert "2,672.00" in cleared.text  # the dropped 500 is not still counted
+
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    field = re.search(rf'<input[^>]*name="estimate_{odd}"[^>]*>', html, re.S)
+    assert field and 'value=""' in field.group(0)
+    assert f'href="#line-{odd}"' in html
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/submit",
+        full_form(client, planned, odd_estimate=""),
+    )
+    assert resp.status_code == 422
+    assert "Add a materials estimate" in resp.text
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+_NEXT_TOKEN = re.compile(
+    r'name="choices_seen" value="([0-9a-f]{16})" id="choices-seen"[^>]*hx-swap-oob="true"'
+)
+
+
+def test_a_second_tab_cannot_overwrite_saved_choices(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint = planned.lines["paint"]
+    first_tab = {**full_form(client, planned, odd_estimate="250"), f"swap_{paint}": "PNT-003"}
+    second_tab = full_form(client, planned, odd_estimate="")  # loaded before the first tab saved
+    second_tab["include"] = [paint]
+    assert _autosave(client, planned, first_tab).status_code == 200
+    before = _stored(factory, planned)
+
+    resp = _autosave(client, planned, second_tab)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert "Choices saved" not in resp.text
+    assert not _NEXT_TOKEN.search(resp.text)  # no fresh token for the page that is behind
+    assert _stored(factory, planned) == before
+
+
+def test_each_save_hands_the_page_the_token_for_the_next_one(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint, trim, odd = (planned.lines[n] for n in ("paint", "trim", "odd"))
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    assert html.count('id="choices-seen"') == 1 and "hx-swap-oob" not in html
+    form = {**full_form(client, planned, odd_estimate="250"), f"swap_{paint}": "PNT-003"}
+
+    first = _autosave(client, planned, form)
+    token = _NEXT_TOKEN.search(first.text)
+    assert token
+    form["choices_seen"] = token.group(1)  # what htmx puts back into the same page
+    form["include"] = [paint, odd]
+    second = _autosave(client, planned, form)
+
+    assert second.status_code == 200 and "Choices saved" in second.text
+    assert _stored(factory, planned)[trim][0] is False
+    latest = _NEXT_TOKEN.search(second.text)
+    assert latest
+    assert page_tokens(client, planned.unit_id)["choices_seen"] == latest.group(1)
+
+
 # --- submit -----------------------------------------------------------------------------------
 
 
@@ -273,6 +483,65 @@ def test_stale_submit_is_409(
             )
         ).all()
         assert len(events) == 1
+
+
+def test_submit_over_choices_saved_since_the_page_read_them_is_409(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    behind = full_form(client, planned)
+    newer = {**full_form(client, planned), "include": [planned.lines["paint"]]}
+    assert "Choices saved" in _autosave(client, planned, newer).text
+    saved = _stored(factory, planned)
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", behind)
+
+    assert resp.status_code == 409
+    assert "this unit changed" in resp.text.lower()
+    assert _stored(factory, planned) == saved
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_submit_goes_through_when_the_pages_own_save_landed_unseen(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    """A save is stored but its answer never reaches the page: Submit carries the old
+    ``choices_seen`` with exactly the stored choices, so nothing is overwritten."""
+    paint, odd = planned.lines["paint"], planned.lines["odd"]
+    form = full_form(client, planned, odd_estimate="250.5")
+    form["include"] = [paint, odd]
+    form[f"swap_{paint}"] = "PNT-002"
+    assert "Choices saved" in _autosave(client, planned, form).text
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+
+    assert resp.status_code == 303
+    assert _stage(factory, planned.unit_id) != "planned"
+
+
+def test_submit_without_the_saved_choices_token_is_refused(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    form = full_form(client, planned)
+    del form["choices_seen"]
+
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", form)
+
+    assert resp.status_code == 422
+    assert _stage(factory, planned.unit_id) == "planned"
+
+
+def test_only_a_plan_page_that_can_submit_loads_the_script_that_holds_submit(
+    client: TestClient, login_as: LoginAs, planned: PlannedUnit
+) -> None:
+    assert "/static/plan.js" in client.get(f"/units/{planned.unit_id}/plan").text
+    login_as("asset_manager")
+    assert "/static/plan.js" not in client.get(f"/units/{planned.unit_id}/plan").text
+
+
+def test_the_script_holds_submit_while_a_save_is_on_its_way(client: TestClient) -> None:
+    """Behaviour is checked in a browser; this pins what the script keys on."""
+    js = client.get("/static/plan.js").text
+    assert '"htmx-request"' in js and "preventDefault()" in js and "form.submit()" in js
 
 
 def test_submit_after_the_planner_replaced_the_lines_is_409(
@@ -394,7 +663,9 @@ def test_submit_with_another_units_line_id_is_422(
 
 def test_submit_on_an_unknown_unit_is_404(client: TestClient, pm: User) -> None:
     resp = post_form(
-        client, "/units/nope/plan/submit", {"stage_seen": "planned", "lines_seen": "x"}
+        client,
+        "/units/nope/plan/submit",
+        {"stage_seen": "planned", "lines_seen": "x", "choices_seen": "x"},
     )
     assert resp.status_code == 404
 
@@ -497,3 +768,40 @@ def test_total_of_only_an_unpriced_line_asks_for_the_estimate(
     )
     assert "estimate" in resp.text.lower()
     assert "greater than 0" not in resp.text
+
+
+# --- included lines that still need a price ---------------------------------------------------
+
+
+def test_total_links_each_line_missing_a_price(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned, odd_estimate="")
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
+    assert resp.status_code == 200
+    assert f'href="#line-{planned.lines["odd"]}"' in resp.text
+    assert "Living: " in resp.text  # the link says which line
+    assert f'href="#line-{planned.lines["paint"]}"' not in resp.text
+
+
+def test_total_with_every_price_links_nothing(client: TestClient, planned: PlannedUnit) -> None:
+    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", full_form(client, planned))
+    assert 'href="#line-' not in resp.text
+
+
+def test_plan_lines_carry_anchor_and_procurement_class(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    assert f'id="line-{planned.lines["odd"]}"' in html
+    assert 'class="plan-line is-procurement' in html
+    assert html.count("is-procurement") == 1
+    assert 'class="input estimate-input"' in html
+
+
+def test_plan_css_outlines_an_included_line_with_an_empty_estimate() -> None:
+    css = (STATIC / "plan.css").read_text(encoding="utf-8")
+    selector = (
+        '.plan-line.is-procurement:has(input[name="include"]:checked)'
+        ":has(.estimate-input:placeholder-shown)"
+    )
+    assert selector in css
+    assert 'content: "Needs a price"' in css

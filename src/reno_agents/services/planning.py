@@ -342,45 +342,15 @@ def submit_scope(
     a scope whose roadmap cannot be scheduled from ``today`` (TD-014).
     A total strictly over ``settings.approval_threshold`` waits for the asset manager.
     """
-    unit = _unit(s, unit_id)
-    actor = _active_user_with_role(s, actor_id, PM_ROLE)
-    if actor is None or (unit.pm_user_id is not None and unit.pm_user_id != actor.id):
-        raise PermissionError("only the unit's PM can submit its scope")
-    _require_event(unit, Event.SCOPE_SUBMITTED)
-    lines = {
-        line.id: line
-        for line in s.scalars(
-            select(ScopeLine).where(
-                ScopeLine.unit_id == unit_id,
-                ScopeLine.status == "proposed",
-                ScopeLine.is_change_request.is_(False),
-            )
-        )
-    }
+    _require_scope_pm(s, unit_id, actor_id)
+    lines = _proposed_lines(s, unit_id)
     included = set(selection.included_line_ids)
-    for line_id in (*included, *selection.swaps, *selection.estimates):
-        if not isinstance(line_id, str) or line_id not in lines:
-            raise ValueError(f"{line_id!r} is not a proposed line of this unit")
+    _check_ids(lines, selection)
     if not included:
         raise ValueError("scope is empty")
 
     approved_items = {item.sku: item for item in ref.catalog.active(today)}
-    costs: dict[str, LineCost] = {}
-    for line_id, sku in selection.swaps.items():
-        line = lines[line_id]
-        options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
-        if sku not in options:
-            raise ValueError(
-                f"swap to {sku!r} is not the primary or a fallback of line {line_id!r}"
-            )
-        if sku not in approved_items:
-            raise ValueError(f"swap to {sku!r} is no longer an approved item")
-        costs[line_id] = line_cost(line.measured_qty, approved_items[sku], _labor(line, ref))
-    for line_id, estimate in selection.estimates.items():
-        line = lines[line_id]
-        if not line.procurement_needed:
-            raise ValueError(f"line {line_id!r} is priced from inventory and takes no estimate")
-        costs[line_id] = line_cost(line.measured_qty, None, _labor(line, ref), estimate=estimate)
+    costs = _checked_choices(lines, selection, approved_items, ref)
     for line_id in sorted(included):
         if lines[line_id].procurement_needed and line_id not in selection.estimates:
             raise MissingEstimate(f"line {line_id!r} needs a PM cost estimate to be included")
@@ -400,24 +370,7 @@ def submit_scope(
     )
 
     # Everything is valid: write.
-    for line_id, cost in costs.items():
-        line = lines[line_id]
-        line.purchase_qty = cost.purchase_qty
-        line.materials, line.labor, line.total = cost.materials, cost.labor, cost.total
-        if line_id in selection.estimates:
-            line.pm_estimate = cost.materials
-    for line_id, sku in selection.swaps.items():
-        line = lines[line_id]
-        assert line.primary_sku is not None
-        options = [line.primary_sku, *line.fallback_skus]
-        line.primary_sku = sku
-        line.fallback_skus = [other for other in options if other != sku]  # new list: JSON column
-        mismatch = unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
-        line.flags = with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
-    for line in lines.values():
-        line.included = line.id in included
-        if not line.included:
-            line.approval_id = None  # it is not part of the approval this submission writes
+    _write_choices(lines, selection, costs, approved_items, ref)
     s.flush()
     stage = apply_event(
         s,
@@ -444,6 +397,133 @@ def submit_scope(
     if auto:
         _build_roadmap(s, unit_id, approved_on=today, settings=settings, ref=ref)
     return stage
+
+
+def save_scope_draft(
+    s: Session,
+    unit_id: str,
+    selection: ScopeSelection,
+    *,
+    actor_id: str,
+    ref: Reference,
+    today: date,
+) -> None:
+    """Keep the PM's choices on the proposed lines, without submitting the scope.
+
+    The same actor, stage, id, swap and estimate checks as ``submit_scope``, and nothing is
+    written when one fails. A draft may be incomplete: no line need be included and estimates
+    may be missing. A procurement-needed line with no estimate in ``selection`` loses its saved
+    one. No approval, stage event or roadmap is written.
+    """
+    _require_scope_pm(s, unit_id, actor_id)
+    lines = _proposed_lines(s, unit_id)
+    _check_ids(lines, selection)
+    approved_items = {item.sku: item for item in ref.catalog.active(today)}
+    costs = _checked_choices(lines, selection, approved_items, ref)
+    _write_choices(lines, selection, costs, approved_items, ref)
+    for line in lines.values():  # blanked on a line the PM left out (included ones: done above)
+        if not line.included and line.id not in selection.estimates:
+            _clear_estimate(line)
+    s.flush()
+
+
+def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
+    """The actor may change the unit's scope now: its PM, while the unit can be submitted.
+
+    The unit row is locked and re-read, so a draft save and a submit cannot overtake each other:
+    whichever comes second sees what the first one stored.
+    """
+    unit = lock_unit(s, unit_id)
+    actor = _active_user_with_role(s, actor_id, PM_ROLE)
+    if actor is None or (unit.pm_user_id is not None and unit.pm_user_id != actor.id):
+        raise PermissionError("only the unit's PM can submit its scope")
+    _require_event(unit, Event.SCOPE_SUBMITTED)
+
+
+def _proposed_lines(s: Session, unit_id: str) -> dict[str, ScopeLine]:
+    rows = s.scalars(
+        select(ScopeLine)
+        .where(
+            ScopeLine.unit_id == unit_id,
+            ScopeLine.status == "proposed",
+            ScopeLine.is_change_request.is_(False),
+        )
+        .execution_options(populate_existing=True)  # as stored, not as read before the lock
+    )
+    return {line.id: line for line in rows}
+
+
+def _check_ids(lines: Mapping[str, ScopeLine], selection: ScopeSelection) -> None:
+    for line_id in (*selection.included_line_ids, *selection.swaps, *selection.estimates):
+        if not isinstance(line_id, str) or line_id not in lines:
+            raise ValueError(f"{line_id!r} is not a proposed line of this unit")
+
+
+def _checked_choices(
+    lines: Mapping[str, ScopeLine],
+    selection: ScopeSelection,
+    approved_items: Mapping[str, InventoryItem],
+    ref: Reference,
+) -> dict[str, LineCost]:
+    """The new cost of every line the selection re-prices. Raises ``ValueError``; writes nothing.
+
+    ``selection``'s ids must already be known to be in ``lines`` (``_check_ids``).
+    """
+    costs: dict[str, LineCost] = {}
+    for line_id, sku in selection.swaps.items():
+        line = lines[line_id]
+        options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
+        if sku not in options:
+            raise ValueError(
+                f"swap to {sku!r} is not the primary or a fallback of line {line_id!r}"
+            )
+        if sku not in approved_items:
+            raise ValueError(f"swap to {sku!r} is no longer an approved item")
+        costs[line_id] = line_cost(line.measured_qty, approved_items[sku], _labor(line, ref))
+    for line_id, estimate in selection.estimates.items():
+        line = lines[line_id]
+        if not line.procurement_needed:
+            raise ValueError(f"line {line_id!r} is priced from inventory and takes no estimate")
+        costs[line_id] = line_cost(line.measured_qty, None, _labor(line, ref), estimate=estimate)
+    return costs
+
+
+def _write_choices(
+    lines: Mapping[str, ScopeLine],
+    selection: ScopeSelection,
+    costs: Mapping[str, LineCost],
+    approved_items: Mapping[str, InventoryItem],
+    ref: Reference,
+) -> None:
+    """Store a checked selection on the lines: costs, estimates, swaps and what is included."""
+    for line_id, cost in costs.items():
+        line = lines[line_id]
+        line.purchase_qty = cost.purchase_qty
+        line.materials, line.labor, line.total = cost.materials, cost.labor, cost.total
+        if line_id in selection.estimates:
+            line.pm_estimate = cost.materials
+    for line_id, sku in selection.swaps.items():
+        line = lines[line_id]
+        assert line.primary_sku is not None
+        options = [line.primary_sku, *line.fallback_skus]
+        line.primary_sku = sku
+        line.fallback_skus = [other for other in options if other != sku]  # new list: JSON column
+        mismatch = unit_mismatch(line.qty_unit, approved_items[sku], _labor(line, ref))
+        line.flags = with_flag(line.flags, FLAG_UNIT_MISMATCH, mismatch)
+    for line in lines.values():
+        line.included = line.id in selection.included_line_ids
+        if not line.included:
+            line.approval_id = None  # it is not part of the approval a submission writes
+        elif line.id not in selection.estimates:
+            _clear_estimate(line)
+
+
+def _clear_estimate(line: ScopeLine) -> None:
+    """Drop a procurement-needed line's saved estimate; its labor cost stays."""
+    if line.procurement_needed and line.pm_estimate is not None:
+        line.pm_estimate = None
+        line.materials = to_money(Decimal("0"))
+        line.total = line.labor
 
 
 def decide_am_approval(
@@ -529,6 +609,19 @@ def _check_roadmap(
 
 def _unit(s: Session, unit_id: str) -> Unit:
     unit = s.get(Unit, unit_id)
+    if unit is None:
+        raise LookupError(f"unit {unit_id!r} not found")
+    return unit
+
+
+def lock_unit(s: Session, unit_id: str) -> Unit:
+    """The unit as stored, with its row locked until commit (``LookupError`` if unknown)."""
+    unit = s.scalars(
+        select(Unit)
+        .where(Unit.id == unit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if unit is None:
         raise LookupError(f"unit {unit_id!r} not found")
     return unit

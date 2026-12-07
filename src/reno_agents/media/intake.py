@@ -17,7 +17,7 @@ import shutil
 import tempfile
 import threading
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -44,6 +44,7 @@ __all__ = [
     "ALLOWED",
     "DECODE_LOCK",
     "ROOMS",
+    "ROOM_ALIASES",
     "IngestResult",
     "Ingested",
     "MediaRejected",
@@ -61,6 +62,12 @@ ROOMS: Final = (
     "Kitchen", "Bath 1", "Bath 2", "Bedroom 1", "Bedroom 2", "Bedroom 3",
     "Living", "Entry", "Exterior", "Other",
 )  # fmt: skip
+# Common words people (and the model) use for a room, matched only when no listed room is.
+ROOM_ALIASES: Final[Mapping[str, str]] = {
+    "bath": "Bath 1",
+    "bathroom": "Bath 1",
+    "bedroom": "Bedroom 1",
+}
 PHASES: Final = frozenset({"before", "progress", "after"})
 ROOM_MAX_CHARS: Final = 40
 JPEG_QUALITY: Final = 92
@@ -112,7 +119,8 @@ def normalize_room(room: str | None) -> str | None:
     """Trim to 40 characters and map onto the fixed room list; anything unknown is ``Other``.
 
     Matching ignores case and repeated spaces, and drops a trailing word "room", so a typed
-    ``living room`` is ``Living`` (TD-017). Migration 0003 holds a frozen copy of this rule.
+    ``living room`` is ``Living`` (TD-017); ``bathroom`` and ``bedroom`` mean the first of each
+    (``ROOM_ALIASES``). Migration 0003 holds a frozen copy of the rule without the aliases.
     """
     if room is None:
         return None
@@ -127,14 +135,21 @@ def normalize_room(room: str | None) -> str | None:
         for known in ROOMS:
             if candidate == known.casefold():
                 return known
+    for candidate in candidates:
+        if candidate in ROOM_ALIASES:
+            return ROOM_ALIASES[candidate]
     return "Other"
 
 
 class Ingested(NamedTuple):
-    """A stored file's row, and whether this call created it (False: the same file was there)."""
+    """A stored file's row, and whether this call created it (False: the same file was there).
+
+    ``room_filled``: the file was there without a room, and this call gave it one.
+    """
 
     media: Media
     created: bool
+    room_filled: bool = False
 
 
 @dataclass
@@ -392,7 +407,7 @@ def _persist(
     sha = clean.sha256
     existing = _existing(s, unit_id, sha, phase)
     if existing is not None:
-        return Ingested(existing, False)
+        return _already_there(s, existing, room)
     try:
         _check_can_add(s, unit_id, phase, settings, lock=False)
     except MediaRejected:
@@ -400,7 +415,7 @@ def _persist(
         twin = _existing(s, unit_id, sha, phase)
         if twin is None:
             raise
-        return Ingested(twin, False)
+        return _already_there(s, twin, room)
 
     media_id = new_id()
     shared_key = _stored_key(s, unit_id, sha)
@@ -425,7 +440,7 @@ def _persist(
         winner = _existing(s, unit_id, sha, phase)
         if winner is not None:
             discard()
-            return Ingested(winner, False)
+            return _already_there(s, winner, room)
         _check_can_add(s, unit_id, phase, settings, lock=True)
     except BaseException:  # a refusal, or the lock never came: leave no stray file
         discard()
@@ -456,11 +471,24 @@ def _persist(
         winner = _existing(s, unit_id, sha, phase)
         if winner is None:
             raise
-        return Ingested(winner, False)
+        return _already_there(s, winner, room)
     except BaseException:
         discard()
         raise
     return Ingested(media, True)
+
+
+def _already_there(s: Session, media: Media, room: str | None) -> Ingested:
+    """The row of a file sent again. A room given now fills in a missing one: nothing else sets
+    it, and after photos without a room never count towards marking the work complete. A room
+    already on the row is kept.
+    """
+    named = normalize_room(room)
+    if media.room is not None or named is None:
+        return Ingested(media, False)
+    media.room = named
+    s.flush()
+    return Ingested(media, False, room_filled=True)
 
 
 def _refuse_if_closed(s: Session, unit_id: str) -> None:

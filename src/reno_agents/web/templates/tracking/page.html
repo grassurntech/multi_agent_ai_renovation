@@ -14,6 +14,22 @@
   </p>
 </div>
 
+<dl class="trk-overview">
+  <div><dt>Tasks</dt><dd>{{ overview.tasks_done }} of {{ overview.tasks_total }} task{{ "" if overview.tasks_total == 1 else "s" }} done</dd></div>
+  <div><dt>Blocked</dt><dd>{{ overview.blocked }}</dd></div>
+  <div><dt>Approved</dt><dd>{{ currency }} {{ overview.approved }}</dd></div>
+  <div><dt>Spent</dt><dd>{{ currency }} {{ overview.spent }}</dd></div>
+  <div><dt>Remaining</dt><dd>{{ currency }} {% if overview.over %}<span class="tag danger">{{ overview.remaining }} over budget</span>{% else %}{{ overview.remaining }}{% endif %}</dd></div>
+  <div><dt>Planned finish</dt><dd>{{ overview.planned_finish }}</dd></div>
+</dl>
+<nav class="jump-nav" aria-label="Sections">
+  <ul>
+    <li><a href="#h-tasks">Tasks</a></li>
+    <li><a href="#h-lines">Lines and costs</a></li>
+    {% if can_cost and lines %}<li><a href="#h-invoice">Invoice</a></li>{% endif %}
+  </ul>
+</nav>
+
 {% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
 {% if not editor %}
 <p class="alert">Only this unit's PM can change progress. You can read it here.</p>

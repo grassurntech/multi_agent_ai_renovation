@@ -22,7 +22,7 @@ from sqlalchemy import inspect
 import reno_agents.db.models  # noqa: F401  (registers the tables)
 from reno_agents.db import make_engine
 from reno_agents.db.base import Base
-from reno_agents.media.intake import normalize_room
+from reno_agents.media.intake import ROOM_ALIASES, normalize_room
 
 REPO = Path(__file__).resolve().parents[2]
 TS = "2026-12-01 00:00:00.000000"
@@ -185,8 +185,6 @@ def test_round_trip_keeps_rows_and_foreign_keys(tmp_path: Path) -> None:
         "  KITCHEN ",
         "bath   1",
         "Bath 1 room",
-        "Bathroom",
-        "Bedroom",
         "Garage",
         "x" * 80,
         "kitchen" + " " * 50 + "x",
@@ -200,6 +198,16 @@ def test_frozen_room_rule_matches_the_app(room: str) -> None:
 
     mig = import_module("reno_agents.db.migrations.versions.0003_phase3")
     assert mig._normalize_room(room) == normalize_room(room)
+
+
+@pytest.mark.parametrize("room", ["Bathroom", "bath", "Bedroom"])
+def test_frozen_room_rule_predates_the_aliases(room: str) -> None:
+    """The one intended difference: the app now maps these words, the shipped migration doesn't."""
+    from importlib import import_module
+
+    mig = import_module("reno_agents.db.migrations.versions.0003_phase3")
+    assert mig._normalize_room(room) == "Other"
+    assert normalize_room(room) == ROOM_ALIASES[room.casefold()]
 
 
 def test_frozen_room_rule_blank_is_other() -> None:

@@ -9,7 +9,7 @@
 </p>
 
 <div class="unit-actions">
-  {% if unit.stage != "ready_to_lease" %}<a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload photos</a>{% endif %}
+  {% if unit.stage != "ready_to_lease" %}<a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">{{ "Add more images" if media_count else "Upload images" }}</a>{% endif %}
   {% if can_assess %}
   <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-area" hx-swap="innerHTML">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -48,7 +48,7 @@
   <div id="add-issue-result" role="status"></div>
   <div class="field">
     <label for="add-room">Room</label>
-    <select id="add-room" name="room">{% for r in rooms %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
+    <select id="add-room" name="room" required><option value="" selected>Choose a room</option>{% for r in rooms %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
   </div>
   <div class="field">
     <label for="add-category">Category</label>

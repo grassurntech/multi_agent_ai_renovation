@@ -185,6 +185,9 @@ def _ingest(
             phase=received.phase,
         )
     media_id = result.media.id
+    already = "Already uploaded (not stored again)"
+    if result.room_filled:
+        already = "Already uploaded; its room is now set"
     s.commit()
     if result.created:
         return UploadRow(
@@ -198,7 +201,7 @@ def _ingest(
         )
     return UploadRow(
         state="duplicate",
-        message="Already uploaded (not stored again)",
+        message=already,
         status=200,
         media_id=media_id,
         name=received.name,

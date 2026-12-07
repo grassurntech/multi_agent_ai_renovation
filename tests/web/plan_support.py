@@ -206,15 +206,19 @@ def make_planned_unit(
         return PlannedUnit(unit.id, lines)
 
 
-_HIDDEN = re.compile(r'<input type="hidden" name="(stage_seen|lines_seen)" value="([^"]*)"')
+_HIDDEN = re.compile(
+    r'<input type="hidden" name="(stage_seen|lines_seen|choices_seen)" value="([^"]*)"'
+)
 
 
 def page_tokens(client: TestClient, unit_id: str) -> dict[str, str]:
-    """The ``stage_seen`` and ``lines_seen`` hidden fields on the unit's plan page."""
+    """The ``stage_seen``, ``lines_seen`` and ``choices_seen`` hidden fields of the plan page."""
     resp = client.get(f"/units/{unit_id}/plan")
     assert resp.status_code == 200, resp.text[:300]
     found = dict(_HIDDEN.findall(resp.text))
-    assert set(found) == {"stage_seen", "lines_seen"}, "the plan form has no stale-check fields"
+    assert set(found) == {"stage_seen", "lines_seen", "choices_seen"}, (
+        "the plan form has no stale-check fields"
+    )
     return found
 
 

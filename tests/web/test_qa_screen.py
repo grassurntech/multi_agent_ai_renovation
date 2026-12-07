@@ -239,9 +239,10 @@ def test_page_links_evidence_side_by_side_and_only_this_units_media(
         stray_id = stray.id
     html = client.get(f"/units/{world.unit_id}/qa").text
     base = f"/units/{world.unit_id}/media/"
-    assert f'href="{base}{world.media["before_kitchen"]}"' in html
-    assert f'href="{base}{world.media["after_kitchen"]}"' in html
-    assert f'href="{base}{world.media["before_living"]}#t=4.5"' in html  # a video jumps to its time
+    assert f'href="{base}{world.media["before_kitchen"]}/view?back=qa"' in html
+    assert f'href="{base}{world.media["after_kitchen"]}/view?back=qa"' in html
+    # a video jumps to its time
+    assert f'href="{base}{world.media["before_living"]}/view?back=qa&amp;t=4.5"' in html
     assert stray_id not in html
 
 

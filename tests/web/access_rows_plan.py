@@ -9,6 +9,7 @@ as its PM; the unit-PM rule itself is tested in ``test_pos.py`` and ``test_plan.
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 from access_matrix import Row, World
 from plan_support import add_plan_lines, sample_settings
@@ -17,13 +18,23 @@ from reno_agents.db.models import Approval, PoLine, PurchaseOrder, ScopeLine, Un
 from reno_agents.domain.enums import Event
 from reno_agents.services.units import apply_event
 from reno_agents.services.users import create_user
-from reno_agents.web.routes.plan import lines_digest
+from reno_agents.web.routes.plan import choices_digest, lines_digest
 
 PM_OR_VIEWER = frozenset({"pm", "asset_manager", "admin"})
 PM = frozenset({"pm"})
 AM = frozenset({"asset_manager"})
 PREFIX = "matrix-"
 LINE_IDS = [f"{PREFIX}{n}" for n in ("paint", "trim", "dish", "floor", "odd", "spare")]
+# What ``add_plan_lines`` stores, for the draft save's stale check.
+STORED_CHOICES = [
+    SimpleNamespace(
+        id=f"{PREFIX}{name}", included=name != "spare", primary_sku=sku, pm_estimate=None
+    )
+    for name, sku in (
+        ("paint", "PNT-002"), ("trim", "PNT-011"), ("dish", "APL-002"), ("floor", "FLR-002"),
+        ("odd", None), ("spare", "PNT-002"),
+    )
+]  # fmt: skip
 
 
 def _plan(world: World) -> None:
@@ -104,7 +115,12 @@ ROWS: list[Row] = [
         "/units/{unit_id}/plan/_total",
         PM,
         ok=frozenset({200}),
-        data={"include": f"{PREFIX}paint"},
+        data={
+            "include": f"{PREFIX}paint",
+            "stage_seen": "planned",
+            "lines_seen": lines_digest(LINE_IDS),
+            "choices_seen": choices_digest(STORED_CHOICES),
+        },
         params=_unit_params,
     ),
     Row(
@@ -116,6 +132,7 @@ ROWS: list[Row] = [
             "include": f"{PREFIX}paint",
             "stage_seen": "planned",
             "lines_seen": lines_digest(LINE_IDS),
+            "choices_seen": choices_digest(STORED_CHOICES),
         },
         params=_unit_params,
     ),

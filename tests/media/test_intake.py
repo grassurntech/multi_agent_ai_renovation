@@ -238,6 +238,22 @@ def test_same_file_twice_is_deduplicated(
     assert len(list(settings.media_root.rglob("*.jpg"))) == 1
 
 
+def test_resending_a_file_with_a_room_fills_only_a_missing_room(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    first = _ingest(session, store, unit, settings, _fx("photo_gps.jpg"), room=None)
+    assert first.room is None
+
+    assert _ingest(session, store, unit, settings, _fx("photo_gps.jpg"), room="").room is None
+    again = _ingest(session, store, unit, settings, _fx("photo_gps.jpg"), room="Living")
+    third = _ingest(session, store, unit, settings, _fx("photo_gps.jpg"), room="Kitchen")
+
+    assert again.id == third.id == first.id
+    session.expire_all()
+    assert first.room == "Living"  # filled once; a room already given is kept
+    assert _count(session) == 1
+
+
 def test_sha256_is_of_stored_bytes(
     session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
 ) -> None:
@@ -690,3 +706,19 @@ def test_photo_decodes_never_overlap(
     for t in threads:
         t.join()
     assert peak == 1
+
+
+@pytest.mark.parametrize(
+    ("typed", "room"),
+    [
+        ("Bathroom", "Bath 1"),
+        ("bath", "Bath 1"),
+        ("BEDROOM", "Bedroom 1"),
+        ("Bath 2", "Bath 2"),
+        ("living room", "Living"),
+        ("Master bedroom", "Other"),
+        ("Hallway", "Other"),
+    ],
+)
+def test_normalize_room_maps_common_names(typed: str, room: str) -> None:
+    assert normalize_room(typed) == room

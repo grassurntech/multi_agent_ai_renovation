@@ -12,10 +12,12 @@ app's headers middleware.
 
 import io
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,6 +28,8 @@ from reno_agents.domain.enums import Stage
 from reno_agents.media.intake import DECODE_LOCK
 from reno_agents.media.store import MediaStore
 from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
+from reno_agents.web.templating import render
+from reno_agents.web.unit_view import stamp
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +46,15 @@ SERVED: dict[str, str] = {
     "video/quicktime": "mov",
 }
 CACHE_CONTROL = "private, max-age=3600"  # behind sign-in: never shared, and an id never changes
+# Where the evidence page's Back button may go. A fixed list: the ``back`` query value only picks
+# one of these, so it can't send anyone elsewhere.
+BACK_TARGETS: Final[Mapping[str, tuple[str, str]]] = {
+    "issues": ("/units/{id}/issues", "Back to issues"),
+    "unit": ("/units/{id}", "Back to the unit"),
+    "qa": ("/units/{id}/qa", "Back to QA review"),
+    "leasing": ("/leasing", "Back to leasing"),
+}
+MAX_SECONDS = 86_400
 
 
 def not_found() -> HTTPException:
@@ -176,6 +189,48 @@ def media_frame(
     if frame.media_id != media.id:
         raise not_found()
     return _send(_path(_store(request), frame.storage_key), "image/jpeg", f"{frame.id}.jpg")
+
+
+def _seconds(t: float) -> str:
+    """``12.5`` → ``12.5``, ``4.0`` → ``4``: a time as a media fragment takes it."""
+    return f"{t:.3f}".rstrip("0").rstrip(".")
+
+
+@router.get("/units/{unit_id}/media/{media_id}/view")
+def media_view(
+    request: Request,
+    media_id: str,
+    back: str = Query(default="unit"),
+    t: float | None = Query(default=None, ge=0, le=MAX_SECONDS, allow_inf_nan=False),
+    access: MediaAccess = Depends(media_access),
+    s: Session = DB,
+) -> Response:
+    """One photo or video on a page of the app, with a way back to where the user came from."""
+    media = owned(s, Media, media_id, access.unit.id)
+    _may_see(access, media)
+    _served(media)
+    if access.leasing_only:
+        back = "leasing"  # the only one of these pages a leasing user can open
+    href, text = BACK_TARGETS.get(back, BACK_TARGETS["unit"])
+    raw = f"/units/{access.unit.id}/media/{media.id}"
+    src = raw
+    if media.kind == "video" and t is not None:
+        src = f"{raw}#t={_seconds(t)}"
+    return render(
+        request,
+        "media/view.html",
+        {
+            "unit_code": access.unit.code,
+            "room": media.room or "No room",
+            "phase": media.phase.capitalize(),
+            "taken": stamp(media.created_at, request.app.state.settings),
+            "is_video": media.kind == "video",
+            "src": src,
+            "raw_url": raw,
+            "back_href": href.format(id=access.unit.id),
+            "back_text": text,
+        },
+    )
 
 
 def _thumbnail(source: Path) -> bytes:

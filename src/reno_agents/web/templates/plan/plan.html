@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Plan · {{ unit.code }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ static_url('plan.css') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('plan.css') }}">
+  {% if editable %}<script src="{{ static_url('plan.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="plan-head">
   <div>
@@ -40,6 +41,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="stage_seen" value="{{ stage_seen }}">
   <input type="hidden" name="lines_seen" value="{{ lines_seen }}">
+  <input type="hidden" name="choices_seen" value="{{ choices_seen }}" id="choices-seen" autocomplete="off">
 {% endif %}
 
   <div class="tier-grid">
@@ -48,7 +50,7 @@
       <h2 class="tier-title" id="tier-{{ col.key }}">{{ col.label }}</h2>
       <p class="tier-sub">{{ col.included }} of {{ col.lines|length }} included · {{ col.subtotal }}</p>
       {% for line in col.lines %}
-      <article class="plan-line{% if not line.included %} is-out{% endif %}">
+      <article id="line-{{ line.id }}" class="plan-line{% if line.procurement_needed %} is-procurement{% endif %}{% if not line.included %} is-out{% endif %}">
         <div class="plan-line-top">
           {% if editable %}
           <div class="check-row">
@@ -70,7 +72,7 @@
           {% if editable %}
           <div class="field">
             <label for="est-{{ line.id }}">Your materials estimate</label>
-            <input class="input" type="text" inputmode="decimal" autocomplete="off" id="est-{{ line.id }}"
+            <input class="input estimate-input" type="text" inputmode="decimal" autocomplete="off" id="est-{{ line.id }}"
                    name="estimate_{{ line.id }}" value="{{ line.estimate }}" placeholder="e.g. 500.00">
           </div>
           {% endif %}

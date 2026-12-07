@@ -512,12 +512,6 @@ def test_line_room_follows_issue_room_edit_in_planned(
 # --- TD-017: room normalisation keeps common room words --------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="P3QA-FCORE-5: normalize_room maps common room words (Bathroom, Bedroom, Bath) to "
-    "Other, while the demo's room_hint maps them to Bath 1 / Bedroom 1; the Assessor prompt never "
-    "lists the fixed rooms, so an inferred room on untagged media is lost",
-)
 @pytest.mark.parametrize("word", ["Bathroom", "bedroom", "Bath"])
 def test_common_room_words_are_not_collapsed_into_other(word: str) -> None:
     from reno_agents.cli.demo import room_hint

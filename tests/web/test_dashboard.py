@@ -253,3 +253,17 @@ def test_at_risk_filter_lists_only_in_progress_units(
     add_unit(factory, "DUP\x07", stage="draft")
     login_as("pm")
     assert listed_codes(client.get("/?at_risk=1").text) == ["DUP"]
+
+
+@pytest.mark.parametrize("role", ["pm", "admin"])
+def test_pm_and_admin_see_new_unit_button(client: TestClient, login_as: LoginAs, role: str) -> None:
+    login_as(role)
+    assert 'href="/units/new"' in client.get("/").text
+
+
+@pytest.mark.parametrize("role", ["field_inspector", "asset_manager", "qa_reviewer"])
+def test_others_do_not_see_new_unit_button(
+    client: TestClient, login_as: LoginAs, role: str
+) -> None:
+    login_as(role)
+    assert 'href="/units/new"' not in client.get("/").text

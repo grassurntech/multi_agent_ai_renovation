@@ -221,6 +221,7 @@ def test_plan_submit_with_another_units_line_is_refused(two: Two) -> None:
         data={
             "stage_seen": "planned",
             "lines_seen": lines_digest([], ""),
+            "choices_seen": "x",  # the foreign line is refused before the choices are compared
             "include": two.b.line_id,
             "csrf_token": two.token,
         },

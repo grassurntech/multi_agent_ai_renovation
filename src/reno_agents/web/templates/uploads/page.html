@@ -18,6 +18,7 @@
     </select>
   </div>
   <button class="btn btn-primary btn-block" type="submit">Continue</button>
+  {% if units and ("pm" in user.roles or "admin" in user.roles) %}<p class="hint"><a href="/units/new">Or create a new unit</a></p>{% endif %}
   {% if not units %}<p class="hint">There are no units yet. A PM or admin can <a href="/units/new">create one</a>.</p>{% endif %}
 </form>
 {% else %}
@@ -47,10 +48,12 @@
   <div class="field">
     <label for="room">Room</label>
     <select id="room" name="room">
+      <option value="">Choose a room (optional)</option>
       {% for r in rooms %}
       <option value="{{ r }}">{{ r }}</option>
       {% endfor %}
     </select>
+    <p class="hint">Leave the room blank and the assessor works it out. For after photos, pick the room so the work can be marked complete. If one went up without a room, send it again with the room picked.</p>
     <p class="hint">With JavaScript you can change the room for each file below.</p>
   </div>
   <div class="field">

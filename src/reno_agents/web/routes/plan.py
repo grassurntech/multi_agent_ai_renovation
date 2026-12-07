@@ -2,8 +2,8 @@
 
 ``GET /units/{id}/plan`` shows the proposed lines in High / Medium / Low columns. The unit's PM
 can include or drop each line, swap its item for a fallback and type an estimate for lines that
-need procurement. ``POST …/_total`` recomputes the total in code (HTMX, nothing stored) and
-``POST …/submit`` calls ``submit_scope``.
+need procurement. ``POST …/_total`` recomputes the total in code (HTMX) and saves those choices
+on the proposed lines (``save_scope_draft``), and ``POST …/submit`` calls ``submit_scope``.
 
 Two people on one unit (Review Focus 2): the form carries ``stage_seen`` and ``lines_seen`` (a
 digest of the proposed line ids). If either differs when it comes back (the scope was already
@@ -33,10 +33,16 @@ from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
-from reno_agents.services.planning import ScopeSelection, clean_text, submit_scope
+from reno_agents.services.planning import (
+    ScopeSelection,
+    clean_text,
+    lock_unit,
+    save_scope_draft,
+    submit_scope,
+)
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
-from reno_agents.web.deps import DB, has_role, require_roles, unit_for
+from reno_agents.web.deps import DB, has_role, is_unit_pm, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.forms import parse_money
 from reno_agents.web.templating import render
@@ -71,6 +77,43 @@ def lines_digest(line_ids: Iterable[str], latest_approval: str = "") -> str:
     return hashlib.sha256(joined.encode()).hexdigest()[:16]
 
 
+def choices_digest(lines: Iterable[ScopeLine]) -> str:
+    """A short fingerprint of the choices stored on the proposed lines.
+
+    It changes when another tab, or another PM, saves a draft, so a page that is behind can't
+    write its older choices over theirs.
+    """
+    rows = sorted(
+        "|".join(
+            (
+                line.id,
+                "in" if line.included else "out",
+                line.primary_sku or "",
+                "" if line.pm_estimate is None else str(to_money(line.pm_estimate)),
+            )
+        )
+        for line in lines
+    )
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
+
+
+def _already_stored(lines: Iterable[ScopeLine], selection: ScopeSelection) -> bool:
+    """Whether the proposed lines already hold exactly what ``selection`` chooses.
+
+    ``selection`` is read against ``lines`` (``selection_from_form``), so it only names a swap
+    for a line whose stored item differs.
+    """
+    for line in lines:
+        if line.included != (line.id in selection.included_line_ids) or line.id in selection.swaps:
+            return False
+        estimate = selection.estimates.get(line.id)
+        if line.procurement_needed and line.pm_estimate != (
+            None if estimate is None else to_money(estimate)
+        ):
+            return False
+    return True
+
+
 def form_data(request: Request) -> FormData:
     """The parsed request form (cached by Starlette when the CSRF check already read it)."""
 
@@ -82,7 +125,7 @@ def form_data(request: Request) -> FormData:
 
 def require_unit_pm(unit: Unit, user: User) -> None:
     """``PermissionError`` unless ``user`` is the unit's PM (any PM while the unit has none)."""
-    if not has_role(user, "pm") or (unit.pm_user_id is not None and unit.pm_user_id != user.id):
+    if not is_unit_pm(unit, user):
         raise PermissionError("only the unit's PM can do this")
 
 
@@ -157,6 +200,7 @@ class PlanTotal:
     threshold: Decimal
     currency: str
     error: str | None = None
+    missing_lines: tuple[tuple[str, str], ...] = ()  # (line id, name) of each, in page order
 
 
 def price_selection(
@@ -175,7 +219,8 @@ def price_selection(
     items: Mapping[str, InventoryItem] = {i.sku: i for i in ref.catalog.active(today)}
     by_tier = {key: _ZERO for key, _ in TIERS}
     total = _ZERO
-    included = missing = 0
+    included = 0
+    unpriced: list[ScopeLine] = []
     for line in lines:
         labor = ref.labor.get(line.task_code) if line.task_code else None
         sku = selection.swaps.get(line.id)
@@ -196,11 +241,15 @@ def price_selection(
                 line.measured_qty, None, labor, estimate=selection.estimates[line.id]
             ).total
         elif line.procurement_needed:
-            missing += 1
+            unpriced.append(line)
+            amount = line.labor  # a blanked estimate no longer counts, even if one is stored
         total += amount
         if line.tier in by_tier:
             by_tier[line.tier] += amount
     total = to_money(total)
+    column = {key: i for i, (key, _) in enumerate(TIERS)}
+    unpriced.sort(key=lambda line: column.get(line.tier, len(column)))  # stable: oldest first
+    missing = len(unpriced)
     return PlanTotal(
         total=total,
         by_tier={k: to_money(v) for k, v in by_tier.items()},
@@ -209,6 +258,7 @@ def price_selection(
         needs_asset_manager=total > settings.approval_threshold,
         threshold=settings.approval_threshold,
         currency=settings.currency,
+        missing_lines=tuple((line.id, _short(line)) for line in unpriced),
         error=(
             "Include at least one line."
             if included == 0
@@ -318,7 +368,7 @@ def plan_page(
     items = {i.sku: i for i in ref.catalog.active(today)}
     lines = scope_lines(s, unit.id)
     stage = Stage(unit.stage)
-    editable = stage is Stage.PLANNED and _is_unit_pm(unit, user)
+    editable = stage is Stage.PLANNED and is_unit_pm(unit, user)
     editable_lines = proposed(lines)
 
     total = price_selection(lines, selection_from_rows(lines), ref, today=today, settings=settings)
@@ -350,8 +400,10 @@ def plan_page(
         "lines_seen": lines_digest(
             (line.id for line in editable_lines), approval.id if approval else ""
         ),
+        "choices_seen": choices_digest(editable_lines),
         "total": total,
         "total_text": _money(total.total),
+        "saved": False,
         "approval": _approval_view(approval),
         "pos": [
             {"id": po.id, "supplier": po.supplier, "status": po.status, "total": _money(po.total)}
@@ -362,10 +414,6 @@ def plan_page(
         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()},
     }
     return render(request, "plan/plan.html", context)
-
-
-def _is_unit_pm(unit: Unit, user: User) -> bool:
-    return has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
 
 
 def _approval_view(approval: Approval | None) -> dict[str, Any] | None:
@@ -389,24 +437,62 @@ def plan_total(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    """The total of the form as it stands now, priced in code (an HTMX fragment). Writes nothing."""
+    """The total of the form as it stands now, priced in code (an HTMX fragment).
+
+    A form that carries ``stage_seen``, ``lines_seen`` and ``choices_seen`` (the plan page's
+    does) also saves the PM's choices, so they survive leaving the page. Nothing is saved when
+    the plan or the saved choices changed since the page last saw them (409), or when the form
+    doesn't validate (the fragment says why). A save hands the page the next ``choices_seen``.
+    Without those three fields this only prices.
+    """
     unit = unit_for(unit_id, s)
+    form = form_data(request)
+    saving = all(name in form for name in ("stage_seen", "lines_seen", "choices_seen"))
+    if saving:
+        require_unit_pm(unit, user)
+        unit = lock_unit(s, unit.id)  # nothing may change between the check and the write
+    lines = proposed(scope_lines(s, unit.id))
+    if saving and (
+        _changed_since(s, unit, lines, _text(form, "stage_seen"), _text(form, "lines_seen"))
+        or _text(form, "choices_seen") != choices_digest(lines)
+    ):
+        return error_response(request, 409, STALE_MESSAGE)
     settings: Settings = request.app.state.settings
     ref = active_reference(s, settings)
-    lines = proposed(scope_lines(s, unit.id))
+    today = local_today(settings)
+    saved = False
     try:
-        selection = selection_from_form(form_data(request), lines)
-        total = price_selection(
-            lines, selection, ref, today=local_today(settings), settings=settings
-        )
+        selection = selection_from_form(form, lines)
+        if saving:
+            _refuse_unknown_lines(selection, lines)
+        total = price_selection(lines, selection, ref, today=today, settings=settings)
+        if saving:
+            save_scope_draft(s, unit.id, selection, actor_id=user.id, ref=ref, today=today)
+            saved = True
     except (ValueError, MissingEstimate) as exc:
         total = _total_error(str(exc), settings)
     return render(
         request,
         "plan/_total.html",
         {"total": total, "total_text": _money(total.total), "tier_labels": dict(TIERS),
-         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()}},
+         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()}, "saved": saved,
+         "choices_seen": choices_digest(lines) if saved else ""},
     )  # fmt: skip
+
+
+def _changed_since(
+    s: Session, unit: Unit, lines: Sequence[ScopeLine], stage_seen: str, lines_seen: str
+) -> bool:
+    """The unit moved stage, or its plan was replaced or sent back, since the form was loaded."""
+    latest = _approval_note(s, unit.id)
+    digest = lines_digest((line.id for line in lines), latest.id if latest else "")
+    return stage_seen != unit.stage or lines_seen != digest
+
+
+def _refuse_unknown_lines(selection: ScopeSelection, lines: Sequence[ScopeLine]) -> None:
+    unknown = selection.included_line_ids - {line.id for line in lines}
+    if unknown:  # not this unit's proposed lines; don't echo what was typed
+        raise ValueError(f"{len(unknown)} selected line(s) are not part of this plan")
 
 
 @router.post("/units/{unit_id}/plan/submit")
@@ -415,21 +501,27 @@ def plan_submit(
     unit_id: str,
     stage_seen: str = Form(max_length=40),
     lines_seen: str = Form(max_length=64),
+    choices_seen: str = Form(max_length=64),
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
+    """Submit the form's selection as the unit's scope.
+
+    409, with nothing written, when the plan changed since the page was loaded, or when the
+    saved choices did and the form doesn't match them: a page that is behind can't submit over
+    newer choices. A form that matches them goes through (its own save may not have answered).
+    """
     unit = unit_for(unit_id, s)
     require_unit_pm(unit, user)
+    unit = lock_unit(s, unit.id)  # nothing may change between the checks and the write
     lines = proposed(scope_lines(s, unit.id))
-    latest = _approval_note(s, unit.id)
-    digest = lines_digest((line.id for line in lines), latest.id if latest else "")
-    if stage_seen != unit.stage or lines_seen != digest:
+    if _changed_since(s, unit, lines, stage_seen, lines_seen):
         return error_response(request, 409, STALE_MESSAGE)
     settings: Settings = request.app.state.settings
     selection = selection_from_form(form_data(request), lines)
-    unknown = selection.included_line_ids - {line.id for line in lines}
-    if unknown:  # not this unit's proposed lines; don't echo what was typed
-        raise ValueError(f"{len(unknown)} selected line(s) are not part of this plan")
+    _refuse_unknown_lines(selection, lines)
+    if choices_seen != choices_digest(lines) and not _already_stored(lines, selection):
+        return error_response(request, 409, STALE_MESSAGE)
     missing = [
         line
         for line in lines

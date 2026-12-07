@@ -26,6 +26,7 @@ from reno_agents.agents.planner import (
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, AgentOutputError
 from reno_agents.calc.costing import MissingEstimate, line_cost
 from reno_agents.config import Settings
+from reno_agents.db.base import Base, make_engine, make_session_factory
 from reno_agents.db.models import Approval, Issue, Job, ScopeLine, StageEvent, Unit, User
 from reno_agents.domain.enums import Event, Severity, Stage, Tier
 from reno_agents.domain.lifecycle import InvalidTransition
@@ -38,6 +39,7 @@ from reno_agents.services.planning import (
     ScopeSelection,
     decide_am_approval,
     run_planning,
+    save_scope_draft,
     submit_scope,
 )
 from reno_agents.services.units import apply_event
@@ -1456,6 +1458,212 @@ def test_assigned_pm_may_submit(
         today=TODAY,
     )
     assert stage is Stage.APPROVED
+
+
+# --- save_scope_draft ---------------------------------------------------------------------------
+
+
+def _draft(
+    s: Session, unit: Unit, selection: ScopeSelection, *, actor_id: str, ref: Reference
+) -> None:
+    save_scope_draft(s, unit.id, selection, actor_id=actor_id, ref=ref, today=TODAY)
+
+
+def _choices(*lines: ScopeLine) -> list[tuple[bool, str | None, Decimal | None, Decimal]]:
+    return [(ln.included, ln.primary_sku, ln.pm_estimate, ln.total) for ln in lines]
+
+
+def test_draft_saves_include_swap_and_estimate_without_submitting(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    ref: Reference,
+    pm: User,
+) -> None:
+    paint, dish, odd = planned["paint"], planned["dish"], planned["odd"]
+
+    _draft(
+        session,
+        assessed,
+        _select(dish, odd, swaps={dish.id: "APL-004"}, estimates={odd.id: Decimal("250.50")}),
+        actor_id=pm.id,
+        ref=ref,
+    )
+
+    session.expire_all()  # read back what was flushed
+    assert assessed.stage == Stage.PLANNED
+    assert _approvals(session, assessed) == []
+    assert paint.included is False and dish.included is True and odd.included is True
+    assert dish.primary_sku == "APL-004"
+    assert dish.fallback_skus == ["APL-002", "APL-001"]
+    assert dish.total == Decimal("699.00")
+    assert odd.pm_estimate == Decimal("250.50")
+    assert odd.materials == odd.total == Decimal("250.50")
+
+
+def test_draft_needs_neither_a_line_nor_every_estimate(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    ref: Reference,
+    pm: User,
+) -> None:
+    _draft(session, assessed, _select(planned["odd"]), actor_id=pm.id, ref=ref)
+    assert planned["odd"].included is True and planned["odd"].pm_estimate is None
+
+    _draft(session, assessed, _select(), actor_id=pm.id, ref=ref)
+    assert [ln.included for ln in planned.values()] == [False, False, False]
+    assert assessed.stage == Stage.PLANNED
+
+
+def test_draft_with_an_invalid_swap_writes_nothing(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    ref: Reference,
+    pm: User,
+) -> None:
+    paint, dish, odd = planned["paint"], planned["dish"], planned["odd"]
+    before = _choices(paint, dish, odd)
+
+    with pytest.raises(ValueError, match="swap"):
+        _draft(
+            session,
+            assessed,
+            _select(dish, swaps={dish.id: "PNT-001"}, estimates={odd.id: Decimal("9")}),
+            actor_id=pm.id,
+            ref=ref,
+        )
+
+    assert _choices(paint, dish, odd) == before
+
+
+@pytest.mark.parametrize("who", ["not_pm", "other_units_pm"])
+def test_draft_by_another_user_is_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    ref: Reference,
+    pm: User,
+    am: User,
+    who: str,
+) -> None:
+    assessed.pm_user_id = pm.id
+    actor_id = am.id if who == "not_pm" else _user(session, "pm2@example.com", ["pm"]).id
+    session.flush()
+    before = _choices(*planned.values())
+
+    with pytest.raises(PermissionError):
+        _draft(session, assessed, _select(planned["dish"]), actor_id=actor_id, ref=ref)
+
+    assert _choices(*planned.values()) == before
+
+
+def test_draft_after_submit_is_refused(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    settings: Settings,
+    ref: Reference,
+    pm: User,
+) -> None:
+    submit_scope(
+        session,
+        assessed.id,
+        _select(planned["paint"]),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+    before = _choices(*planned.values())
+
+    with pytest.raises(InvalidTransition):
+        _draft(session, assessed, _select(planned["dish"]), actor_id=pm.id, ref=ref)
+
+    assert _choices(*planned.values()) == before
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["included", "excluded"])
+def test_blank_estimate_clears_a_saved_one(
+    session: Session,
+    assessed: Unit,
+    planned: dict[str, ScopeLine],
+    ref: Reference,
+    pm: User,
+    keep: bool,
+) -> None:
+    odd = planned["odd"]
+    saved = _select(odd, estimates={odd.id: Decimal("250.50")})
+    _draft(session, assessed, saved, actor_id=pm.id, ref=ref)
+
+    cleared = _select(odd) if keep else _select(planned["paint"])
+    _draft(session, assessed, cleared, actor_id=pm.id, ref=ref)
+
+    session.expire_all()
+    assert odd.included is keep
+    assert odd.pm_estimate is None
+    assert odd.materials == Decimal("0")
+    assert odd.total == odd.labor
+
+
+def test_draft_re_reads_a_unit_submitted_since_the_session_first_read_it(
+    tmp_path: Path, settings: Settings, ref: Reference
+) -> None:
+    """A draft save that loaded the unit before a submit committed must not write after it."""
+    engine = make_engine(f"sqlite:///{tmp_path / 'race.db'}")
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine, lazy=True)
+    with factory() as s:
+        unit = Unit(code="U-RACE", label="Race")
+        s.add(unit)
+        pm = _user(s, "pm@example.com", ["pm"])
+        s.flush()
+        apply_event(s, unit.id, Event.ASSESSOR_RUN, actor_id=None)
+        apply_event(s, unit.id, Event.PLANNER_RUN, actor_id=None)
+        issue = _issue(s, unit)
+        line = ScopeLine(
+            unit_id=unit.id, issue_id=issue.id, room="Kitchen", tier="high", description="Shelf",
+            measured_qty=Decimal("1"), qty_unit="each", materials=Decimal("0"),
+            labor=Decimal("0"), total=Decimal("0"), procurement_needed=True, flags=[],
+            fallback_skus=[], included=True, status="proposed",
+        )  # fmt: skip
+        s.add(line)
+        s.commit()
+        unit_id, line_id, pm_id = unit.id, line.id, pm.id
+
+    with factory() as first:
+        seen = first.get(Unit, unit_id)  # read while the unit was still planned
+        assert seen is not None and seen.stage == Stage.PLANNED
+        first.get(ScopeLine, line_id)
+        with factory() as second:
+            submit_scope(
+                second,
+                unit_id,
+                ScopeSelection(frozenset({line_id}), {}, {line_id: Decimal("40")}),
+                actor_id=pm_id,
+                settings=settings,
+                ref=ref,
+                today=TODAY,
+            )
+            second.commit()
+
+        with pytest.raises(InvalidTransition):
+            save_scope_draft(
+                first,
+                unit_id,
+                ScopeSelection(frozenset(), {}, {}),
+                actor_id=pm_id,
+                ref=ref,
+                today=TODAY,
+            )
+        first.rollback()
+
+    with factory() as s:
+        stored = s.get(ScopeLine, line_id)
+        assert stored is not None
+        assert stored.included is True and stored.pm_estimate == Decimal("40.00")
+    engine.dispose()
 
 
 def test_threshold_comes_from_settings(

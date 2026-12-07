@@ -1,10 +1,16 @@
 {# The live total. Rendered into #plan-total on the page and returned alone by POST …/plan/_total.
-   Context: total (PlanTotal), total_text, tier_labels, tier_totals. #}
+   Context: total (PlanTotal), total_text, tier_labels, tier_totals, saved (the PM's choices
+   were just stored) and, when saved, choices_seen (their new fingerprint). #}
 <p class="plan-total-amount">
   <span class="muted">Scope total</span>
   <strong>{{ total.currency }} {{ total_text }}</strong>
   <span class="muted">· {{ total.included }} line{{ "" if total.included == 1 else "s" }} included</span>
 </p>
+{% if saved %}
+<p class="hint">Choices saved</p>
+{# htmx swaps this into the form, so the next save knows what this one stored. #}
+<input type="hidden" name="choices_seen" value="{{ choices_seen }}" id="choices-seen" autocomplete="off" hx-swap-oob="true">
+{% endif %}
 {% if total.error %}
 <p class="alert alert-error" role="alert">{{ total.error }}</p>
 {% else %}
@@ -14,7 +20,12 @@
   {% endfor %}
 </ul>
 {% if total.missing %}
-<p class="alert alert-warn">{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a cost estimate.</p>
+<div class="alert alert-warn plan-missing">
+  <p>{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a cost estimate:</p>
+  <ul>
+    {% for line_id, name in total.missing_lines %}<li><a href="#line-{{ line_id }}">{{ name }}</a></li>{% endfor %}
+  </ul>
+</div>
 {% endif %}
 {% if total.needs_asset_manager %}
 <p class="alert alert-warn">Over the {{ total.currency }} {{ "{:,.2f}".format(total.threshold) }} limit: the asset manager must approve this scope.</p>

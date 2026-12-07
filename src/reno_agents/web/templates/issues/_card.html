@@ -18,7 +18,7 @@
   {% if card.evidence %}
   <ul class="issue-evidence">
     {% for ev in card.evidence %}
-    <li><a href="/units/{{ unit.id }}/media/{{ ev.media_id }}{% if ev.ts_s is not none %}#t={{ ev.ts_s }}{% endif %}">Evidence{% if ev.ts_s is not none %} at {{ ev.ts_s }} s{% endif %}</a></li>
+    <li><a href="{{ evidence_url(unit.id, ev.media_id, "issues", "#t=%s"|format(ev.ts_s) if ev.ts_s is not none else "") }}">Evidence{% if ev.ts_s is not none %} at {{ ev.ts_s }} s{% endif %}</a></li>
     {% endfor %}
   </ul>
   {% endif %}
