@@ -52,6 +52,7 @@ from reno_agents.services.assessment import (
     edit_issue,
     remove_issue,
     run_assessment,
+    set_ignore_list,
 )
 
 T0 = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
@@ -1415,3 +1416,277 @@ def test_other_model_family_stores_no_box(
     model_override(out(boxed(photo.id, [400, 300, 800, 600])))
     run_assessment(session, store, unit.id, settings=Settings(assessor_model="openai/gpt-5"))
     assert session.scalars(select(IssueEvidence)).one().box_x1 is None
+
+
+# --- the ignore list (user testing batch 2) -----------------------------------------------------
+
+
+def _ignore(s: Session, unit: Unit, *, categories: list[str] = [], rooms: list[str] = []) -> None:  # noqa: B006
+    unit.ignore_categories = categories
+    unit.ignore_rooms = rooms
+    s.flush()
+
+
+def test_ignored_category_is_stored_as_left_out(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(out(issue(m.id, category="appliance", description="Old oven")))
+
+    found = run_assessment(session, store, unit.id, settings=settings)
+
+    assert found == []  # the caller is told of live issues only
+    row = session.scalars(select(Issue)).one()
+    assert row.removed and row.removed_reason == "ignore_list" and row.edited_by is None
+    assert row.removed_at is not None and row.removed_note is None
+    assert not row.kept_despite_ignore
+    assert [e.media_id for e in evidence_of(session, row.id)] == [m.id]
+
+
+def test_ignored_room_is_left_out_and_others_stay(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    bath = add_media(session, store, unit.id, room="Bath 2", order=0)
+    kitchen = add_media(session, store, unit.id, order=1)
+    _ignore(session, unit, rooms=["Bath 2"])
+    model_override(
+        out(issue(bath.id, description="in the bath")),
+        out(issue(kitchen.id, description="in the kitchen")),
+        groups(),
+    )
+    one_each = settings.model_copy(update={"batch_max_items": 1})
+    found = run_assessment(session, store, unit.id, settings=one_each)
+
+    assert [i.description for i in found] == ["in the kitchen"]
+    assert {i.description: i.removed for i in stored_issues(session, unit.id)} == {
+        "in the bath": True,
+        "in the kitchen": False,
+    }
+
+
+@pytest.mark.parametrize("severity", ["safety", "system_level"])
+def test_safety_finding_on_the_ignore_list_stays_live(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+    severity: str,
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["electrical"], rooms=["Kitchen"])
+    model_override(out(issue(m.id, category="electrical", severity=severity)))
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    row = session.scalars(select(Issue)).one()
+    assert not row.removed and row.kept_despite_ignore and row.removed_reason is None
+
+
+def test_a_finding_off_the_list_is_not_tagged(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(out(issue(m.id, category="paint", severity="safety")))
+    run_assessment(session, store, unit.id, settings=settings)
+    row = session.scalars(select(Issue)).one()
+    assert not row.removed and not row.kept_despite_ignore
+
+
+def test_unticking_brings_findings_back_on_the_next_run(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id, room="Bath 2")
+    answer = out(issue(m.id, description="Chipped tile", category="flooring"))
+    fake = model_override(answer, answer, answer)
+    _ignore(session, unit, rooms=["Bath 2"])
+    run_assessment(session, store, unit.id, settings=settings)
+    # Run again with the same list: one left-out row, not two.
+    run_assessment(session, store, unit.id, settings=settings)
+    assert [i.removed for i in session.scalars(select(Issue))] == [True]
+
+    _ignore(session, unit)
+    run_assessment(session, store, unit.id, settings=settings)
+
+    rows = list(session.scalars(select(Issue)))
+    assert len(rows) == 1 and not rows[0].removed and rows[0].removed_reason is None
+    # Ignore rows are never listed to the consolidator, so a single batch needs no second call,
+    # and the list itself is never sent to a model.
+    assert len(fake.requests) == 3
+    sent = "\n".join(t for r in fake.requests for t in request_texts(r))
+    assert "ignore" not in sent.casefold()
+
+
+def test_ignore_rows_are_not_listed_to_the_consolidator(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    answer = out(
+        issue(m.id, category="appliance", description="Old oven"),
+        issue(m.id, category="paint", description="Scuffed wall"),
+    )
+    fake = model_override(answer, answer, groups())
+    (live,) = run_assessment(session, store, unit.id, settings=settings)
+    edit_issue(session, live.id, actor_id=pm.id, severity=Severity.MAJOR)
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    listing = "\n".join(request_texts(fake.requests[2]))
+    assert "k1 | Kitchen | paint | Scuffed wall" in listing and "k2" not in listing
+    assert "ignore_list" not in listing
+
+
+def test_removal_reason_reaches_the_consolidator_but_not_the_note(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    answer = out(issue(m.id, description="Scuffed wall"))
+    fake = model_override(answer, answer, groups())
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    found.removed, found.edited_by = True, pm.id
+    found.removed_reason, found.removed_note = "other", "SECRET-NOTE"
+    session.flush()
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    listing = "\n".join(request_texts(fake.requests[2]))
+    assert "k1 | Kitchen | paint | Scuffed wall | removed: other" in listing
+    assert "SECRET-NOTE" not in "\n".join(t for r in fake.requests for t in request_texts(r))
+
+
+def test_ignored_findings_do_not_take_the_place_of_wanted_ones(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUES_PER_UNIT", 2)
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(
+        out(
+            issue(m.id, category="appliance", severity="major", description="oven"),
+            issue(m.id, category="appliance", severity="major", description="fridge"),
+            issue(m.id, severity="minor", description="paint a"),
+            issue(m.id, severity="minor", description="paint b"),
+        )
+    )
+    found = run_assessment(session, store, unit.id, settings=settings)
+    assert sorted(i.description for i in found) == ["paint a", "paint b"]
+    assert len(stored_issues(session, unit.id)) == 4
+
+
+def test_left_out_rows_fit_the_room_left_and_push_nobody_out(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 3)
+    m = add_media(session, store, unit.id)
+    model_override(
+        out(issue(m.id, description="removed by a person", category="hardware")),
+        out(
+            issue(m.id, description="live", category="paint"),
+            issue(m.id, description="out 1", category="appliance"),
+            issue(m.id, description="out 2", category="appliance"),
+        ),
+        groups(),
+    )
+    (first,) = run_assessment(session, store, unit.id, settings=settings)
+    remove_issue(session, first.id, actor_id=pm.id)
+    _ignore(session, unit, categories=["appliance"])
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    left = sorted(i.description for i in stored_issues(session, unit.id))
+    assert left == ["live", "out 1", "removed by a person"]
+
+
+def test_a_full_unit_purges_left_out_rows_before_a_persons_removals(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 2)
+    unit.stage = Stage.ASSESSED
+    for n, (description, reason) in enumerate(
+        [("by a person", "duplicate"), ("by the list", "ignore_list")]
+    ):
+        session.add(
+            Issue(
+                unit_id=unit.id,
+                room="Kitchen",
+                category="paint",
+                description=description,
+                severity="minor",
+                confidence=0.9,
+                source="assessor",
+                removed=True,
+                removed_reason=reason,
+                created_at=T0 + timedelta(minutes=n),
+            )  # fmt: skip
+        )
+    session.flush()
+    add_issue(
+        session, unit.id, actor_id=pm.id, room="Kitchen", category="paint", description="new",
+        severity=Severity.MINOR, confirmed_quantity=None, quantity_unit=None, evidence=[],
+    )  # fmt: skip
+    assert sorted(i.description for i in stored_issues(session, unit.id)) == ["by a person", "new"]
+
+
+def test_set_ignore_list_checks_values_and_stage(session: Session, unit: Unit, pm: User) -> None:
+    set_ignore_list(
+        session, unit.id, actor_id=pm.id,
+        categories=["paint", "appliance", "paint"], rooms=["Bath 2"],
+    )  # fmt: skip
+    assert unit.ignore_categories == ["appliance", "paint"] and unit.ignore_rooms == ["Bath 2"]
+    for categories, rooms in ((["boats"], []), ([], ["Garage"])):
+        with pytest.raises(ValueError):
+            set_ignore_list(session, unit.id, actor_id=pm.id, categories=categories, rooms=rooms)
+    assert unit.ignore_categories == ["appliance", "paint"]
+    with pytest.raises(LookupError):
+        set_ignore_list(session, "nope", actor_id=pm.id, categories=[], rooms=[])
+    with pytest.raises(ValueError, match="active user"):
+        set_ignore_list(session, unit.id, actor_id="nobody", categories=[], rooms=[])
+    unit.stage = Stage.PLANNED
+    session.flush()
+    with pytest.raises(IssueEditBlocked):
+        set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[])
+    assert unit.ignore_categories == ["appliance", "paint"]

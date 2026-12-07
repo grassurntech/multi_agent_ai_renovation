@@ -33,8 +33,6 @@ def test_evidence_box_is_optional() -> None:
     assert EvidenceOut(media_id="m1", box=[1, 2, 3, 4]).box == [1.0, 2.0, 3.0, 4.0]
 
 
-@pytest.mark.parametrize(
-    "box", ["top left", {"x1": 1, "y1": 2}, [[1, 2, 3, 4]], ["a", 1, 2, 3], 7]
-)
+@pytest.mark.parametrize("box", ["top left", {"x1": 1, "y1": 2}, [[1, 2, 3, 4]], ["a", 1, 2, 3], 7])
 def test_a_malformed_box_does_not_reject_the_answer(box: object) -> None:
     assert EvidenceOut.model_validate({"media_id": "m1", "box": box}).box is None

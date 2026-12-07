@@ -16,6 +16,11 @@ as evidence (so an edited room doesn't hide it) or, for a kept issue with no evi
 room. A re-run so never brings back a problem a person edited or removed (TD-011), and a
 look-alike grouping can't suppress an unrelated finding.
 
+The unit's ignore list ("not being renovated") is applied here, in code, and is never sent to a
+model. A finding on it is stored as removed with reason ``ignore_list``, so it is shown as left out
+rather than vanishing; one with severity ``safety`` or ``system_level`` stays live and is tagged.
+Those rows are replaced on every run, so each run applies the list as it is then.
+
 All model calls and media IO happen before the first write of this run. The one exception is
 the video frame cache, which ``media_parts`` writes in a SAVEPOINT; on SQLite (pysqlite emits no
 BEGIN before it) that savepoint commits on release, so no write lock is held during model calls.
@@ -30,11 +35,12 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import get_args
 
 from google.genai import types
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from reno_agents.agents.assessor import (
@@ -47,16 +53,18 @@ from reno_agents.agents.assessor import (
 )
 from reno_agents.agents.runtime import run_with_retry
 from reno_agents.config import Settings
+from reno_agents.db.base import utcnow
 from reno_agents.db.models import Issue, IssueEvidence, Job, Media, ScopeLine, Unit, User
-from reno_agents.domain.enums import Event, Severity, Stage
+from reno_agents.domain.enums import HUMAN_REASONS, Event, RemovalReason, Severity, Stage
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import transition
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.adapter import MediaRef, batches, media_parts
 from reno_agents.media.boxes import Box, box_family, model_box_to_fractions
-from reno_agents.media.intake import normalize_room
+from reno_agents.media.intake import ROOMS, normalize_room
 from reno_agents.media.store import MediaStore
+from reno_agents.services.planning import lock_unit
 from reno_agents.services.units import apply_event
 
 MAX_ROOM_CHARS = 60
@@ -86,6 +94,8 @@ _UNIT_ALIASES = {
 }
 CATEGORIES = frozenset(get_args(IssueCategory))
 EDITABLE_STAGES = frozenset({Stage.ASSESSED, Stage.PLANNED})
+IGNORE_STAGES = (Stage.DRAFT, Stage.ASSESSED)  # the stages an Assessor run is allowed in
+_ALWAYS_REPORTED = frozenset({Severity.SYSTEM_LEVEL, Severity.SAFETY})  # whatever the ignore list
 OTHER_ROOM = "Other"
 
 _QTY_PLACES = Decimal("0.01")
@@ -119,6 +129,7 @@ class _Found:
     quantity_unit: str | None
     confidence: float
     evidence: list[_Evidence] = field(default_factory=list)
+    kept_despite_ignore: bool = False
 
 
 # --- run ----------------------------------------------------------------------------------------
@@ -132,10 +143,11 @@ def run_assessment(
     settings: Settings,
     actor_id: str | None = None,
 ) -> list[Issue]:
-    """Assess ``unit_id`` from its ``before`` media and return the newly stored issues.
+    """Assess ``unit_id`` from its ``before`` media and return the newly stored live issues.
 
     Previous assessor issues nobody edited are replaced; manual, edited and removed issues are
-    kept, and a new finding that matches one of them is dropped (TD-011). Media that can't be read
+    kept, and a new finding that matches one of them is dropped (TD-011). Findings on the unit's
+    ignore list are stored as removed and not returned. Media that can't be read
     (missing file, corrupt video) is skipped and logged. The unit moves by ``ASSESSOR_RUN``
     (draft or assessed → assessed). Raises ``LookupError`` for an unknown unit,
     ``InvalidTransition`` (before any model call) if the stage doesn't allow a run, and
@@ -156,6 +168,7 @@ def run_assessment(
     model = settings.assessor_model
     groups = check_run_size(media, settings)  # a cost limit, checked before any media is read
     header = _unit_header(unit)
+    ignore = _IgnoreList(frozenset(unit.ignore_categories), frozenset(unit.ignore_rooms))
     # One batch at a time: a batch's media is encoded, sent and released before the next is read.
     results = asyncio.run(_assess_batches(s, store, model, settings, header, groups))
     if not results:
@@ -165,7 +178,13 @@ def run_assessment(
         found.extend(_reconcile(answer, batch, n, sizes=sizes, model=model))
 
     kept = _kept_issues(s, unit_id)
-    found = _within_issue_limit(found, sum(1 for k in kept if not k.removed))
+    # Limited apart, so findings that will be left out never take the place of wanted ones.
+    wanted = _within_issue_limit(
+        [f for f in found if not ignore.leaves_out(f)], sum(1 for k in kept if not k.removed)
+    )
+    unwanted = _most_severe([f for f in found if ignore.leaves_out(f)], MAX_ISSUES_PER_UNIT)
+    refs = {f.ref for f in [*wanted, *unwanted]}
+    found = [f for f in found if f.ref in refs]
     listed = _listed_kept(kept)  # bounded, however many removed issues the unit has piled up
     if found and (listed or len({f.batch for f in found}) > 1):
         listing = asyncio.run(
@@ -176,6 +195,10 @@ def run_assessment(
             )
         )
         found = _merge(found, listing.groups, listed)
+    ignored = [f for f in found if ignore.leaves_out(f)]
+    found = [f for f in found if not ignore.leaves_out(f)]
+    for f in found:
+        f.kept_despite_ignore = ignore.covers(f)
 
     # --- writes start here. The stage moves first: apply_event locks the unit row and re-checks
     # the stored stage before any issue is replaced. ---
@@ -183,7 +206,11 @@ def run_assessment(
     _delete_replaceable(s, unit_id)
     rows = _purge_removed(s, unit_id, len(found))
     found = _most_severe(found, MAX_ISSUE_ROWS_PER_UNIT - rows)
-    return _insert(s, unit_id, found, settings.low_confidence_threshold)
+    # Left-out rows only take the room that is left: they push nothing else out.
+    ignored = _most_severe(ignored, MAX_ISSUE_ROWS_PER_UNIT - rows - len(found))
+    return _insert(
+        s, unit_id, found, settings.low_confidence_threshold, ignored=ignored, now=utcnow()
+    )
 
 
 @register("assess_unit")
@@ -202,6 +229,50 @@ def _payload_actor(s: Session, job: Job) -> str | None:
     if isinstance(actor, str) and s.get(User, actor) is not None:
         return actor
     return None
+
+
+@dataclass(frozen=True)
+class _IgnoreList:
+    categories: frozenset[str]
+    rooms: frozenset[str]
+
+    def covers(self, f: _Found) -> bool:
+        return f.category in self.categories or f.room in self.rooms
+
+    def leaves_out(self, f: _Found) -> bool:
+        """On the list and not serious enough to be reported anyway."""
+        return self.covers(f) and f.severity not in _ALWAYS_REPORTED
+
+
+def set_ignore_list(
+    s: Session,
+    unit_id: str,
+    *,
+    actor_id: str,
+    categories: Sequence[str],
+    rooms: Sequence[str],
+) -> None:
+    """Set what is not being renovated in this unit; the next run applies it.
+
+    Only values from the fixed category and room lists. ``IssueEditBlocked`` once the unit is
+    past the stages an Assessor run is allowed in.
+    """
+    unit = lock_unit(s, unit_id)
+    if unit.stage not in IGNORE_STAGES:
+        raise IssueEditBlocked(
+            f"the ignore list can be changed only while the unit is draft or assessed "
+            f"(stage is {unit.stage})"
+        )
+    _actor(s, actor_id)
+    for value in categories:
+        if value not in CATEGORIES:
+            raise ValueError(f"unknown category {value[:40]!r}")
+    for value in rooms:
+        if value not in ROOMS:
+            raise ValueError(f"unknown room {value[:40]!r}")
+    unit.ignore_categories = sorted(set(categories))
+    unit.ignore_rooms = sorted(set(rooms))
+    s.flush()
 
 
 def check_run_size(media: Sequence[Media], settings: Settings) -> list[list[Media]]:
@@ -435,6 +506,7 @@ class _Kept:
     description: str
     media_ids: frozenset[str] = frozenset()
     removed: bool = False  # a removed issue is listed (so a re-run can't revive it) but not counted
+    reason: str | None = None  # why a person removed it; their note is never sent to a model
 
 
 def _matches(f: "_Found", k: _Kept) -> bool:
@@ -447,11 +519,13 @@ def _matches(f: "_Found", k: _Kept) -> bool:
 
 
 def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
-    """The unit's manual, edited and removed issues, in creation order, as ``k1``, ``k2``, …"""
+    """The unit's manual, edited and removed issues, in creation order, as ``k1``, ``k2``, …
+    Rows the ignore list left out are not among them: they are worked out again on every run."""
     rows = s.scalars(
         select(Issue).where(
             Issue.unit_id == unit_id,
             (Issue.source != "assessor") | Issue.edited_by.is_not(None) | Issue.removed.is_(True),
+            Issue.removed_reason.is_(None) | (Issue.removed_reason != RemovalReason.IGNORE_LIST),
         )
     )
     ordered = sorted(rows, key=lambda i: (i.created_at, i.id))
@@ -467,6 +541,7 @@ def _kept_issues(s: Session, unit_id: str) -> list[_Kept]:
             description=_clean(i.description, MAX_DESCRIPTION_CHARS),
             media_ids=frozenset(media[i.id]),
             removed=i.removed,
+            reason=i.removed_reason if i.removed_reason in HUMAN_REASONS else None,
         )
         for n, i in enumerate(ordered, start=1)
     ]
@@ -489,8 +564,8 @@ def _listed_kept(kept: list[_Kept]) -> list[_Kept]:
 
 def _purge_removed(s: Session, unit_id: str, adding: int) -> int:
     """Keep the unit's issue rows (live and removed) within ``MAX_ISSUE_ROWS_PER_UNIT`` once
-    ``adding`` more are written, by deleting the oldest removed issues no scope line refers to.
-    Returns the rows left."""
+    ``adding`` more are written, by deleting removed issues no scope line refers to: rows the
+    ignore list left out first, then the oldest. Returns the rows left."""
     total = s.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit_id)) or 0
     excess = total + adding - MAX_ISSUE_ROWS_PER_UNIT
     if excess > 0:
@@ -499,7 +574,11 @@ def _purge_removed(s: Session, unit_id: str, adding: int) -> int:
             s.scalars(
                 select(Issue)
                 .where(Issue.unit_id == unit_id, Issue.removed.is_(True), ~used)
-                .order_by(Issue.created_at, Issue.id)
+                .order_by(
+                    case((Issue.removed_reason == RemovalReason.IGNORE_LIST, 0), else_=1),
+                    Issue.created_at,
+                    Issue.id,
+                )
                 .limit(excess)
             )
         )
@@ -522,10 +601,15 @@ def _listing(found: Sequence[_Found], kept: Sequence[_Kept] = ()) -> str:
     text += "\n".join(lines)
     if kept:
         text += (
-            "\nIssues already on record, which a person added, edited or removed (same form). "
+            "\nIssues already on record, which a person added, edited or removed (same form; "
+            "a removed one may end with why). "
             "Group a new issue with one of these when they describe the same physical problem:\n"
         )
-        text += "\n".join(f"{k.ref} | {k.room} | {k.category} | {k.description}" for k in kept)
+        text += "\n".join(
+            f"{k.ref} | {k.room} | {k.category} | {k.description}"
+            + (f" | removed: {k.reason}" if k.reason else "")
+            for k in kept
+        )
     return text
 
 
@@ -623,9 +707,20 @@ def _delete_replaceable(s: Session, unit_id: str) -> None:
     s.flush()
 
 
-def _insert(s: Session, unit_id: str, found: Sequence[_Found], threshold: float) -> list[Issue]:
-    issues = [
-        Issue(
+def _insert(
+    s: Session,
+    unit_id: str,
+    found: Sequence[_Found],
+    threshold: float,
+    *,
+    ignored: Sequence[_Found] = (),
+    now: datetime,
+) -> list[Issue]:
+    """Store ``found`` as live issues and ``ignored`` as removed by the ignore list. Returns the
+    live ones."""
+
+    def row(f: _Found, **extra: object) -> Issue:
+        return Issue(
             unit_id=unit_id,
             room=f.room,
             category=f.category,
@@ -636,18 +731,24 @@ def _insert(s: Session, unit_id: str, found: Sequence[_Found], threshold: float)
             confidence=f.confidence,
             needs_review=f.confidence < threshold,
             source="assessor",
+            kept_despite_ignore=f.kept_despite_ignore,
+            **extra,
         )
-        for f in found
+
+    live = [row(f) for f in found]
+    left_out = [
+        row(f, removed=True, removed_reason=RemovalReason.IGNORE_LIST.value, removed_at=now)
+        for f in ignored
     ]
-    s.add_all(issues)
+    s.add_all([*live, *left_out])
     s.flush()
     s.add_all(
         _evidence_row(issue.id, mid, ts, box)
-        for issue, f in zip(issues, found, strict=True)
+        for issue, f in zip([*live, *left_out], [*found, *ignored], strict=True)
         for mid, ts, box in f.evidence
     )
     s.flush()
-    return issues
+    return live
 
 
 def _evidence_row(

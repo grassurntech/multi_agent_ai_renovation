@@ -38,8 +38,9 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("removed_reason", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("removed_note", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("removed_at", UtcDateTime(), nullable=True))
+        off = sa.false()
         batch_op.add_column(
-            sa.Column("kept_despite_ignore", sa.Boolean(), server_default=sa.false(), nullable=False)
+            sa.Column("kept_despite_ignore", sa.Boolean(), server_default=off, nullable=False)
         )
 
     with op.batch_alter_table("units", schema=None) as batch_op:

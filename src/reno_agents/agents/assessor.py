@@ -136,6 +136,7 @@ def assessor_instruction(model: str) -> str:
     """The Assessor's instruction, with the box convention of ``model``'s family."""
     return f"{ASSESSOR_INSTRUCTION}\n\n{_BOX_PARAGRAPHS[box_family(model)]}"
 
+
 CONSOLIDATOR_INSTRUCTION = (
     SAFETY_PREAMBLE
     + "\n\n"

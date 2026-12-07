@@ -171,10 +171,10 @@ def media_parts(
             for frame in _frames(s, store, m, settings):
                 ts = float(frame.ts_s)
                 data = store.get(frame.storage_key)
-                size = _jpeg_size(data)
-                parts.append(_label(m, ts, size))
+                shown = _jpeg_size(data)
+                parts.append(_label(m, ts, shown))
                 parts.append(types.Part.from_bytes(data=data, mime_type="image/jpeg"))
-                refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=ts, size=size))
+                refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=ts, size=shown))
     return parts, refs
 
 

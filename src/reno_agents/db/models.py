@@ -65,9 +65,7 @@ class Unit(Base):
     ignore_categories: Mapped[list[str]] = mapped_column(
         JSON, default=list, server_default=text("'[]'")
     )
-    ignore_rooms: Mapped[list[str]] = mapped_column(
-        JSON, default=list, server_default=text("'[]'")
-    )
+    ignore_rooms: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
 
 
 class StageEvent(Base):
