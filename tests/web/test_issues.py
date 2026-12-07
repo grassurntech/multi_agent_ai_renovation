@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from conftest import LoginAs, csrf
@@ -10,7 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.db.models import Issue, Job, Media, Unit
+from reno_agents.db.base import utcnow
+from reno_agents.db.models import Activity, Issue, Job, Media, Unit
 from reno_agents.domain.enums import Stage
 
 URL = "/units/{unit}/issues"
@@ -95,7 +97,9 @@ def test_issue_page_hides_removed_issues_and_escapes_text(
     login_as("pm")
     text = client.get(URL.format(unit=assessed)).text
     assert "<script>alert" not in text and "&lt;script&gt;" in text
-    assert "Gone issue" not in text
+    # A removed issue is not in the review list; it is only under "Left out".
+    live, left_out = text.split('<details class="card left-out"')
+    assert "Gone issue" not in live and "Gone issue" in left_out
 
 
 # --- edit, remove, add --------------------------------------------------------------------------
@@ -162,7 +166,9 @@ def test_issue_edit_after_approval_refused_409(
     token = csrf(client)
     base = f"/units/{unit_id}/issues"
     edit = client.post(f"{base}/{issue_id}/edit", data={"description": "x", "csrf_token": token})
-    remove = client.post(f"{base}/{issue_id}/remove", data={"csrf_token": token})
+    remove = client.post(
+        f"{base}/{issue_id}/remove", data={"reason": "duplicate", "csrf_token": token}
+    )
     add = client.post(
         f"{base}/add",
         data={
@@ -183,12 +189,16 @@ def test_remove_marks_the_issue_removed(
 ) -> None:
     issue_id = _issue(factory, assessed)
     login_as("pm")
-    resp = _post(client, f"/units/{assessed}/issues/{issue_id}/remove", {})
+    resp = _post(client, f"/units/{assessed}/issues/{issue_id}/remove", {"reason": "duplicate"})
     assert resp.status_code == 303  # type: ignore[attr-defined]
     with factory() as s:
         issue = s.get(Issue, issue_id)
         assert issue is not None and issue.removed
-    assert "Cracked tile" not in client.get(URL.format(unit=assessed)).text
+        assert issue.removed_reason == "duplicate" and issue.removed_at is not None
+        logged = s.scalars(select(Activity).where(Activity.action == "issue_removed")).one()
+        assert logged.detail == {"issue_id": issue_id, "reason": "duplicate"}
+    live = client.get(URL.format(unit=assessed)).text.split("Left out (")[0]
+    assert "Cracked tile" not in live
 
 
 def test_add_creates_a_manual_issue(
@@ -473,3 +483,224 @@ def test_upload_button_says_add_more_images_once_there_is_media(
     _before_media(factory, assessed)
     html = client.get(URL.format(unit=assessed)).text
     assert ">Add more images<" in html and ">Upload images<" not in html
+
+
+# --- removal reasons, Left out and the ignore list (user testing batch 2) ------------------------
+
+
+def _left_out(page: str) -> str:
+    return page.split('<details class="card left-out"')[1].split("</details>")[0]
+
+
+def _stored(factory: sessionmaker[Session], issue_id: str) -> Issue:
+    with factory() as s:
+        issue = s.get(Issue, issue_id)
+        assert issue is not None
+        return issue
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"reason": ""}, {"reason": "because"}, {"reason": "ignore_list"}, {"reason": "other"}],
+)
+def test_remove_without_a_valid_reason_is_refused(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    assessed: str,
+    data: dict[str, str],
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    path = f"/units/{assessed}/issues/{issue_id}/remove"
+    for htmx in (False, True):
+        resp = _post(client, path, data, htmx=htmx)
+        assert resp.status_code == 422  # type: ignore[attr-defined]
+    assert not _stored(factory, issue_id).removed
+
+
+def test_remove_other_needs_a_note_and_the_card_says_so(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    path = f"/units/{assessed}/issues/{issue_id}/remove"
+    resp = _post(client, path, {"reason": "other", "note": "  "}, htmx=True)
+    assert resp.status_code == 422  # type: ignore[attr-defined]
+    body = resp.text  # type: ignore[attr-defined]
+    assert f'id="issue-{issue_id}"' in body and "<details open>" in body
+    assert 'role="alert"' in body and "note" in body
+    assert re.search(r'value="other"[^>]* checked', body)
+    # 200 characters with a line break arrive as 201 (CRLF) and still fit.
+    note = "x" * 100 + "\r\n" + "y" * 99
+    assert _post(client, path, {"reason": "other", "note": note}).status_code == 303  # type: ignore[attr-defined]
+    assert _stored(factory, issue_id).removed_note == "x" * 100 + " " + "y" * 99
+
+
+def test_remove_note_over_the_limit_is_refused(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    path = f"/units/{assessed}/issues/{issue_id}/remove"
+    for note in ("x" * 201, "x" * 5000):
+        resp = _post(client, path, {"reason": "other", "note": note}, htmx=True)
+        assert resp.status_code == 422  # type: ignore[attr-defined]
+    assert not _stored(factory, issue_id).removed
+
+
+def test_the_card_offers_every_reason_a_person_may_give(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    _issue(factory, assessed)
+    login_as("pm")
+    page = client.get(URL.format(unit=assessed)).text
+    offered = re.findall(r'<input type="radio" name="reason" value="([a-z_]+)"', page)
+    assert offered == [
+        "not_an_issue", "duplicate", "not_unit", "out_of_scope", "already_fixed", "other",
+    ]  # fmt: skip
+    assert 'name="note"' in page and 'maxlength="200"' in page
+    assert "hx-confirm" not in page
+
+
+def test_remove_with_reason_shows_in_left_out(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    name = login_as("pm").display_name
+    assert "Left out (" not in client.get(URL.format(unit=assessed)).text
+    _post(
+        client,
+        f"/units/{assessed}/issues/{issue_id}/remove",
+        {"reason": "other", "note": "<b>landlord</b>"},
+    )
+    page = client.get(URL.format(unit=assessed)).text
+    assert "Left out (1)" in page
+    section = _left_out(page)
+    assert "Cracked tile" in section and "Kitchen" in section and "Other" in section
+    assert "&lt;b&gt;landlord&lt;/b&gt;" in section and "<b>landlord" not in page
+    assert name in section and re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d", section)
+
+
+def test_left_out_names_the_ignore_list_and_old_removals(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    listed = _issue(factory, assessed, description="Old oven")
+    old = _issue(factory, assessed, description="Removed long ago")
+    with factory() as s:
+        one, two = s.get(Issue, listed), s.get(Issue, old)
+        assert one is not None and two is not None
+        one.removed, one.removed_reason, one.removed_at = True, "ignore_list", utcnow()
+        two.removed = True  # before batch 2: no reason, no time
+        s.commit()
+    login_as("field_inspector")
+    section = _left_out(client.get(URL.format(unit=assessed)).text)
+    assert "Ignore list" in section and "No reason recorded" in section
+    assert section.index("Old oven") < section.index("Removed long ago")
+
+
+def test_safety_tag_on_card(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue_id = _issue(factory, assessed)
+    login_as("pm")
+    assert "On the ignore list" not in client.get(URL.format(unit=assessed)).text
+    with factory() as s:
+        issue = s.get(Issue, issue_id)
+        assert issue is not None
+        issue.kept_despite_ignore = True
+        s.commit()
+    assert "On the ignore list, kept: safety" in client.get(URL.format(unit=assessed)).text
+
+
+def _ignore_post(
+    client: TestClient, unit_id: str, data: dict[str, Any], referer: str | None = None
+) -> Any:
+    headers = {"referer": referer} if referer else {}
+    return client.post(
+        f"/units/{unit_id}/ignore", data={**data, "csrf_token": csrf(client)}, headers=headers
+    )
+
+
+def _lists(factory: sessionmaker[Session], unit_id: str) -> tuple[list[str], list[str]]:
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        return unit.ignore_categories, unit.ignore_rooms
+
+
+def test_ignore_form_saves_and_redirects(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("field_inspector")
+    resp = _ignore_post(client, assessed, {"category": ["appliance"], "room": ["Bath 2"]})
+    assert resp.status_code == 303
+    assert resp.headers["location"] == URL.format(unit=assessed)
+    assert _lists(factory, assessed) == (["appliance"], ["Bath 2"])
+    page = client.get(URL.format(unit=assessed)).text
+    assert re.search(r'name="category" value="appliance"[^>]* checked', page)
+    assert re.search(r'name="room" value="Bath 2"[^>]* checked', page)
+    assert not re.search(r'name="category" value="paint"[^>]* checked', page)
+    with factory() as s:
+        logged = s.scalars(select(Activity).where(Activity.action == "ignore_list_changed")).one()
+        assert logged.detail == {"categories": ["appliance"], "rooms": ["Bath 2"]}
+    # Back to the page the form was on; nothing ticked clears the list.
+    upload = f"/upload?unit_id={assessed}"
+    resp = _ignore_post(client, assessed, {}, referer=f"http://testserver{upload}")
+    assert resp.headers["location"] == upload
+    assert _lists(factory, assessed) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"category": ["boats"]}, {"room": ["Garage"]}, {"category": ["paint"] * 60}],
+)
+def test_ignore_form_refuses_unknown_values(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    assessed: str,
+    data: dict[str, Any],
+) -> None:
+    login_as("pm")
+    assert _ignore_post(client, assessed, data).status_code == 422
+    assert _lists(factory, assessed) == ([], [])
+
+
+def test_ignore_form_refused_when_planned(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = _make_unit(factory, Stage.PLANNED.value)
+    login_as("pm")
+    assert _ignore_post(client, unit_id, {"category": ["paint"]}).status_code == 409
+    assert _lists(factory, unit_id) == ([], [])
+    page = client.get(URL.format(unit=unit_id)).text
+    assert f'action="/units/{unit_id}/ignore"' not in page
+
+
+def test_ignore_form_needs_a_csrf_token_and_a_known_unit(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("pm")
+    assert client.post(f"/units/{assessed}/ignore", data={"category": "paint"}).status_code == 403
+    assert _ignore_post(client, "nope", {}).status_code == 404
+    assert _lists(factory, assessed) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "stage, shown",
+    [("draft", True), ("assessed", True), ("planned", False), ("approved", False),
+     ("ready_to_lease", False)],
+)  # fmt: skip
+def test_ignore_form_on_upload_page_only_in_draft_or_assessed(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    stage: str,
+    shown: bool,
+) -> None:
+    unit_id = _make_unit(factory, stage)
+    login_as("field_inspector")
+    page = client.get(f"/upload?unit_id={unit_id}").text
+    assert (f'action="/units/{unit_id}/ignore"' in page) is shown
+    assert "Not being renovated" not in client.get("/upload").text

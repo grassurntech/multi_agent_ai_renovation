@@ -1,4 +1,5 @@
-"""Issue review: edit, remove and add issues, and ask for an assessor or planner run.
+"""Issue review: edit, remove and add issues, set what is not being renovated, and ask for an
+assessor or planner run.
 
 The assessor and planner call a model, so a request never runs them: ``assess`` and ``plan`` only
 enqueue a job (``assess_unit`` / ``plan_unit``) for ``reno-worker``, and the page polls its status.
@@ -17,7 +18,7 @@ from starlette.responses import RedirectResponse, Response
 
 from reno_agents.db.base import utcnow
 from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
-from reno_agents.domain.enums import Event, RemovalReason, Severity, Stage
+from reno_agents.domain.enums import HUMAN_REASONS, Event, RemovalReason, Severity, Stage
 from reno_agents.domain.lifecycle import GuardFailed, transition
 from reno_agents.jobs.queue import UNFINISHED, enqueue
 from reno_agents.media.intake import ROOMS
@@ -25,16 +26,20 @@ from reno_agents.services.activity import log_activity
 from reno_agents.services.assessment import (
     CATEGORIES,
     EDITABLE_STAGES,
+    IGNORE_STAGES,
+    MAX_NOTE_CHARS,
     QUANTITY_UNITS,
     IssueEditBlocked,
     add_issue,
     check_run_size,
     edit_issue,
     remove_issue,
+    set_ignore_list,
 )
 from reno_agents.web.deps import DB, owned, require_roles, return_path, unit_for
 from reno_agents.web.routes.jobs import status_partial
 from reno_agents.web.templating import is_htmx, render
+from reno_agents.web.unit_view import stamp, user_names
 
 router = APIRouter()
 
@@ -42,6 +47,19 @@ REVIEWERS = ("field_inspector", "pm")
 QTY_RE = re.compile(r"\d{1,7}(\.\d{1,2})?")
 _SEVERITY_ORDER = {sev.value: rank for rank, sev in enumerate(reversed(list(Severity)))}
 ISSUE_LIMIT = 500
+LEFT_OUT_LIMIT = 200
+# A browser sends a line break as two characters, so a full note with breaks is longer than the
+# limit on arrival; the service measures it as stored.
+NOTE_FIELD_MAX = 2 * MAX_NOTE_CHARS
+REASON_LABELS = {
+    RemovalReason.NOT_AN_ISSUE: "Not a real issue",
+    RemovalReason.DUPLICATE: "Duplicate",
+    RemovalReason.NOT_UNIT: "Not part of the unit: tenant belongings, common area",
+    RemovalReason.OUT_OF_SCOPE: "Out of scope for this renovation",
+    RemovalReason.ALREADY_FIXED: "Already fixed",
+    RemovalReason.OTHER: "Other",
+    RemovalReason.IGNORE_LIST: "On the ignore list",
+}
 
 
 def _parse_quantity(raw: str) -> Decimal | None:
@@ -103,7 +121,54 @@ def _context(s: Session, unit: Unit, issues: list[Issue]) -> dict[str, object]:
         "categories": sorted(CATEGORIES),
         "severities": [s.value for s in Severity],
         "quantity_units": sorted(QUANTITY_UNITS),
+        "removal_reasons": [(r.value, REASON_LABELS[r]) for r in HUMAN_REASONS],
+        "note_max": MAX_NOTE_CHARS,
+        # What the remove form was sent with, to show it again after a refusal.
+        "remove_reason": "",
+        "remove_note": "",
     }
+
+
+def ignore_context(unit: Unit) -> dict[str, object]:
+    """What the "Not being renovated" form needs (also on the upload page)."""
+    return {
+        "categories": sorted(unit.ignore_categories),
+        "rooms": [r for r in ROOMS if r in unit.ignore_rooms],
+        "editable": Stage(unit.stage) in IGNORE_STAGES,
+        "all_categories": sorted(CATEGORIES),
+        "all_rooms": ROOMS,
+    }
+
+
+def _left_out(s: Session, request: Request, unit_id: str) -> tuple[int, list[dict[str, object]]]:
+    """How many issues are removed, and the newest of them with why, who and when."""
+    removed = (Issue.unit_id == unit_id, Issue.removed.is_(True))
+    total = s.scalar(select(func.count()).select_from(Issue).where(*removed)) or 0
+    issues = list(
+        s.scalars(
+            select(Issue)
+            .where(*removed)
+            .order_by(Issue.removed_at.desc().nulls_last(), Issue.created_at.desc(), Issue.id)
+            .limit(LEFT_OUT_LIMIT)
+        )
+    )
+    names = user_names(s, [i.edited_by for i in issues])
+    settings = request.app.state.settings
+    rows: list[dict[str, object]] = []
+    for i in issues:
+        by_list = i.removed_reason == RemovalReason.IGNORE_LIST
+        reason = REASON_LABELS.get(i.removed_reason) if i.removed_reason else None  # type: ignore[call-overload]
+        rows.append(
+            {
+                "description": i.description,
+                "room": i.room,
+                "reason": reason or "No reason recorded",
+                "note": i.removed_note,
+                "by": "Ignore list" if by_list else names.get(i.edited_by or "", "Unknown"),
+                "at": stamp(i.removed_at, settings) if i.removed_at else None,
+            }
+        )
+    return total, rows
 
 
 def _live_issues(s: Session, unit_id: str) -> list[Issue]:
@@ -130,6 +195,8 @@ def issues_page(
     context["can_plan"] = "pm" in user.roles
     context["can_assess"] = Stage(unit.stage) in (Stage.DRAFT, Stage.ASSESSED)
     context["can_plan_now"] = Stage(unit.stage) in (Stage.ASSESSED, Stage.PLANNED)
+    context["ignore"] = ignore_context(unit)
+    context["left_out_total"], context["left_out"] = _left_out(s, request, unit.id)
     context["media_count"] = (
         s.scalar(
             select(func.count())
@@ -142,11 +209,21 @@ def issues_page(
 
 
 def _card(
-    request: Request, s: Session, unit: Unit, issue: Issue, *, error: str | None, status: int
+    request: Request,
+    s: Session,
+    unit: Unit,
+    issue: Issue,
+    *,
+    error: str | None,
+    status: int,
+    remove_reason: str = "",
+    remove_note: str = "",
 ) -> Response:
     context = _context(s, unit, [issue])
     context["card"] = context["cards"][0]  # type: ignore[index]
     context["error"] = error
+    context["remove_reason"] = remove_reason
+    context["remove_note"] = remove_note
     return render(request, "issues/_card.html", context, status_code=status)
 
 
@@ -198,16 +275,36 @@ def remove(
     issue_id: str,
     user: User = Depends(require_roles(*REVIEWERS)),
     unit: Unit = Depends(unit_for),
+    reason: str = Form(default="", max_length=40),
+    note: str = Form(default="", max_length=NOTE_FIELD_MAX),
     s: Session = DB,
 ) -> Response:
     unit_id = unit.id
     issue = owned(s, Issue, issue_id, unit_id)
     try:
-        remove_issue(s, issue.id, actor_id=user.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow())
+        remove_issue(s, issue.id, actor_id=user.id, reason=reason, note=note, now=utcnow())
     except IssueEditBlocked as exc:
         raise _blocked(exc) from exc
+    except ValueError as exc:
+        if not is_htmx(request) or issue.removed:  # a removed issue has no card to show again
+            raise
+        s.rollback()
+        return _card(
+            request,
+            s,
+            unit,
+            s.get(Issue, issue.id) or issue,
+            error=str(exc),
+            status=422,
+            remove_reason=reason,
+            remove_note=note,
+        )
     log_activity(
-        s, unit_id, actor_id=user.id, action="issue_removed", detail={"issue_id": issue.id}
+        s,
+        unit_id,
+        actor_id=user.id,
+        action="issue_removed",
+        detail={"issue_id": issue.id, "reason": reason},
     )
     if is_htmx(request):
         return Response("", status_code=200)  # the card is swapped for nothing
@@ -252,6 +349,31 @@ def add(
     if is_htmx(request):
         return Response("", status_code=200, headers={"HX-Redirect": target})
     return RedirectResponse(target, status_code=303)
+
+
+@router.post("/units/{unit_id}/ignore")
+def ignore(
+    request: Request,
+    user: User = Depends(require_roles(*REVIEWERS)),
+    unit: Unit = Depends(unit_for),
+    category: list[str] = Form(default=[], max_length=50),
+    room: list[str] = Form(default=[], max_length=50),
+    s: Session = DB,
+) -> Response:
+    """Set what is not being renovated. Applied by the next assessor run."""
+    try:
+        set_ignore_list(s, unit.id, actor_id=user.id, categories=category, rooms=room)
+    except IssueEditBlocked as exc:
+        raise _blocked(exc) from exc
+    log_activity(
+        s,
+        unit.id,
+        actor_id=user.id,
+        action="ignore_list_changed",
+        detail={"categories": unit.ignore_categories, "rooms": unit.ignore_rooms},
+    )
+    back = return_path(request)
+    return RedirectResponse(back if back != "/" else f"/units/{unit.id}/issues", status_code=303)
 
 
 # --- model work: enqueue only -------------------------------------------------------------------

@@ -883,7 +883,7 @@ def remove_issue(
     issue_id: str,
     *,
     actor_id: str,
-    reason: RemovalReason,
+    reason: RemovalReason | str,
     note: str | None = None,
     now: datetime,
 ) -> None:
@@ -897,10 +897,12 @@ def remove_issue(
     _editable_unit(s, issue.unit_id)
     actor = _actor(s, actor_id)
     if reason not in HUMAN_REASONS:
-        raise ValueError("choose why the issue is being removed")
+        raise ValueError("Choose why you are removing this issue.")
     text = None
     if reason == RemovalReason.OTHER:
-        text = _human_text(note or "", "note", MAX_NOTE_CHARS)
+        if not _one_line(note or ""):
+            raise ValueError('Add a short note when the reason is "Other".')
+        text = _human_text(note, "note", MAX_NOTE_CHARS)
     issue.removed = True
     issue.removed_reason = RemovalReason(reason).value
     issue.removed_note = text

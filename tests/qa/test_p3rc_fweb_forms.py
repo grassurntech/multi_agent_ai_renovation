@@ -94,7 +94,8 @@ def test_editing_or_removing_a_removed_issue_does_not_show_a_database_id(env: En
     """P3RC-FWEB-5: the second tab's click is answered "Check what you entered" plus the raw id."""
     pm = env.browser(env.user("pm"))
     unit_id, issue_id = _assessed_issue(env)
-    assert pm.post(f"/units/{unit_id}/issues/{issue_id}/remove").status_code == 303
+    removal = {"reason": "duplicate"}
+    assert pm.post(f"/units/{unit_id}/issues/{issue_id}/remove", removal).status_code == 303
     for path in (
         f"/units/{unit_id}/issues/{issue_id}/edit",
         f"/units/{unit_id}/issues/{issue_id}/remove",

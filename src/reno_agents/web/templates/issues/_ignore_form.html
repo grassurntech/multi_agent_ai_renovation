@@ -1,0 +1,27 @@
+{# "Not being renovated": needs ``unit``, ``ignore`` (``ignore_context``) and ``csrf_token``.
+   Shown on the issues and upload pages; the answer goes back to the page it was sent from. #}
+{% set chosen = ignore.categories + ignore.rooms %}
+{% if ignore.editable %}
+<details class="card ignore-list">
+  <summary>Not being renovated{% if chosen %}: {{ chosen|join(", ") }}{% endif %}</summary>
+  <form class="stack" method="post" action="/units/{{ unit.id }}/ignore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="hint">The next assessor run lists findings in a ticked category or room under "Left out". Safety and whole-system problems are always reported. Tenant belongings and furniture are never meant to be reported.</p>
+    <fieldset class="choices choices-grid">
+      <legend>Categories</legend>
+      {% for c in ignore.all_categories %}
+      <label class="choice"><input type="checkbox" name="category" value="{{ c }}"{% if c in ignore.categories %} checked{% endif %}> {{ c }}</label>
+      {% endfor %}
+    </fieldset>
+    <fieldset class="choices choices-grid">
+      <legend>Rooms</legend>
+      {% for r in ignore.all_rooms %}
+      <label class="choice"><input type="checkbox" name="room" value="{{ r }}"{% if r in ignore.rooms %} checked{% endif %}> {{ r }}</label>
+      {% endfor %}
+    </fieldset>
+    <button class="btn btn-ghost btn-sm" type="submit">Save the list</button>
+  </form>
+</details>
+{% elif chosen %}
+<p class="muted">Not being renovated: {{ chosen|join(", ") }}</p>
+{% endif %}

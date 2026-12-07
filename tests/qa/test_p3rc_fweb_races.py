@@ -185,7 +185,9 @@ def test_two_edits_from_the_same_page_one_wins_the_other_is_409(env: Env, round_
 def test_removing_one_issue_twice_logs_one_removal_and_never_500s(env: Env) -> None:
     pm = env.user("pm")
     unit_id, ids = _assessed_with_issues(env)
-    results = _go(_tabs(env, pm), f"/units/{unit_id}/issues/{ids[0]}/remove")
+    results = _go(
+        _tabs(env, pm), f"/units/{unit_id}/issues/{ids[0]}/remove", {"reason": "duplicate"}
+    )
     got = statuses(results)
     assert got[0] in (200, 303) and all(c in (200, 303, 409, 404, 422) for c in got), got
     assert _count(env, Activity, Activity.action == "issue_removed") == 1, got
@@ -199,7 +201,9 @@ def test_remove_while_editing_the_same_issue_has_no_lost_state(env: Env) -> None
     ta, tb = a.token(), b.token()
     results = race(
         [
-            lambda: a.post(f"/units/{unit_id}/issues/{ids[0]}/remove", token=ta),
+            lambda: a.post(
+                f"/units/{unit_id}/issues/{ids[0]}/remove", {"reason": "duplicate"}, token=ta
+            ),
             lambda: b.post(
                 f"/units/{unit_id}/issues/{ids[0]}/edit", {"description": "new words"}, token=tb
             ),

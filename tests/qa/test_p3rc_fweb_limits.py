@@ -85,7 +85,8 @@ def test_adding_the_201st_issue_is_a_422_that_says_what_to_do(env: Env) -> None:
         _no_leak(resp.text)
     assert _live(env, unit_id) == MAX_ISSUES_PER_UNIT
     # one removal makes room for exactly one more; an edit was never blocked
-    assert fi.post(f"/units/{unit_id}/issues/{ids[0]}/remove").status_code == 303
+    removal = {"reason": "duplicate"}
+    assert fi.post(f"/units/{unit_id}/issues/{ids[0]}/remove", removal).status_code == 303
     assert (
         fi.post(f"/units/{unit_id}/issues/{ids[1]}/edit", {"description": "edited"}).status_code
         == 303

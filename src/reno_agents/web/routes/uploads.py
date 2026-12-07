@@ -37,6 +37,7 @@ from reno_agents.media.intake import ROOMS, ingest_path
 from reno_agents.media.store import MediaStore
 from reno_agents.web.deps import DB, require_roles, unit_for
 from reno_agents.web.errors import error_response
+from reno_agents.web.routes.issues import ignore_context
 from reno_agents.web.templating import is_htmx, render
 from reno_agents.web.upload_stream import Received, StreamStop, UploadReader
 
@@ -111,6 +112,7 @@ def upload_page(
             "max_photo_mb": settings.max_photo_mb,
             "max_video_mb": settings.max_video_mb,
             "max_items": settings.max_items_per_upload,
+            "ignore": ignore_context(unit) if unit else None,
         },
     )
 

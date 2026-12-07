@@ -29,6 +29,8 @@
 
 <div id="job-area" hx-get="/units/{{ unit.id }}/_jobs" hx-trigger="load" hx-swap="innerHTML"></div>
 
+{% include "issues/_ignore_form.html" %}
+
 {% if not editable %}
 <p class="alert alert-warn">Issues can be changed only while the unit is assessed or planned. This unit is {{ unit.stage|replace("_", " ") }}.</p>
 {% endif %}
@@ -40,6 +42,21 @@
   <p class="muted">No issues yet. Run the assessor, or add one below.</p>
   {% endfor %}
 </div>
+
+{% if left_out_total %}
+<details class="card left-out">
+  <summary>Left out ({{ left_out_total }})</summary>
+  {% if left_out_total > left_out|length %}<p class="hint">Showing the newest {{ left_out|length }}.</p>{% endif %}
+  <ul class="left-out-list">
+    {% for item in left_out %}
+    <li>
+      <p class="left-out-what">{{ item.description }}</p>
+      <p class="muted small">{{ item.room }} · {{ item.reason }}{% if item.note %}: {{ item.note }}{% endif %} · {{ item.by }}{% if item.at %}, {{ item.at }}{% endif %}</p>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
 
 {% if editable %}
 <h2>Add an issue</h2>

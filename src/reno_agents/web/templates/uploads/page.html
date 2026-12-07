@@ -30,6 +30,7 @@
 {% if closed %}
 <p class="card">QA has already passed for this unit, so no more photos or videos can be added.</p>
 {% else %}
+{% if ignore.editable %}{% include "issues/_ignore_form.html" %}{% endif %}
 <form id="upload-form" class="card stack" method="post"
       action="/units/{{ unit.id }}/media?csrf_token={{ csrf_token|urlencode }}"
       enctype="multipart/form-data"
