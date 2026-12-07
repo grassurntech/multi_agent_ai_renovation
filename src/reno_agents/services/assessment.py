@@ -665,12 +665,13 @@ def _combine(members: list[_Found]) -> _Found:
     """Highest severity, longest description, max confidence, union of evidence.
 
     Room and category come from the most severe (then most confident) member; the quantity too,
-    or from the first member that has one.
+    or from the first member that has one. Where members cite the same place, its box is the most
+    severe one's (``_merged_evidence``).
     """
     primary = max(members, key=lambda f: (_SEVERITY_RANK[f.severity], f.confidence))
     with_qty = [primary, *members]
     qty_source = next((f for f in with_qty if f.est_quantity is not None), primary)
-    evidence = _one_per_place(e for f in members for e in f.evidence)
+    evidence = _merged_evidence(members)
     return _Found(
         ref=members[0].ref,
         batch=members[0].batch,
@@ -683,6 +684,23 @@ def _combine(members: list[_Found]) -> _Found:
         confidence=max(f.confidence for f in members),
         evidence=evidence[:MAX_EVIDENCE_PER_ISSUE],
     )
+
+
+def _merged_evidence(members: Sequence[_Found]) -> list[_Evidence]:
+    """Every place the members cite, once, in first-seen order.
+
+    A place's box is that of the most severe member citing it; among equally severe ones, one
+    that gave a box (the more confident first). A box from a lesser finding is never used: it may
+    surround a different defect from the one the merged issue describes.
+    """
+    chosen: dict[_EvidenceKey, tuple[tuple[int, bool, float], Box | None]] = {}
+    for f in members:
+        for media_id, ts, box in f.evidence:
+            rank = (_SEVERITY_RANK[f.severity], box is not None, f.confidence)
+            held = chosen.get((media_id, ts))
+            if held is None or rank > held[0]:
+                chosen[(media_id, ts)] = (rank, box)
+    return [(media_id, ts, box) for (media_id, ts), (_, box) in chosen.items()]
 
 
 # --- writes -------------------------------------------------------------------------------------

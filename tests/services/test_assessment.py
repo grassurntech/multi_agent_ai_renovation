@@ -1412,6 +1412,61 @@ def test_the_first_box_given_for_the_same_evidence_is_kept(
     assert _boxes(session.scalars(select(IssueEvidence)).one()) == (0.1, 0.1, 0.4, 0.4)
 
 
+@pytest.mark.parametrize(
+    "minor_box, safety_box, kept",
+    [
+        # Both boxed: the safety finding's, though the minor one was listed first.
+        ([0, 0, 10, 10], [80, 80, 90, 90], (0.8, 0.8, 0.9, 0.9)),
+        # The safety finding has none: no box, rather than one around the other defect.
+        ([0, 0, 10, 10], None, (None, None, None, None)),
+        (None, [80, 80, 90, 90], (0.8, 0.8, 0.9, 0.9)),
+    ],
+    ids=["both-boxed", "safety-unboxed", "minor-unboxed"],
+)
+def test_a_merged_issue_never_takes_the_box_of_a_lesser_finding(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+    minor_box: list[int] | None,
+    safety_box: list[int] | None,
+    kept: tuple[float | None, ...],
+) -> None:
+    """Two findings on one photo, grouped by the consolidator: the issue takes the safety one's
+    severity and description, so a box on that photo must be the safety one's too."""
+    photo = add_media(session, store, unit.id, order=0, size=(100, 100))
+    other = add_media(session, store, unit.id, order=1, size=(100, 100))
+    minor = issue(photo.id, category="electrical", severity="minor", description="Paint on plate")
+    safety = issue(photo.id, category="electrical", severity="safety", description="Bare wire")
+    minor["evidence"][0]["box"] = minor_box
+    safety["evidence"][0]["box"] = safety_box
+    model_override(out(minor, safety), out(issue(other.id)), groups(["b1-1", "b1-2"]))
+    settings = Settings(assessor_model=CLAUDE, batch_max_items=1)
+    run_assessment(session, store, unit.id, settings=settings)
+    (merged,) = [i for i in stored_issues(session, unit.id) if i.severity == "safety"]
+    assert (
+        _boxes(session.scalars(select(IssueEvidence).filter_by(issue_id=merged.id)).one()) == kept
+    )
+
+
+def test_equally_severe_findings_keep_whichever_has_a_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, order=0, size=(100, 100))
+    other = add_media(session, store, unit.id, order=1, size=(100, 100))
+    unboxed, with_box = issue(photo.id, confidence=0.9), issue(photo.id, confidence=0.5)
+    with_box["evidence"][0]["box"] = [10, 10, 40, 40]
+    model_override(out(unboxed, with_box), out(issue(other.id)), groups(["b1-1", "b1-2"]))
+    run_assessment(
+        session, store, unit.id, settings=Settings(assessor_model=CLAUDE, batch_max_items=1)
+    )
+    rows = session.scalars(select(IssueEvidence).filter_by(media_id=photo.id)).all()
+    assert [_boxes(ev) for ev in rows] == [(0.1, 0.1, 0.4, 0.4)]
+
+
 def test_other_model_family_stores_no_box(
     session: Session,
     unit: Unit,
