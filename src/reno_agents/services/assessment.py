@@ -61,7 +61,7 @@ from reno_agents.domain.lifecycle import transition
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.adapter import MediaRef, batches, media_parts
-from reno_agents.media.boxes import Box, box_family, model_box_to_fractions
+from reno_agents.media.boxes import Box, box_family, check_fractions, model_box_to_fractions
 from reno_agents.media.intake import ROOMS, normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.services.planning import lock_unit
@@ -69,6 +69,7 @@ from reno_agents.services.units import apply_event
 
 MAX_ROOM_CHARS = 60
 MAX_DESCRIPTION_CHARS = 500
+MAX_NOTE_CHARS = 200  # the note on an issue removed as "other"
 MAX_QUANTITY = Decimal("1000000")
 MAX_ISSUES_PER_BATCH = 100
 MAX_ISSUES_PER_UNIT = 200  # live issues; keeps the Planner request far below PLANNER_MAX_CHARS
@@ -821,10 +822,13 @@ def add_issue(
     confirmed_quantity: Decimal | None,
     quantity_unit: str | None,
     evidence: Sequence[tuple[str, float | None]],
+    photo_box: Box | None = None,
 ) -> Issue:
     """Add a manual issue (confidence 1.0). Evidence media must belong to this unit.
 
     Evidence may be empty: an inspector can report something no photo shows (a smell, a noise).
+    ``photo_box`` marks where the issue is on one ``before`` photo, which must then be the only
+    evidence.
     Raises ``RunTooLarge`` once the unit has ``MAX_ISSUES_PER_UNIT`` live issues.
     """
     _editable_unit(s, unit_id)
@@ -852,6 +856,7 @@ def add_issue(
     if quantity is not None and unit_name is None:
         raise ValueError("a confirmed quantity needs a quantity_unit")
     rows = _human_evidence(s, unit_id, evidence)
+    box = _human_box(s, photo_box, rows)
 
     issue = Issue(
         unit_id=unit_id,
@@ -868,18 +873,38 @@ def add_issue(
     )
     s.add(issue)
     s.flush()
-    s.add_all(IssueEvidence(issue_id=issue.id, media_id=mid, ts_s=ts) for mid, ts in rows)
+    s.add_all(_evidence_row(issue.id, mid, ts, box) for mid, ts in rows)
     s.flush()
     return issue
 
 
-def remove_issue(s: Session, issue_id: str, *, actor_id: str) -> None:
-    """Mark an issue removed. The row stays (a re-run never deletes or revives it), but a
-    re-run may report the same problem again as a new issue."""
+def remove_issue(
+    s: Session,
+    issue_id: str,
+    *,
+    actor_id: str,
+    reason: RemovalReason,
+    note: str | None = None,
+    now: datetime,
+) -> None:
+    """Mark an issue removed, saying why. The row stays (a re-run never deletes or revives it),
+    but a re-run may report the same problem again as a new issue.
+
+    ``reason`` is one a person may give (``HUMAN_REASONS``). ``other`` needs a note, which is
+    kept only for that reason and is never sent to a model.
+    """
     issue = _live_issue(s, issue_id)
     _editable_unit(s, issue.unit_id)
     actor = _actor(s, actor_id)
+    if reason not in HUMAN_REASONS:
+        raise ValueError("choose why the issue is being removed")
+    text = None
+    if reason == RemovalReason.OTHER:
+        text = _human_text(note or "", "note", MAX_NOTE_CHARS)
     issue.removed = True
+    issue.removed_reason = RemovalReason(reason).value
+    issue.removed_note = text
+    issue.removed_at = now
     issue.edited_by = actor
     s.flush()
 
@@ -950,6 +975,22 @@ def _human_quantity(value: Decimal | None) -> Decimal | None:
     if q <= 0:
         raise ValueError("confirmed_quantity rounds to 0")
     return q
+
+
+def _human_box(
+    s: Session, box: Box | None, rows: Sequence[tuple[str, Decimal | None]]
+) -> Box | None:
+    """A box a person drew: on the one ``before`` photo given as evidence, inside the image."""
+    if box is None:
+        return None
+    media = s.get(Media, rows[0][0]) if len(rows) == 1 else None
+    if media is None or media.kind != "photo" or media.phase != "before":
+        raise ValueError("a box needs exactly one photo taken before the work")
+    # The Assessor's boxes may overshoot slightly; a drawn one is in range by construction.
+    checked = check_fractions(box) if all(0 <= v <= 1 for v in box) else None
+    if checked is None:
+        raise ValueError("the box on the photo is not valid: draw it again")
+    return checked
 
 
 def _human_evidence(

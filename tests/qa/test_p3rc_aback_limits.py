@@ -25,8 +25,9 @@ from test_p3qa_ainj_agents import _photos, _user
 from reno_agents.agents import assessor as assessor_agent
 from reno_agents.agents import qa as qa_agent
 from reno_agents.config import Settings
-from reno_agents.db.base import Base, make_engine, make_session_factory
+from reno_agents.db.base import Base, make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Issue, Media, Unit
+from reno_agents.domain.enums import RemovalReason
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.media import intake
 from reno_agents.media.intake import ingest_file, ingest_many
@@ -254,7 +255,13 @@ def test_assess_remove_assess_loop_cannot_grow_a_unit_past_the_issue_row_limit(
         for issue in list(
             session.scalars(select(Issue).where(Issue.unit_id == unit.id, Issue.removed.is_(False)))
         ):
-            remove_issue(session, issue.id, actor_id=actor.id)
+            remove_issue(
+                session,
+                issue.id,
+                actor_id=actor.id,
+                reason=RemovalReason.NOT_AN_ISSUE,
+                now=utcnow(),
+            )
     rows = session.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit.id))
     biggest = max(
         (
@@ -284,7 +291,9 @@ def test_manual_issue_adds_stop_at_the_row_limit(session: Session) -> None:
             severity="minor", actor_id=actor.id, confirmed_quantity=None,
             quantity_unit=None, evidence=[],
         )  # fmt: skip
-        remove_issue(session, issue.id, actor_id=actor.id)
+        remove_issue(
+            session, issue.id, actor_id=actor.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow()
+        )
     total = session.scalar(select(func.count()).select_from(Issue).where(Issue.unit_id == unit.id))
     assert total <= MAX_ISSUE_ROWS_PER_UNIT
 
@@ -311,7 +320,9 @@ def test_a_removed_issue_is_revived_when_the_consolidator_does_not_group_it(
     settings = _settings(tmp_path)
     run_assessment(session, store, unit.id, settings=settings, actor_id=actor.id)
     first = session.scalars(select(Issue).where(Issue.unit_id == unit.id)).one()
-    remove_issue(session, first.id, actor_id=actor.id)
+    remove_issue(
+        session, first.id, actor_id=actor.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow()
+    )
     run_assessment(session, store, unit.id, settings=settings, actor_id=actor.id)
     live = list(
         session.scalars(select(Issue).where(Issue.unit_id == unit.id, Issue.removed.is_(False)))

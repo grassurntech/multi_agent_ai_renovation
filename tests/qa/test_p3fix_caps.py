@@ -26,7 +26,7 @@ from reno_agents.agents import qa as qa_agent
 from reno_agents.config import Settings
 from reno_agents.db.base import Base, make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Job, Media, Unit
-from reno_agents.domain.enums import Severity
+from reno_agents.domain.enums import RemovalReason, Severity
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.jobs import worker
 from reno_agents.jobs.queue import enqueue
@@ -360,7 +360,9 @@ def test_removed_issues_do_not_count_against_the_limit(
     add("two")
     with pytest.raises(RunTooLarge):
         add("three")
-    assessment.remove_issue(session, first.id, actor_id=inspector.id)
+    assessment.remove_issue(
+        session, first.id, actor_id=inspector.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow()
+    )
     add("three")  # room again
 
 
@@ -505,7 +507,13 @@ def test_removed_issue_rows_are_purged_oldest_first_to_make_room(
         )  # fmt: skip
 
     for i in range(3):
-        assessment.remove_issue(session, add(f"d{i}").id, actor_id=inspector.id)
+        assessment.remove_issue(
+            session,
+            add(f"d{i}").id,
+            actor_id=inspector.id,
+            reason=RemovalReason.NOT_AN_ISSUE,
+            now=utcnow(),
+        )
     live = add("again")  # at the row limit: the oldest removed row goes
     rows = list(session.scalars(select(Issue).where(Issue.unit_id == unit.id)))
     assert len(rows) == 3 and live in rows

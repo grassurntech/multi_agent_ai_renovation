@@ -39,7 +39,7 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
-from reno_agents.domain.enums import Severity, Stage
+from reno_agents.domain.enums import RemovalReason, Severity, Stage
 from reno_agents.domain.lifecycle import InvalidTransition
 from reno_agents.jobs import worker
 from reno_agents.media import MediaRejected
@@ -725,7 +725,7 @@ def test_remove_issue_marks_removed_and_edited(
     session: Session, pm: User, assessed: tuple[Issue, Media]
 ) -> None:
     found, _ = assessed
-    remove_issue(session, found.id, actor_id=pm.id)
+    remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     assert found.removed is True
     assert found.edited_by == pm.id
 
@@ -785,7 +785,7 @@ def test_edits_blocked_after_approval_and_manual_issue_evidence_must_be_own_unit
     with pytest.raises(IssueEditBlocked):
         edit_issue(session, found.id, actor_id=pm.id, description="new text")
     with pytest.raises(IssueEditBlocked):
-        remove_issue(session, found.id, actor_id=pm.id)
+        remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     with pytest.raises(IssueEditBlocked):
         add_issue(
             session,
@@ -1132,7 +1132,7 @@ def test_unknown_or_inactive_actor_is_rejected_before_any_change(
     pm.active = False
     session.flush()
     with pytest.raises(ValueError, match="user"):
-        remove_issue(session, found.id, actor_id=pm.id)
+        remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     assert found.description == "Scuffed wall paint"
     assert found.removed is False and found.edited_by is None
 
@@ -1186,7 +1186,13 @@ def test_reassess_does_not_resurrect_edited_or_removed_issue(
     first = run_assessment(session, store, unit.id, settings=settings)
     by_desc = {i.description: i for i in first}
     edit_issue(session, by_desc["Scuffed wall paint"].id, actor_id=pm.id, severity=Severity.MAJOR)
-    remove_issue(session, by_desc["Loose cabinet handle"].id, actor_id=pm.id)
+    remove_issue(
+        session,
+        by_desc["Loose cabinet handle"].id,
+        actor_id=pm.id,
+        reason=RemovalReason.NOT_AN_ISSUE,
+        now=T0,
+    )
 
     second = run_assessment(session, store, unit.id, settings=settings)
 
@@ -1212,7 +1218,7 @@ def test_reassess_without_new_findings_makes_no_consolidation_call(
     m = add_media(session, store, unit.id)
     fake = model_override(out(issue(m.id, description="Scuffed wall paint")), out())
     (found,) = run_assessment(session, store, unit.id, settings=settings)
-    remove_issue(session, found.id, actor_id=pm.id)
+    remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
 
     assert run_assessment(session, store, unit.id, settings=settings) == []
     assert len(fake.requests) == 2
@@ -1628,7 +1634,7 @@ def test_left_out_rows_fit_the_room_left_and_push_nobody_out(
         groups(),
     )
     (first,) = run_assessment(session, store, unit.id, settings=settings)
-    remove_issue(session, first.id, actor_id=pm.id)
+    remove_issue(session, first.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     _ignore(session, unit, categories=["appliance"])
 
     run_assessment(session, store, unit.id, settings=settings)
@@ -1690,3 +1696,108 @@ def test_set_ignore_list_checks_values_and_stage(session: Session, unit: Unit, p
     with pytest.raises(IssueEditBlocked):
         set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[])
     assert unit.ignore_categories == ["appliance", "paint"]
+
+
+# --- removal reasons and a boxed photo on a hand-added issue (batch 2) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "reason, note",
+    [
+        (RemovalReason.IGNORE_LIST, None),
+        ("because", None),
+        (RemovalReason.OTHER, None),
+        (RemovalReason.OTHER, "  \n "),
+        (RemovalReason.OTHER, "x" * 201),
+    ],
+)
+def test_remove_needs_a_valid_reason(
+    session: Session, pm: User, assessed: tuple[Issue, Media], reason: Any, note: str | None
+) -> None:
+    found, _ = assessed
+    with pytest.raises(ValueError):
+        remove_issue(session, found.id, actor_id=pm.id, reason=reason, note=note, now=T0)
+    assert not found.removed and found.removed_reason is None and found.edited_by is None
+
+
+def test_remove_stores_reason_note_and_time(
+    session: Session, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    found, _ = assessed
+    remove_issue(
+        session, found.id, actor_id=pm.id, reason=RemovalReason.OTHER,
+        note="  The landlord's\n " + "x" * 183, now=T0,
+    )  # fmt: skip
+    assert found.removed and found.edited_by == pm.id
+    assert (found.removed_reason, found.removed_at) == ("other", T0)
+    assert found.removed_note == "The landlord's " + "x" * 183  # one line, within 200
+
+
+def test_note_is_dropped_for_other_reasons(
+    session: Session, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    found, _ = assessed
+    remove_issue(
+        session, found.id, actor_id=pm.id, reason=RemovalReason.DUPLICATE, note="x" * 900, now=T0
+    )
+    assert (found.removed_reason, found.removed_note) == ("duplicate", None)
+
+
+def _add(s: Session, unit_id: str, actor_id: str, **kwargs: Any) -> Issue:
+    return add_issue(
+        s, unit_id, actor_id=actor_id, room="Kitchen", category="paint", description="by hand",
+        severity=Severity.MINOR, confirmed_quantity=None, quantity_unit=None, **kwargs,
+    )  # fmt: skip
+
+
+def test_add_issue_with_a_boxed_photo(
+    session: Session, unit: Unit, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    _, photo = assessed
+    added = _add(
+        session, unit.id, pm.id, evidence=[(photo.id, None)], photo_box=(0.1, 0.2, 0.3, 0.4)
+    )
+    (ev,) = evidence_of(session, added.id)
+    assert _boxes(ev) == (0.1, 0.2, 0.3, 0.4)
+
+
+@pytest.mark.parametrize(
+    "box", [(0.1, 0.2, 1.5, 0.4), (0.3, 0.2, 0.1, 0.4), (0.1, 0.2, float("nan"), 0.4),
+            (-0.01, 0.2, 0.3, 0.4), (0.1, 0.2, 0.101, 0.4)]
+)  # fmt: skip
+def test_add_issue_refuses_a_bad_box(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    assessed: tuple[Issue, Media],
+    box: tuple[float, float, float, float],
+) -> None:
+    _, photo = assessed
+    before = len(stored_issues(session, unit.id))
+    with pytest.raises(ValueError):
+        _add(session, unit.id, pm.id, evidence=[(photo.id, None)], photo_box=box)
+    assert len(stored_issues(session, unit.id)) == before
+
+
+def test_box_needs_exactly_one_before_photo(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    assessed: tuple[Issue, Media],
+) -> None:
+    _, photo = assessed
+    video = add_media(session, store, unit.id, kind="video", duration="5.0")
+    after = add_media(session, store, unit.id, phase="after")
+    second = add_media(session, store, unit.id)
+    box = (0.1, 0.2, 0.3, 0.4)
+    before = len(stored_issues(session, unit.id))
+    for evidence in (
+        [],
+        [(video.id, None)],
+        [(after.id, None)],
+        [(photo.id, None), (second.id, None)],
+    ):
+        with pytest.raises(ValueError):
+            _add(session, unit.id, pm.id, evidence=evidence, photo_box=box)
+    assert len(stored_issues(session, unit.id)) == before

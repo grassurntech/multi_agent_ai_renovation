@@ -16,8 +16,9 @@ from p3rc_fcore_support import tint
 from sqlalchemy import select
 from test_p3rc_fcore_worker_runtime import Rig, _env, rig, settings  # noqa: F401
 
+from reno_agents.db.base import utcnow
 from reno_agents.db.models import Issue, Job, ScopeLine, User
-from reno_agents.domain.enums import Severity
+from reno_agents.domain.enums import RemovalReason, Severity
 from reno_agents.jobs.queue import enqueue
 from reno_agents.media.intake import ingest_many
 from reno_agents.services.assessment import add_issue, edit_issue, remove_issue
@@ -74,7 +75,7 @@ def test_an_issue_removed_during_the_planner_call_gets_no_scope_line(
             select(Issue).where(Issue.unit_id == uid, Issue.room == "Kitchen")
         ).first()
         assert victim is not None
-        remove_issue(s, victim.id, actor_id=pm_id)
+        remove_issue(s, victim.id, actor_id=pm_id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow())
         s.commit()
         victim_id = victim.id
     done = r.wait_job(jid)

@@ -15,8 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
+from reno_agents.db.base import utcnow
 from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
-from reno_agents.domain.enums import Event, Severity, Stage
+from reno_agents.domain.enums import Event, RemovalReason, Severity, Stage
 from reno_agents.domain.lifecycle import GuardFailed, transition
 from reno_agents.jobs.queue import UNFINISHED, enqueue
 from reno_agents.media.intake import ROOMS
@@ -202,7 +203,7 @@ def remove(
     unit_id = unit.id
     issue = owned(s, Issue, issue_id, unit_id)
     try:
-        remove_issue(s, issue.id, actor_id=user.id)
+        remove_issue(s, issue.id, actor_id=user.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow())
     except IssueEditBlocked as exc:
         raise _blocked(exc) from exc
     log_activity(
