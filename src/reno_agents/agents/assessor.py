@@ -13,6 +13,7 @@ Each evidence item may carry a box around the defect. The coordinate convention 
 follows the model's family (``media.boxes``), so the instruction is built per model.
 """
 
+import math
 from decimal import Decimal
 from typing import Literal
 
@@ -49,9 +50,13 @@ class EvidenceOut(BaseModel):
     @field_validator("box", mode="before")
     @classmethod
     def _numbers_or_none(cls, value: object) -> object:
-        if isinstance(value, list) and all(type(v) in (int, float, Decimal) for v in value):
-            return value
-        return None
+        if not isinstance(value, list) or not all(type(v) in (int, float, Decimal) for v in value):
+            return None
+        try:
+            numbers = [float(v) for v in value]
+        except (OverflowError, ValueError):  # a number too big for a float
+            return None
+        return numbers if all(math.isfinite(v) for v in numbers) else None
 
 
 class AssessorIssueOut(BaseModel):

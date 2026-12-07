@@ -950,3 +950,29 @@ def test_add_issue_refuses_media_the_picker_does_not_offer(
     resp = _post(client, URL.format(unit=assessed) + "/add", _add_form(photo_id=media))
     assert resp.status_code == 422
     assert _added(factory, assessed) == []
+
+
+# --- an issue removed without a page load still shows under "Left out" ------------------------
+
+
+def test_htmx_remove_updates_left_out_on_the_page(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    first = _issue(factory, assessed, description="First to go")
+    second = _issue(factory, assessed, description="Second to go")
+    login_as("pm")
+    page = client.get(URL.format(unit=assessed)).text
+    assert page.count('<div id="left-out">') == 1  # there to be replaced, even with nothing in it
+    assert "Left out (" not in page
+    for n, (issue, name) in enumerate(((first, "First to go"), (second, "Second to go")), 1):
+        resp = _post(
+            client,
+            URL.format(unit=assessed) + f"/{issue}/remove",
+            {"reason": "duplicate"},
+            htmx=True,
+        )
+        assert resp.status_code == 200
+        # The card is replaced by nothing, and the Left out section is swapped in place.
+        assert resp.text.strip().startswith('<div id="left-out" hx-swap-oob="true">')
+        assert f"Left out ({n})" in resp.text and name in resp.text
+        assert "issue-card" not in resp.text

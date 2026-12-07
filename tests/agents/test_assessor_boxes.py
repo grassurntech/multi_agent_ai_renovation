@@ -1,5 +1,7 @@
 """The Assessor is asked for a box in its model's own convention, and never about belongings."""
 
+from decimal import Decimal
+
 import pytest
 
 from reno_agents.agents.assessor import (
@@ -36,3 +38,8 @@ def test_evidence_box_is_optional() -> None:
 @pytest.mark.parametrize("box", ["top left", {"x1": 1, "y1": 2}, [[1, 2, 3, 4]], ["a", 1, 2, 3], 7])
 def test_a_malformed_box_does_not_reject_the_answer(box: object) -> None:
     assert EvidenceOut.model_validate({"media_id": "m1", "box": box}).box is None
+
+
+@pytest.mark.parametrize("huge", [10**400, -(10**400), Decimal("1e400000")])
+def test_a_number_too_big_for_a_float_does_not_reject_the_answer(huge: object) -> None:
+    assert EvidenceOut.model_validate({"media_id": "m1", "box": [huge, 1, 2, 3]}).box is None

@@ -388,7 +388,11 @@ def remove(
         detail={"issue_id": issue.id, "reason": reason},
     )
     if is_htmx(request):
-        return Response("", status_code=200)  # the card is swapped for nothing
+        # The card is swapped for nothing, and "Left out" is swapped in place: the issue must be
+        # seen to move there, not just vanish.
+        total, rows = _left_out(s, request, unit_id)
+        context = {"left_out_total": total, "left_out": rows, "oob": True}
+        return render(request, "issues/_left_out.html", context)
     return RedirectResponse(f"/units/{unit_id}/issues", status_code=303)
 
 

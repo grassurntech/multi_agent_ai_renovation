@@ -42,6 +42,10 @@ def test_box_family(model: str, family: str | None) -> None:
         ("claude-sonnet-4-20250514", "standard"),
         ("vertex_ai/claude-opus-4@20250514", "standard"),
         ("bedrock/us.anthropic.claude-opus-4-1-20250805-v1:0", "standard"),
+        # Some gateways write the minor version with a dot.
+        ("openrouter/anthropic/claude-opus-4.7", "high"),
+        ("anthropic/claude-sonnet-4.6", "standard"),
+        ("openrouter/anthropic/claude-3.5-sonnet", "standard"),
     ],
 )
 def test_claude_tier(model: str, tier: str) -> None:

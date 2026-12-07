@@ -1,0 +1,18 @@
+{# Removed issues and why. The wrapper is always there, so a remove made without a page load has
+   somewhere to put the new list: ``oob`` marks it for HTMX to swap in place. #}
+<div id="left-out"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% if left_out_total %}
+<details class="card left-out">
+  <summary>Left out ({{ left_out_total }})</summary>
+  {% if left_out_total > left_out|length %}<p class="hint">Showing the newest {{ left_out|length }}.</p>{% endif %}
+  <ul class="left-out-list">
+    {% for item in left_out %}
+    <li>
+      <p class="left-out-what">{{ item.description }}</p>
+      <p class="muted small">{{ item.room }} · {{ item.reason }}{% if item.note %}: {{ item.note }}{% endif %} · {{ item.by }}{% if item.at %}, {{ item.at }}{% endif %}</p>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+</div>

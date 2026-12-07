@@ -48,20 +48,8 @@
   {% endfor %}
 </div>
 
-{% if left_out_total %}
-<details class="card left-out">
-  <summary>Left out ({{ left_out_total }})</summary>
-  {% if left_out_total > left_out|length %}<p class="hint">Showing the newest {{ left_out|length }}.</p>{% endif %}
-  <ul class="left-out-list">
-    {% for item in left_out %}
-    <li>
-      <p class="left-out-what">{{ item.description }}</p>
-      <p class="muted small">{{ item.room }} · {{ item.reason }}{% if item.note %}: {{ item.note }}{% endif %} · {{ item.by }}{% if item.at %}, {{ item.at }}{% endif %}</p>
-    </li>
-    {% endfor %}
-  </ul>
-</details>
-{% endif %}
+{% set oob = false %}
+{% include "issues/_left_out.html" %}
 
 {% if editable %}
 <h2>Add an issue</h2>

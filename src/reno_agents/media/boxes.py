@@ -24,7 +24,7 @@ MIN_SIDE = 0.005
 _TIER_LIMITS: dict[ClaudeTier, tuple[int, int]] = {"standard": (1568, 1568), "high": (2576, 4784)}
 _PATCH = 28  # Claude's visual token is a 28x28 pixel patch
 # Major and minor version; a following date (``-20250514``) is not a minor version.
-_CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2})(?!\d))?")
+_CLAUDE_VERSION = re.compile(r"claude-(?:[a-z]+-)?(\d+)(?:[-.](\d{1,2})(?!\d))?")
 
 
 def box_family(model: str) -> BoxFamily | None:
