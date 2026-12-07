@@ -16,7 +16,16 @@ from reno_agents.db.models import Unit
 # Variables that steer the test run itself, not the app under test.
 RUNNER_VARS = frozenset({"RENO_LIVE_TESTS", "RENO_LIVE_QA_PHOTOS", "RENO_UPSTREAM_REPO_CHECKS"})
 PROVIDER_KEYS = frozenset(
-    {"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"}
+    {
+        "ANTHROPIC_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+    }
 )
 _developer_settings = pytest.StashKey[dict[str, str]]()
 
@@ -34,7 +43,8 @@ def is_developer_setting(name: str) -> bool:
 def pytest_configure(config: pytest.Config) -> None:
     """Take the developer's exported settings out before any test module or fixture reads them.
 
-    A hook, not import-time code, so that importing this file again removes nothing.
+    A hook, not import-time code, so that importing this file again removes nothing. A
+    sub-folder ``conftest.py`` can be imported before it runs, so none may read settings at import.
     """
     config.stash[_developer_settings] = {
         n: os.environ.pop(n) for n in list(os.environ) if is_developer_setting(n)

@@ -18,6 +18,7 @@ import pytest
 from google.adk.cli.utils.agent_loader import AgentLoader
 from pydantic import ValidationError
 
+from reno_agents.cli import demo
 from reno_agents.config import Settings
 
 REPO = Path(__file__).resolve().parents[1]
@@ -94,23 +95,38 @@ import os
 
 import pytest
 
+from reno_agents.config import get_settings
+
+
+def exported_model_is_in_use():
+    return get_settings().assessor_model == "fake-value"
+
 
 def seen():
     names = ("RENO_ENV_PROBE", "OPENAI_API_KEY", "GOOGLE_API_KEY")
     return [os.environ.get(name) == "fake-value" for name in names]
 
 
+def test_before_live():
+    used = exported_model_is_in_use()  # this also fills the settings cache
+    assert not used
+
+
 @pytest.mark.live
 def test_live():
     got = seen()
     assert got == [True, True, True]
+    used = exported_model_is_in_use()
+    assert used
 
 
 def test_not_live():
     got = seen()
     assert got == [False, False, False]
-    kept = "RENO_LIVE_QA_PHOTOS" in os.environ
-    assert kept
+    used = exported_model_is_in_use()
+    assert not used
+    kept = [name in os.environ for name in ("RENO_LIVE_TESTS", "RENO_LIVE_QA_PHOTOS")]
+    assert kept == [True, True]
 """
 
 
@@ -119,7 +135,7 @@ def test_only_live_tests_get_the_developers_settings_back(
 ) -> None:
     shutil.copy(REPO / "tests" / "conftest.py", tmp_path / "conftest.py")
     (tmp_path / "test_probe.py").write_text(SHELL_PROBE, encoding="utf-8")
-    for name in ("RENO_ENV_PROBE", "OPENAI_API_KEY", "GOOGLE_API_KEY"):
+    for name in ("RENO_ENV_PROBE", "RENO_ASSESSOR_MODEL", "OPENAI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.setenv(name, "fake-value")
     monkeypatch.setenv("RENO_LIVE_TESTS", "1")  # runs the probe; it calls no model
     monkeypatch.setenv("RENO_LIVE_QA_PHOTOS", "2")
@@ -141,6 +157,12 @@ def test_every_variable_in_the_example_env_file_is_removed() -> None:
     names = set(re.findall(r"^#? ?([A-Z][A-Z0-9_]*)=", example, re.MULTILINE))
     kept = {n for n in names - conftest.RUNNER_VARS if not conftest.is_developer_setting(n)}
     assert "OPENAI_API_KEY" in names and kept == set()
+
+
+def test_every_provider_key_the_product_knows_is_removed() -> None:
+    names = set(demo.PROVIDER_KEYS.values()) | {"GOOGLE_API_KEY"}
+    kept = {n for n in names if not _conftest().is_developer_setting(n)}
+    assert kept == set()
 
 
 def test_every_variable_ci_passes_to_pytest_is_kept() -> None:
