@@ -1444,6 +1444,8 @@ def test_a_merged_issue_never_takes_the_box_of_a_lesser_finding(
     settings = Settings(assessor_model=CLAUDE, batch_max_items=1)
     run_assessment(session, store, unit.id, settings=settings)
     (merged,) = [i for i in stored_issues(session, unit.id) if i.severity == "safety"]
+    # The text is the safety finding's too, although the minor one's is longer.
+    assert merged.description == "Bare wire"
     assert (
         _boxes(session.scalars(select(IssueEvidence).filter_by(issue_id=merged.id)).one()) == kept
     )
