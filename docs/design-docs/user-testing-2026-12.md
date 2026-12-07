@@ -237,7 +237,7 @@ is. Who reviews (field inspector or PM), and when (unit assessed or planned), st
 **Migration (0004):**
 - `issue_evidence`: four nullable float box columns;
 - `issues`: `removed_reason` and `removed_note`, both nullable (existing removed rows have
-  none), and `kept_despite_ignore` (default false);
+  none), `removed_at` (for "Left out"), and `kept_despite_ignore` (default false);
 - `units`: `ignore_categories` and `ignore_rooms` (JSON lists, default empty).
 
 Regenerate `docs/generated/db-schema.md`.
