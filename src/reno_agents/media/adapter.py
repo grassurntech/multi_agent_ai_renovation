@@ -1,7 +1,8 @@
 """Turn stored media into model-ready ``Part``s, each preceded by a text label naming it.
 
-The label (``MEDIA id=… room=… kind=…[ t=…s]``) is how a model's answer points back at
-evidence; services then check that every id/timestamp it names really exists.
+The label (``MEDIA id=… room=… kind=…[ size=<w>x<h>][ t=…s]``) is how a model's answer points
+back at evidence; services then check that every id/timestamp it names really exists. ``size`` is
+the pixel size of the JPEG that follows, which a model's boxes are measured in.
 """
 
 import io
@@ -54,23 +55,36 @@ class MediaRef:
     media_id: str
     room: str | None
     ts_s: float | None
+    size: tuple[int, int] | None = None  # of the JPEG sent; None for native video
 
 
-def _label(m: Media, ts: float | None = None) -> types.Part:
+def _label(m: Media, ts: float | None = None, size: tuple[int, int] | None = None) -> types.Part:
     text = f"MEDIA id={m.id} room={m.room or 'unknown'} kind={m.kind}"
+    if size is not None:
+        text += f" size={size[0]}x{size[1]}"
     if ts is not None:
         text += f" t={ts:.1f}s"
     return types.Part.from_text(text=text)
 
 
-def _model_jpeg(data: bytes, max_px: int) -> bytes:
+def _model_jpeg(data: bytes, max_px: int) -> tuple[bytes, tuple[int, int]]:
+    """The photo as the JPEG sent to a model, and its pixel size."""
     # One decode at a time per process; ``thumbnail`` lets JPEG decode at a reduced scale.
     with DECODE_LOCK, Image.open(io.BytesIO(data)) as img:
         img.thumbnail((max_px, max_px))
         rgb = img.convert("RGB")
     buf = io.BytesIO()
     rgb.save(buf, format="JPEG", quality=MODEL_JPEG_QUALITY)
-    return buf.getvalue()
+    return buf.getvalue(), rgb.size
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """A stored frame's pixel size from its header, or None if it can't be read."""
+    try:
+        with DECODE_LOCK, Image.open(io.BytesIO(data)) as img:
+            return img.size
+    except Exception:  # Pillow raises many types for bad data; the frame is still sent
+        return None
 
 
 def _cached_frames(s: Session, media_id: str) -> list[MediaFrame]:
@@ -145,10 +159,10 @@ def media_parts(
     refs: list[MediaRef] = []
     for m in media:
         if m.kind == "photo":
-            parts.append(_label(m))
-            data = _model_jpeg(store.get(m.storage_key), settings.model_image_max_px)
+            data, size = _model_jpeg(store.get(m.storage_key), settings.model_image_max_px)
+            parts.append(_label(m, size=size))
             parts.append(types.Part.from_bytes(data=data, mime_type="image/jpeg"))
-            refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=None))
+            refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=None, size=size))
         elif use_native_video(model, m.bytes, settings):
             parts.append(_label(m))
             parts.append(types.Part.from_bytes(data=store.get(m.storage_key), mime_type=m.mime))
@@ -156,11 +170,11 @@ def media_parts(
         else:
             for frame in _frames(s, store, m, settings):
                 ts = float(frame.ts_s)
-                parts.append(_label(m, ts))
-                parts.append(
-                    types.Part.from_bytes(data=store.get(frame.storage_key), mime_type="image/jpeg")
-                )
-                refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=ts))
+                data = store.get(frame.storage_key)
+                size = _jpeg_size(data)
+                parts.append(_label(m, ts, size))
+                parts.append(types.Part.from_bytes(data=data, mime_type="image/jpeg"))
+                refs.append(MediaRef(media_id=m.id, room=m.room, ts_s=ts, size=size))
     return parts, refs
 
 
