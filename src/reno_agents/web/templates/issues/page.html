@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% from "_box.html" import box_layer %}
 {% block title %}Issues · {{ unit.code }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ static_url('uploads.css') }}">{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ static_url('uploads.css') }}">
+<link rel="stylesheet" href="{{ static_url('media.css') }}">
+{% if editable %}<script src="{{ static_url('issue-box.js') }}" defer></script>{% endif %}
+{% endblock %}
 {% block content %}
 <h1>Issues</h1>
 <p class="upload-unit">
@@ -60,7 +65,7 @@
 
 {% if editable %}
 <h2>Add an issue</h2>
-<form class="card stack form-narrow" method="post" action="/units/{{ unit.id }}/issues/add" hx-post="/units/{{ unit.id }}/issues/add" hx-target="#add-issue-result" hx-swap="innerHTML">
+<form class="add-issue card stack form-narrow" id="add-issue-form" method="post" action="/units/{{ unit.id }}/issues/add" hx-post="/units/{{ unit.id }}/issues/add" hx-target="#add-issue-result" hx-swap="innerHTML">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div id="add-issue-result" role="status"></div>
   <div class="field">
@@ -87,6 +92,35 @@
     <label for="add-unit">Quantity unit</label>
     <select id="add-unit" name="quantity_unit"><option value="">None</option>{% for q in quantity_units %}<option value="{{ q }}">{{ q|replace("_", " ") }}</option>{% endfor %}</select>
   </div>
+  <fieldset class="choices photo-pick">
+    <legend>Photo (optional)</legend>
+    {% if photos %}
+    <div class="photo-list">
+      <label class="photo-option photo-none"><input type="radio" name="photo_id" value="" checked> <span>No photo</span></label>
+      {% for photo in photos %}
+      <label class="photo-option">
+        <input type="radio" name="photo_id" value="{{ photo.id }}">
+        <img src="{{ photo.thumb }}" alt="{{ photo.room }} photo {{ loop.index }}" loading="lazy">
+      </label>
+      {% endfor %}
+    </div>
+    <div class="box-draw" hidden>
+      <p class="hint">Drag on the photo to mark where the issue is.</p>
+      <div class="boxed box-canvas">
+        <img alt="The chosen photo" draggable="false">
+        {{ box_layer({"x": 0, "y": 0, "width": 0, "height": 0}) }}
+      </div>
+      <p><button class="btn btn-ghost btn-sm" type="button" data-box-clear disabled>Clear box</button></p>
+    </div>
+    <input type="hidden" name="box_x1" value="">
+    <input type="hidden" name="box_y1" value="">
+    <input type="hidden" name="box_x2" value="">
+    <input type="hidden" name="box_y2" value="">
+    {% else %}
+    <p class="hint">No "before" photos yet.</p>
+    {% endif %}
+    <p><a href="/upload?unit_id={{ unit.id }}">Upload more photos</a></p>
+  </fieldset>
   <button class="btn btn-primary btn-block" type="submit">Add issue</button>
 </form>
 {% endif %}

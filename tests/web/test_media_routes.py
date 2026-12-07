@@ -17,8 +17,10 @@ from seed_units import (
     add_unit,
     jpeg_bytes,
 )
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from reno_agents.db.models import IssueEvidence
 from reno_agents.media.store import MediaStore
 from reno_agents.services.media_sweep import sweep_orphans
 
@@ -434,3 +436,129 @@ def test_evidence_links_open_the_view_page(
     assert f'href="/units/{u}/media/{photo}/view?back=unit"' in unit_page  # gallery and table
     assert f"/units/{u}/media/{video}/view?back=unit&amp;t=4.5" in unit_page
     assert f'href="/units/{u}/media/{video}/view?back=unit"' in unit_page  # the video tile
+
+
+# --- the issue's box on the evidence page -----------------------------------------------------
+
+
+def _boxed(
+    factory: sessionmaker[Session],
+    unit_id: str,
+    media_id: str,
+    *,
+    ts: str | None = None,
+    box: tuple[float, float, float, float] | None = (0.25, 0.25, 0.5, 0.5),
+) -> str:
+    """An issue with one evidence row on ``media_id``, boxed unless ``box`` is None."""
+    issue_id = add_issue(factory, unit_id, description="Boxed issue", evidence=(media_id, ts))
+    with factory() as s:
+        ev = s.scalars(select(IssueEvidence).where(IssueEvidence.issue_id == issue_id)).one()
+        if box is not None:
+            ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2 = box
+        s.commit()
+        return ev.id
+
+
+LAYER = '<svg class="box-layer"'
+
+
+def test_evidence_page_draws_the_ev_box(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-VIEW", stage="assessed")
+    m = add_media(factory, store, u)
+    ev = _boxed(factory, u, m)
+    login_as("pm")
+    html = client.get(f"/units/{u}/media/{m}/view?back=issues&ev={ev}").text
+    assert html.count(LAYER) == 1
+    assert html.count('x="250" y="250" width="250" height="250"') == 2  # dark edge, then yellow
+    assert 'viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"' in html
+    assert f'<img src="/units/{u}/media/{m}"' in html
+    assert LAYER not in client.get(f"/units/{u}/media/{m}/view?back=issues").text
+
+
+@pytest.mark.parametrize("which", ["other-unit", "other-media", "no-box", "nope", "x" * 64, ""])
+def test_evidence_page_ignores_a_foreign_ev(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    which: str,
+) -> None:
+    u = add_unit(factory, "B-MINE", stage="assessed")
+    m = add_media(factory, store, u)
+    second = add_media(factory, store, u)
+    theirs = add_unit(factory, "B-THEIRS", stage="assessed")
+    their_media = add_media(factory, store, theirs)
+    ev = {
+        "other-unit": _boxed(factory, theirs, their_media),
+        "other-media": _boxed(factory, u, second),
+        "no-box": _boxed(factory, u, m, box=None),
+    }.get(which, which)
+    login_as("pm")
+    resp = client.get(f"/units/{u}/media/{m}/view", params={"ev": ev})
+    assert resp.status_code == 200
+    assert LAYER not in resp.text and "<rect" not in resp.text
+
+
+def test_evidence_page_refuses_another_units_evidence_on_this_media(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    """A row naming this media but belonging to another unit's issue draws nothing."""
+    u = add_unit(factory, "B-CROSS", stage="assessed")
+    m = add_media(factory, store, u)
+    theirs = add_unit(factory, "B-CROSS-2", stage="assessed")
+    ev = _boxed(factory, theirs, m)
+    login_as("pm")
+    assert LAYER not in client.get(f"/units/{u}/media/{m}/view?ev={ev}").text
+
+
+def test_evidence_page_ev_too_long(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-LONG")
+    m = add_media(factory, store, u)
+    login_as("pm")
+    assert client.get(f"/units/{u}/media/{m}/view", params={"ev": "x" * 500}).status_code == 422
+
+
+def test_leasing_never_sees_an_issue_box(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-LEASE", stage="ready_to_lease")
+    m = add_media(factory, store, u, phase="after")
+    ev = _boxed(factory, u, m)
+    login_as("leasing")
+    resp = client.get(f"/units/{u}/media/{m}/view?ev={ev}")
+    assert resp.status_code == 200
+    assert LAYER not in resp.text
+
+
+def test_video_evidence_shows_the_frame_with_box(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-VID", stage="assessed")
+    m = add_media(factory, store, u, kind="video")
+    add_frame(factory, store, m, u, "2.5")
+    frame = add_frame(factory, store, m, u, "4.5")
+    ev = _boxed(factory, u, m, ts="4.5")
+    login_as("pm")
+    html = client.get(f"/units/{u}/media/{m}/view?back=issues&t=4.5&ev={ev}").text
+    assert f'<img src="/units/{u}/media/{m}/frames/{frame}"' in html
+    assert LAYER in html and "<video" not in html
+    play = f"/units/{u}/media/{m}/view?back=issues&amp;t=4.5"
+    assert f'href="{play}">Play from here</a>' in html
+    # The link goes to the video itself, at that second.
+    followed = client.get(play.replace("&amp;", "&")).text
+    assert f'src="/units/{u}/media/{m}#t=4.5"' in followed and "<video" in followed
+
+
+def test_video_evidence_without_its_frame_shows_the_video(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-NOFRAME", stage="assessed")
+    m = add_media(factory, store, u, kind="video")
+    ev = _boxed(factory, u, m, ts="4.5")
+    login_as("pm")
+    html = client.get(f"/units/{u}/media/{m}/view?t=4.5&ev={ev}").text
+    assert "<video" in html and LAYER not in html

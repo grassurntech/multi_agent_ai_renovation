@@ -12,8 +12,9 @@ app's headers middleware.
 
 import io
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Final
 
@@ -23,12 +24,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import FileResponse, Response
 
-from reno_agents.db.models import Media, MediaFrame, Unit, User
+from reno_agents.db.models import Issue, IssueEvidence, Media, MediaFrame, Unit, User
 from reno_agents.domain.enums import Stage
+from reno_agents.media.boxes import Box, check_fractions, svg_rect
 from reno_agents.media.intake import DECODE_LOCK
 from reno_agents.media.store import MediaStore
 from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
-from reno_agents.web.templating import render
+from reno_agents.web.templating import evidence_url, render
 from reno_agents.web.unit_view import stamp
 
 log = logging.getLogger(__name__)
@@ -196,26 +198,88 @@ def _seconds(t: float) -> str:
     return f"{t:.3f}".rstrip("0").rstrip(".")
 
 
+def stored_box(ev: IssueEvidence) -> Box | None:
+    """The box on an evidence row, if it has a usable one."""
+    if ev.box_x1 is None or ev.box_y1 is None or ev.box_x2 is None or ev.box_y2 is None:
+        return None
+    return check_fractions((ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2))
+
+
+def frames_by_time(s: Session, media_ids: Iterable[str]) -> dict[tuple[str, Decimal], str]:
+    """Cached frame ids of these videos, keyed by media and second."""
+    rows = s.scalars(select(MediaFrame).where(MediaFrame.media_id.in_(list(media_ids))))
+    # Matched in Python: on SQLite ``ts_s`` is stored as text.
+    return {(f.media_id, f.ts_s): f.id for f in rows}
+
+
+def picture_url(
+    unit_id: str, media: Media, ts_s: Decimal | None, frames: Mapping[tuple[str, Decimal], str]
+) -> str | None:
+    """The still image a box on this media sits on: the photo, or the video frame at ``ts_s``."""
+    raw = f"/units/{unit_id}/media/{media.id}"
+    if media.kind == "photo":
+        return raw
+    frame_id = None if ts_s is None else frames.get((media.id, ts_s))
+    return None if frame_id is None else f"{raw}/frames/{frame_id}"
+
+
+def _evidence_box(
+    s: Session, unit_id: str, media: Media, evidence_id: str
+) -> tuple[IssueEvidence, Box] | None:
+    """The box of ``evidence_id``, only if it is on this media and its issue is in this unit."""
+    row = s.scalar(
+        select(IssueEvidence)
+        .join(Issue, Issue.id == IssueEvidence.issue_id)
+        .where(
+            IssueEvidence.id == evidence_id,
+            IssueEvidence.media_id == media.id,
+            Issue.unit_id == unit_id,
+        )
+    )
+    box = None if row is None else stored_box(row)
+    return None if row is None or box is None else (row, box)
+
+
 @router.get("/units/{unit_id}/media/{media_id}/view")
 def media_view(
     request: Request,
     media_id: str,
     back: str = Query(default="unit"),
     t: float | None = Query(default=None, ge=0, le=MAX_SECONDS, allow_inf_nan=False),
+    ev: str = Query(default="", max_length=64),
     access: MediaAccess = Depends(media_access),
     s: Session = DB,
 ) -> Response:
-    """One photo or video on a page of the app, with a way back to where the user came from."""
+    """One photo or video on a page of the app, with a way back to where the user came from.
+
+    ``ev`` names an issue's evidence: its box is drawn on the photo, or on the video frame it was
+    seen in. An ``ev`` that doesn't belong to this unit and media is ignored.
+    """
     media = owned(s, Media, media_id, access.unit.id)
     _may_see(access, media)
     _served(media)
     if access.leasing_only:
         back = "leasing"  # the only one of these pages a leasing user can open
-    href, text = BACK_TARGETS.get(back, BACK_TARGETS["unit"])
+    if back not in BACK_TARGETS:
+        back = "unit"
+    href, text = BACK_TARGETS[back]
     raw = f"/units/{access.unit.id}/media/{media.id}"
     src = raw
     if media.kind == "video" and t is not None:
         src = f"{raw}#t={_seconds(t)}"
+    rect, picture, at, play_url = None, None, None, None
+    found = None
+    if ev and not access.leasing_only:  # leasing never sees what was wrong
+        found = _evidence_box(s, access.unit.id, media, ev)
+    if found is not None:
+        row, box = found
+        frames = frames_by_time(s, [media.id]) if media.kind == "video" else {}
+        picture = picture_url(access.unit.id, media, row.ts_s, frames)
+        if picture is not None:
+            rect = svg_rect(box)
+            if media.kind == "video" and row.ts_s is not None:
+                at = _seconds(float(row.ts_s))
+                play_url = evidence_url(access.unit.id, media.id, back, f"#t={at}")
     return render(
         request,
         "media/view.html",
@@ -229,6 +293,10 @@ def media_view(
             "raw_url": raw,
             "back_href": href.format(id=access.unit.id),
             "back_text": text,
+            "rect": rect,
+            "picture": picture,
+            "at": at,
+            "play_url": play_url,
         },
     )
 

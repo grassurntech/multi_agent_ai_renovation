@@ -8,6 +8,7 @@ by them and mapped by ``web/errors.py`` (an edit outside ``assessed``/``planned`
 """
 
 import hashlib
+import math
 import re
 from decimal import Decimal
 
@@ -21,6 +22,7 @@ from reno_agents.db.models import Issue, IssueEvidence, Job, Media, Unit, User
 from reno_agents.domain.enums import HUMAN_REASONS, Event, RemovalReason, Severity, Stage
 from reno_agents.domain.lifecycle import GuardFailed, transition
 from reno_agents.jobs.queue import UNFINISHED, enqueue
+from reno_agents.media.boxes import Box, svg_rect
 from reno_agents.media.intake import ROOMS
 from reno_agents.services.activity import log_activity
 from reno_agents.services.assessment import (
@@ -38,7 +40,8 @@ from reno_agents.services.assessment import (
 )
 from reno_agents.web.deps import DB, owned, require_roles, return_path, unit_for
 from reno_agents.web.routes.jobs import status_partial
-from reno_agents.web.templating import is_htmx, render
+from reno_agents.web.routes.media import frames_by_time, picture_url, stored_box
+from reno_agents.web.templating import evidence_url, is_htmx, render
 from reno_agents.web.unit_view import stamp, user_names
 
 router = APIRouter()
@@ -48,6 +51,8 @@ QTY_RE = re.compile(r"\d{1,7}(\.\d{1,2})?")
 _SEVERITY_ORDER = {sev.value: rank for rank, sev in enumerate(reversed(list(Severity)))}
 ISSUE_LIMIT = 500
 LEFT_OUT_LIMIT = 200
+PHOTO_LIMIT = 60  # offered on Add issue, newest first
+BAD_BOX = "The box on the photo is not valid: draw it again."
 # A browser sends a line break as two characters, so a full note with breaks is longer than the
 # limit on arrival; the service measures it as stored.
 NOTE_FIELD_MAX = 2 * MAX_NOTE_CHARS
@@ -94,6 +99,20 @@ def edit_token(issue: Issue) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
 
 
+def _parse_box(raw: tuple[str, str, str, str]) -> Box | None:
+    """The four box fields: all empty (no box) or four finite numbers. The service checks range."""
+    texts = [v.strip() for v in raw]
+    if not any(texts):
+        return None
+    try:
+        x1, y1, x2, y2 = (float(v) for v in texts)
+    except ValueError:  # an empty field or not a number
+        raise ValueError(BAD_BOX) from None
+    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+        raise ValueError(BAD_BOX)
+    return x1, y1, x2, y2
+
+
 def _blocked(exc: IssueEditBlocked) -> GuardFailed:
     return GuardFailed([str(exc)])  # 409: the unit moved on; the page says to reload
 
@@ -111,11 +130,72 @@ def _evidence(s: Session, issue_ids: list[str]) -> dict[str, list[IssueEvidence]
     return out
 
 
+def _thumbs(
+    s: Session, unit_id: str, evidence: dict[str, list[IssueEvidence]]
+) -> dict[str, dict[str, object]]:
+    """Per issue, a small picture with its box: from the first evidence row that has one."""
+    firsts = {}
+    for issue_id, rows in evidence.items():
+        for row in rows:
+            box = stored_box(row)
+            if box is not None:
+                firsts[issue_id] = (row, box)
+                break
+    media_ids = {row.media_id for row, _ in firsts.values()}
+    if not media_ids:
+        return {}
+    media = {
+        m.id: m
+        for m in s.scalars(select(Media).where(Media.id.in_(media_ids), Media.unit_id == unit_id))
+    }
+    frames = frames_by_time(s, [m.id for m in media.values() if m.kind == "video"])
+    out: dict[str, dict[str, object]] = {}
+    for issue_id, (row, box) in firsts.items():
+        m = media.get(row.media_id)
+        picture = None if m is None else picture_url(unit_id, m, row.ts_s, frames)
+        if m is None or picture is None:
+            continue
+        fragment = "" if row.ts_s is None else f"#t={row.ts_s}"
+        out[issue_id] = {
+            "src": f"{picture}/thumb" if m.kind == "photo" else picture,
+            "href": evidence_url(unit_id, m.id, "issues", fragment, ev=row.id),
+            "rect": svg_rect(box),
+        }
+    return out
+
+
+def _photos(s: Session, unit_id: str) -> list[dict[str, str]]:
+    """The photos Add issue can attach: ``before`` photos, newest first."""
+    rows = s.scalars(
+        select(Media)
+        .where(Media.unit_id == unit_id, Media.phase == "before", Media.kind == "photo")
+        .order_by(Media.created_at.desc(), Media.id)
+        .limit(PHOTO_LIMIT)
+    )
+    return [
+        {
+            "id": m.id,
+            "room": m.room or "No room",
+            "thumb": f"/units/{unit_id}/media/{m.id}/thumb",
+        }
+        for m in rows
+    ]
+
+
 def _context(s: Session, unit: Unit, issues: list[Issue]) -> dict[str, object]:
     evidence = _evidence(s, [i.id for i in issues])
+    thumbs = _thumbs(s, unit.id, evidence)
     return {
         "unit": unit,
-        "cards": [{"issue": i, "evidence": evidence[i.id], "token": edit_token(i)} for i in issues],
+        "cards": [
+            {
+                "issue": i,
+                "evidence": evidence[i.id],
+                "thumb": thumbs.get(i.id),
+                "token": edit_token(i),
+            }
+            for i in issues
+        ],
         "editable": Stage(unit.stage) in EDITABLE_STAGES,
         "rooms": ROOMS,
         "categories": sorted(CATEGORIES),
@@ -192,6 +272,7 @@ def issues_page(
 ) -> Response:
     context = _context(s, unit, _live_issues(s, unit.id))
     context["error"] = None
+    context["photos"] = _photos(s, unit.id)
     context["can_plan"] = "pm" in user.roles
     context["can_assess"] = Stage(unit.stage) in (Stage.DRAFT, Stage.ASSESSED)
     context["can_plan_now"] = Stage(unit.stage) in (Stage.ASSESSED, Stage.PLANNED)
@@ -322,6 +403,11 @@ def add(
     severity: str = Form(max_length=20),
     confirmed_quantity: str = Form(default="", max_length=40),
     quantity_unit: str = Form(default="", max_length=40),
+    photo_id: str = Form(default="", max_length=64),
+    box_x1: str = Form(default="", max_length=40),
+    box_y1: str = Form(default="", max_length=40),
+    box_x2: str = Form(default="", max_length=40),
+    box_y2: str = Form(default="", max_length=40),
     s: Session = DB,
 ) -> Response:
     if not room.strip():
@@ -329,6 +415,13 @@ def add(
     sev = _parse_severity(severity)
     if sev is None:
         raise ValueError("Pick a severity from the list.")
+    box = _parse_box((box_x1, box_y1, box_x2, box_y2))
+    evidence: list[tuple[str, float | None]] = []
+    if photo_id:
+        photo = owned(s, Media, photo_id, unit.id)  # another unit's id → 404
+        if photo.kind != "photo" or photo.phase != "before":
+            raise ValueError("Choose a photo taken before the work.")
+        evidence = [(photo.id, None)]
     try:
         issue = add_issue(
             s,
@@ -340,7 +433,8 @@ def add(
             severity=sev,
             confirmed_quantity=_parse_quantity(confirmed_quantity),
             quantity_unit=quantity_unit or None,
-            evidence=[],
+            evidence=evidence,
+            photo_box=box,
         )
     except IssueEditBlocked as exc:
         raise _blocked(exc) from exc

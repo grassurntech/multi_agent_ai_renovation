@@ -2,8 +2,10 @@
 
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from conftest import LoginAs, csrf
@@ -12,7 +14,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.db.base import utcnow
-from reno_agents.db.models import Activity, Issue, Job, Media, Unit
+from reno_agents.db.models import (
+    Activity,
+    Issue,
+    IssueEvidence,
+    Job,
+    Media,
+    MediaFrame,
+    Unit,
+)
 from reno_agents.domain.enums import Stage
 
 URL = "/units/{unit}/issues"
@@ -704,3 +714,239 @@ def test_ignore_form_on_upload_page_only_in_draft_or_assessed(
     page = client.get(f"/upload?unit_id={unit_id}").text
     assert (f'action="/units/{unit_id}/ignore"' in page) is shown
     assert "Not being renovated" not in client.get("/upload").text
+
+
+# --- boxes on cards and the photo picker on Add issue -----------------------------------------
+
+
+def _photo(
+    factory: sessionmaker[Session],
+    unit_id: str,
+    *,
+    phase: str = "before",
+    kind: str = "photo",
+    n: int = 0,
+) -> str:
+    with factory() as s:
+        media = Media(
+            unit_id=unit_id, phase=phase, room="Kitchen", kind=kind,
+            mime="video/mp4" if kind == "video" else "image/jpeg",
+            storage_key=f"{unit_id}/p{n}-{phase}-{kind}.jpg", sha256=uuid4().hex * 2, bytes=10,
+            created_at=datetime(2026, 12, 1, tzinfo=UTC) + timedelta(minutes=n),
+        )  # fmt: skip
+        s.add(media)
+        s.commit()
+        return media.id
+
+
+def _review_list(text: str) -> str:
+    """The page above the Add issue form (the form has its own, empty, box layer)."""
+    return text.split('class="add-issue')[0]
+
+
+def _evidence_for(
+    factory: sessionmaker[Session],
+    issue_id: str,
+    media_id: str,
+    *,
+    ts: str | None = None,
+    box: tuple[float, float, float, float] | None = (0.25, 0.25, 0.5, 0.5),
+) -> str:
+    with factory() as s:
+        ev = IssueEvidence(issue_id=issue_id, media_id=media_id, ts_s=Decimal(ts) if ts else None)
+        if box is not None:
+            ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2 = box
+        s.add(ev)
+        s.commit()
+        return ev.id
+
+
+def test_card_shows_a_boxed_thumbnail(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue = _issue(factory, assessed)
+    photo = _photo(factory, assessed)
+    ev = _evidence_for(factory, issue, photo)
+    login_as("pm")
+    text = _review_list(client.get(URL.format(unit=assessed)).text)
+    assert f'src="/units/{assessed}/media/{photo}/thumb"' in text
+    assert text.count('<svg class="box-layer"') == 1
+    assert 'x="250" y="250" width="250" height="250"' in text
+    link = f"/units/{assessed}/media/{photo}/view?back=issues&amp;ev={ev}"
+    assert text.count(f'href="{link}"') == 2  # the thumbnail and the evidence link
+
+
+def test_card_without_a_box_has_no_thumbnail(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue = _issue(factory, assessed)
+    photo = _photo(factory, assessed)
+    _evidence_for(factory, issue, photo, box=None)
+    login_as("pm")
+    text = _review_list(client.get(URL.format(unit=assessed)).text)
+    assert 'class="issue-thumb' not in text and '<svg class="box-layer"' not in text
+    assert f'href="/units/{assessed}/media/{photo}/view?back=issues"' in text
+
+
+def test_video_card_thumbnail_is_the_cited_frame_or_nothing(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    issue = _issue(factory, assessed)
+    video = _photo(factory, assessed, kind="video")
+    ev = _evidence_for(factory, issue, video, ts="4.5")
+    login_as("pm")
+    assert 'class="issue-thumb' not in client.get(URL.format(unit=assessed)).text
+    with factory() as s:
+        frame = MediaFrame(media_id=video, ts_s=Decimal("4.5"), storage_key=f"{assessed}/f.jpg")
+        s.add(frame)
+        s.commit()
+        frame_id = frame.id
+    text = client.get(URL.format(unit=assessed)).text
+    assert f'src="/units/{assessed}/media/{video}/frames/{frame_id}"' in text
+    links = re.findall(rf'href="(/units/{assessed}/media/{video}/view\?[^"]*)"', text)
+    assert len(links) == 2 and len(set(links)) == 1, links  # thumbnail and evidence link agree
+    assert re.search(rf"\?back=issues&amp;t=4\.50*&amp;ev={ev}$", links[0]), links
+
+
+def test_add_issue_form_offers_before_photos_newest_first(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    old = _photo(factory, assessed, n=1)
+    new = _photo(factory, assessed, n=2)
+    after = _photo(factory, assessed, phase="after", n=3)
+    video = _photo(factory, assessed, kind="video", n=4)
+    other = _photo(factory, _make_unit(factory, Stage.ASSESSED.value, "U-OTHER-P"), n=5)
+    login_as("pm")
+    text = client.get(URL.format(unit=assessed)).text
+    offered = re.findall(r'name="photo_id" value="([^"]*)"', text)
+    assert offered == ["", new, old]  # "no photo" first, then newest first
+    assert after not in offered and video not in offered and other not in offered
+    assert f'href="/upload?unit_id={assessed}">Upload more photos</a>' in text
+    assert "issue-box.js" in text
+    for name in ("box_x1", "box_y1", "box_x2", "box_y2"):
+        assert f'type="hidden" name="{name}"' in text
+
+
+def test_add_issue_form_offers_at_most_60_photos(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    ids = [_photo(factory, assessed, n=n) for n in range(62)]
+    login_as("pm")
+    text = client.get(URL.format(unit=assessed)).text
+    offered = re.findall(r'name="photo_id" value="([^"]+)"', text)
+    assert offered == ids[:1:-1]  # the 60 newest
+
+
+def _add_form(**extra: str) -> dict[str, str]:
+    return {
+        "room": "Kitchen",
+        "category": "paint",
+        "description": "Scuffed wall",
+        "severity": "minor",
+        **extra,
+    }
+
+
+def _added(factory: sessionmaker[Session], unit_id: str) -> list[tuple[Issue, list[IssueEvidence]]]:
+    with factory() as s:
+        return [
+            (i, list(s.scalars(select(IssueEvidence).where(IssueEvidence.issue_id == i.id))))
+            for i in s.scalars(select(Issue).where(Issue.unit_id == unit_id))
+        ]
+
+
+def test_add_issue_with_photo_and_box(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    photo = _photo(factory, assessed)
+    login_as("field_inspector")
+    resp = _post(
+        client,
+        URL.format(unit=assessed) + "/add",
+        _add_form(photo_id=photo, box_x1="0.1", box_y1="0.2", box_x2="0.3", box_y2="0.4"),
+    )
+    assert resp.status_code == 303
+    [(_issue_row, [ev])] = _added(factory, assessed)
+    assert ev.media_id == photo
+    assert (ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2) == (0.1, 0.2, 0.3, 0.4)
+
+
+def test_add_issue_with_photo_and_no_box(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    """What the form sends without the script, or after "Clear box": four empty fields."""
+    photo = _photo(factory, assessed)
+    login_as("pm")
+    blank = {"box_x1": "", "box_y1": "", "box_x2": "", "box_y2": ""}
+    resp = _post(client, URL.format(unit=assessed) + "/add", _add_form(photo_id=photo, **blank))
+    assert resp.status_code == 303
+    [(_issue_row, [ev])] = _added(factory, assessed)
+    assert ev.media_id == photo and ev.box_x1 is None and ev.box_y2 is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"box_x1": "0.1", "box_y1": "0.1"},
+        {"box_x1": "0.1", "box_y1": "0.1", "box_x2": "1.5", "box_y2": "0.4"},
+        {"box_x1": "nan", "box_y1": "0.1", "box_x2": "0.2", "box_y2": "0.4"},
+        {"box_x1": "inf", "box_y1": "0.1", "box_x2": "0.2", "box_y2": "0.4"},
+        {"box_x1": "left", "box_y1": "0.1", "box_x2": "0.2", "box_y2": "0.4"},
+        {"box_x1": "0.5", "box_y1": "0.1", "box_x2": "0.2", "box_y2": "0.4"},
+        {"box_x1": "0.1", "box_y1": "0.1", "box_x2": "0.1", "box_y2": "0.4"},
+        {"box_x1": "0." + "1" * 60, "box_y1": "0.1", "box_x2": "0.2", "box_y2": "0.4"},
+    ],
+    ids=["two-of-four", "past-the-edge", "nan", "inf", "word", "inverted", "thin", "too-long"],
+)
+def test_add_issue_refuses_bad_box_fields(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    assessed: str,
+    fields: dict[str, str],
+) -> None:
+    photo = _photo(factory, assessed)
+    login_as("pm")
+    resp = _post(client, URL.format(unit=assessed) + "/add", _add_form(photo_id=photo, **fields))
+    assert resp.status_code == 422
+    assert _added(factory, assessed) == []
+
+
+def test_add_issue_box_without_photo_is_refused(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("pm")
+    resp = _post(
+        client,
+        URL.format(unit=assessed) + "/add",
+        _add_form(box_x1="0.1", box_y1="0.2", box_x2="0.3", box_y2="0.4"),
+    )
+    assert resp.status_code == 422
+    assert _added(factory, assessed) == []
+
+
+def test_add_issue_photo_from_another_unit_is_404(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    theirs = _photo(factory, _make_unit(factory, Stage.ASSESSED.value, "U-OTHER-Q"))
+    login_as("pm")
+    for photo in (theirs, "nope"):
+        resp = _post(client, URL.format(unit=assessed) + "/add", _add_form(photo_id=photo))
+        assert resp.status_code == 404
+    assert _added(factory, assessed) == []
+
+
+@pytest.mark.parametrize(("phase", "kind"), [("after", "photo"), ("before", "video")])
+def test_add_issue_refuses_media_the_picker_does_not_offer(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    assessed: str,
+    phase: str,
+    kind: str,
+) -> None:
+    media = _photo(factory, assessed, phase=phase, kind=kind)
+    login_as("pm")
+    resp = _post(client, URL.format(unit=assessed) + "/add", _add_form(photo_id=media))
+    assert resp.status_code == 422
+    assert _added(factory, assessed) == []

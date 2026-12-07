@@ -67,15 +67,18 @@ def static_url(path: str) -> str:
     return f"/static/{path}?v={_asset_version(path)}"
 
 
-def evidence_url(unit_id: str, media_id: str, back: str, fragment: str = "") -> str:
+def evidence_url(unit_id: str, media_id: str, back: str, fragment: str = "", ev: str = "") -> str:
     """The in-app evidence page for one photo or video.
 
     ``back`` names where the page's Back button goes (``media.BACK_TARGETS``). ``fragment`` is ""
-    or a video time as the views write it, ``#t=<seconds>``.
+    or a video time as the views write it, ``#t=<seconds>``. ``ev`` is an evidence id whose box the
+    page should draw.
     """
     query = {"back": back}
     if fragment.startswith("#t="):
         query["t"] = fragment.removeprefix("#t=")
+    if ev:
+        query["ev"] = ev
     return (
         f"/units/{quote(unit_id, safe='')}/media/{quote(media_id, safe='')}/view?{urlencode(query)}"
     )

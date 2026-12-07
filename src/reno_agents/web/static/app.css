@@ -37,6 +37,10 @@
   --white: #FFFFFF;
   --off-white: #F5F7F7;
 
+  /* The box over a photo: yellow on a dark line, so it shows on dark and light surfaces */
+  --box-mark: #FFD400;
+  --box-edge: #0A0A0A;
+
   /* Neutrals */
   --gray-50: #F9FAFB;
   --gray-100: #F3F4F6;

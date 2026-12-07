@@ -87,3 +87,15 @@ def test_upload_script_lets_a_waiting_file_be_removed() -> None:
     js = (STATIC / "upload.js").read_text(encoding="utf-8")
     assert '"Remove"' in js
     assert "items.splice(" in js
+
+
+def test_issue_box_js_draws_without_inline_use_or_html_injection() -> None:
+    js = (STATIC / "issue-box.js").read_text(encoding="utf-8")
+    for name in ("box_x1", "box_y1", "box_x2", "box_y2"):
+        assert name in js
+    assert "toFixed(4)" in js
+    # Nothing the CSP would block, and nothing from the page is parsed as HTML.
+    for banned in ("innerHTML", "insertAdjacentHTML", "eval(", ".style", 'setAttribute("on'):
+        assert banned not in js, banned
+    page = (TEMPLATES / "issues" / "page.html").read_text(encoding="utf-8")
+    assert "static_url('issue-box.js')" in page and "defer" in page
