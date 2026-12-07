@@ -50,7 +50,8 @@ def _strict_date(value: Any) -> Any:
 class Settings(BaseSettings):
     """Every default comes from the design doc."""
 
-    model_config = SettingsConfigDict(env_prefix="RENO_", env_file=None)
+    # A validation error names the field and reason, not the input, which may be a secret.
+    model_config = SettingsConfigDict(env_prefix="RENO_", env_file=None, hide_input_in_errors=True)
 
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     approval_threshold: Decimal = Field(default=Decimal("15000"), ge=0, allow_inf_nan=False)
