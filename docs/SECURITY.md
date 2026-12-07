@@ -9,7 +9,8 @@
 - **Untrusted model output.** Agent output is validated and reconciled against records, guards fail closed, and errors are `ValueError`/`TypeError` with bounded messages.
 
 ## Secrets handling
-- Never commit secrets; use environment variables / a secrets manager. `.env` is git-ignored; `.env.example` holds placeholders only, and nothing loads `.env` automatically.
+- Never commit secrets; use environment variables / a secrets manager. `.env` is git-ignored; `.env.example` holds placeholders only. The app never loads `.env`, but ADK's agent loader (as used by `adk web`) reads one from the app folder or any parent.
+- Tests ignore a developer's settings: `tests/conftest.py` switches that ADK loading off and drops exported `RENO_*` variables (live tests get them back), and `repr(Settings())` omits `database_url`, so a failing assertion doesn't print it.
 - gitleaks runs as a pre-commit hook (`.pre-commit-config.yaml`) and over full history in CI (checksum-verified download, actions pinned by SHA).
 - `tests/test_repo_hygiene.py` fails the build on an email outside the reserved example domains or a key-shaped string in any tracked file, and, in the upstream repository, on a commit-author email outside the allowed list (GitHub `noreply`, `example.com`, the project's own domain).
 - `.gitleaksignore` lists, by exact finding, made-up test values the scan may skip; read the value before adding a line. Entries name a commit, so squashing or rebasing that commit brings the finding back.

@@ -9,8 +9,39 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from reno_agents.config import get_settings
 from reno_agents.db.base import Base, make_engine, make_session_factory
 from reno_agents.db.models import Unit
+
+# Variables that steer the test run itself, not the app under test.
+RUNNER_VARS = frozenset({"RENO_LIVE_TESTS", "RENO_LIVE_QA_PHOTOS", "RENO_UPSTREAM_REPO_CHECKS"})
+
+
+def is_app_setting(name: str) -> bool:
+    name = name.upper()  # settings are read whatever the case of the name
+    return name.startswith("RENO_") and name not in RUNNER_VARS
+
+
+# No developer ``.env`` or exported setting reaches a test. This runs at import, before
+# any test module or fixture reads the environment.
+# ADK's agent loader reads a ``.env`` from the app folder or any parent, into ``os.environ``.
+os.environ["ADK_DISABLE_LOAD_DOTENV"] = "1"
+_developer_settings = {n: os.environ.pop(n) for n in list(os.environ) if is_app_setting(n)}
+
+
+@pytest.fixture(autouse=True)
+def _settings_for_live_tests(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Live tests alone get the developer's exported settings back (model names and so on)."""
+    if request.node.get_closest_marker("live") is None:
+        yield
+        return
+    for name, value in _developer_settings.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def skip_reason(markers: set[str]) -> str | None:

@@ -70,7 +70,8 @@ class Settings(BaseSettings):
     holidays: Annotated[frozenset[date], NoDecode] = frozenset()
 
     # Phase 2: storage, inputs, models, media limits, jobs.
-    database_url: str = "sqlite:///./data/local/reno.sqlite3"
+    # May hold a password, so it is left out of ``repr`` (``SecretStr`` fields mask themselves).
+    database_url: str = Field(default="sqlite:///./data/local/reno.sqlite3", repr=False)
     media_root: Path = Path("data/local/media")
     inventory_csv: Path = Path("data/sample/inventory.csv")
     labor_csv: Path = Path("data/sample/labor_rates.csv")

@@ -3,7 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from reno_agents.config import Settings
 from reno_agents.domain.enums import Grade, grade_rank
@@ -77,7 +77,7 @@ def test_bad_daily_run_hour_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_phase3_defaults() -> None:
     s = Settings()
     assert s.app_env == "dev"
-    assert s.secret_key.get_secret_value() == "changeme"
+    assert s.secret_key == SecretStr("changeme")  # a failure prints it masked
     assert s.public_url == "http://localhost:8000"
     assert s.timezone == "UTC"
     assert (s.session_max_age_s, s.login_max_failures, s.login_lockout_s) == (43200, 5, 900)
@@ -148,7 +148,7 @@ def test_effective_database_url_joins_relative_sqlite_onto_base_dir(tmp_path: Pa
 
 
 def test_dev_allows_default_secret() -> None:
-    assert Settings(app_env="dev").secret_key.get_secret_value() == "changeme"
+    assert Settings(app_env="dev").secret_key == SecretStr("changeme")
 
 
 @pytest.mark.parametrize("tz", ["Mars/Olympus", "../../etc/passwd", "utc", "america/new_york"])
