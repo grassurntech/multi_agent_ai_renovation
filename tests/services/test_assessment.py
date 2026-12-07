@@ -99,9 +99,9 @@ def other_unit(session: Session) -> Unit:
     return u
 
 
-def _jpeg() -> bytes:
+def _jpeg(size: tuple[int, int] = (8, 8)) -> bytes:
     buf = io.BytesIO()
-    Image.new("RGB", (8, 8), (200, 180, 160)).save(buf, format="JPEG")
+    Image.new("RGB", size, (200, 180, 160)).save(buf, format="JPEG")
     return buf.getvalue()
 
 
@@ -115,9 +115,10 @@ def add_media(
     phase: str = "before",
     duration: str | None = None,
     order: int = 0,
+    size: tuple[int, int] = (8, 8),
 ) -> Media:
     media_id = new_id()
-    data = _jpeg() if kind == "photo" else b"not-really-a-video"
+    data = _jpeg(size) if kind == "photo" else b"not-really-a-video"
     key = f"{unit_id}/{media_id}.{'jpg' if kind == 'photo' else 'mp4'}"
     store.put(key, data)
     m = Media(
@@ -1278,3 +1279,139 @@ def test_reassess_drop_needs_the_same_evidence_not_just_a_grouping(
     # The edit moved the issue to Bath 1, yet its own photo still matches the first finding. The
     # second finding has other photos and is a different problem: it must survive the grouping.
     assert [i.description for i in second] == ["Peeling ceiling paint"]
+
+
+# --- boxes (user testing batch 2) ---------------------------------------------------------------
+
+CLAUDE = "anthropic/claude-opus-5-5"
+
+
+def boxed(media_id: str, box: Any, ts: float | None = None, **fields: Any) -> dict[str, Any]:
+    """One model issue whose evidence carries ``box``."""
+    found = issue((media_id, ts), **fields)
+    found["evidence"][0]["box"] = box
+    return found
+
+
+def _boxes(ev: IssueEvidence) -> tuple[float | None, ...]:
+    return ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2
+
+
+def test_claude_box_is_stored_as_fractions(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    fake = model_override(out(boxed(photo.id, [400, 300, 800, 600])))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+
+    ev = session.scalars(select(IssueEvidence)).one()
+    assert _boxes(ev) == (0.25, 0.25, 0.5, 0.5)
+    assert any(t.endswith(" size=1600x1200") for t in request_texts(fake.requests[0]))
+
+
+def test_bad_box_keeps_the_evidence(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    model_override(
+        out(
+            boxed(photo.id, [-500, 10, 20, 30], description="a"),
+            boxed(photo.id, {"left": 1}, description="b"),
+            boxed(photo.id, [1, 2, 3], description="c"),
+        )
+    )
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+
+    rows = list(session.scalars(select(IssueEvidence)))
+    assert [ev.media_id for ev in rows] == [photo.id] * 3
+    assert [_boxes(ev) for ev in rows] == [(None, None, None, None)] * 3
+
+
+def test_video_box_needs_a_cached_frame(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    _fake_frames(monkeypatch)  # frames at 0.0 and 3.0
+    video = add_media(session, store, unit.id, kind="video", duration="6.0")
+    box = [100, 100, 500, 500]
+    model_override(
+        out(
+            boxed(video.id, box, 3.0, description="at a frame"),
+            boxed(video.id, box, 1.3, description="between frames", category="hardware"),
+            boxed(video.id, box, None, description="no time", category="plumbing"),
+        )
+    )
+    frames = Settings(video_mode="frames", assessor_model="gemini-test")
+    run_assessment(session, store, unit.id, settings=frames)
+
+    boxes = {ev.ts_s: ev.box_x1 for ev in session.scalars(select(IssueEvidence))}
+    assert boxes == {Decimal("3.0"): 0.1, Decimal("1.3"): None, None: None}
+
+
+def test_native_video_evidence_has_no_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    video = add_media(session, store, unit.id, kind="video", duration="6.0")
+    model_override(out(boxed(video.id, [100, 100, 500, 500], 3.0)))
+    run_assessment(session, store, unit.id, settings=settings)
+    assert session.scalars(select(IssueEvidence)).one().box_x1 is None
+
+
+def test_merged_findings_keep_each_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m1 = add_media(session, store, unit.id, order=0, size=(100, 100))
+    m2 = add_media(session, store, unit.id, order=1, size=(100, 100))
+    model_override(
+        out(boxed(m1.id, [10, 10, 40, 40])),
+        out(boxed(m2.id, [50, 50, 90, 90])),
+        groups(["b1-1", "b2-1"]),
+    )
+    settings = Settings(assessor_model=CLAUDE, batch_max_items=1)
+    run_assessment(session, store, unit.id, settings=settings)
+
+    by_media = {ev.media_id: ev.box_x1 for ev in session.scalars(select(IssueEvidence))}
+    assert by_media == {m1.id: 0.1, m2.id: 0.5}
+
+
+def test_the_first_box_given_for_the_same_evidence_is_kept(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(100, 100))
+    found = issue(photo.id, photo.id, photo.id)
+    found["evidence"][1]["box"] = [10, 10, 40, 40]
+    found["evidence"][2]["box"] = [50, 50, 90, 90]
+    model_override(out(found))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+    assert _boxes(session.scalars(select(IssueEvidence)).one()) == (0.1, 0.1, 0.4, 0.4)
+
+
+def test_other_model_family_stores_no_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    model_override(out(boxed(photo.id, [400, 300, 800, 600])))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model="openai/gpt-5"))
+    assert session.scalars(select(IssueEvidence)).one().box_x1 is None

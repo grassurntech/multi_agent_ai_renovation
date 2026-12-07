@@ -7,6 +7,8 @@ database before writing anything. Reconciliation is the security boundary: a med
 the batch, a video timestamp outside the clip, a room that contradicts the media's tag, or a
 quantity without a known unit never reaches the database as the model gave it. Issue rooms are
 mapped onto intake's fixed room list (``normalize_room``; anything else is ``Other``, TD-017).
+A box on a piece of evidence is stored only as checked fractions of the image that was sent
+(``media.boxes``); a box that doesn't check out is dropped and the evidence kept.
 
 A re-run replaces the assessor issues nobody touched. A new finding the consolidator groups with
 a kept issue is dropped only if code agrees: same category, and either the same photos or videos
@@ -26,7 +28,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import get_args
@@ -51,7 +53,8 @@ from reno_agents.domain.errors import RunTooLarge
 from reno_agents.domain.lifecycle import transition
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media import MB, MediaRejected
-from reno_agents.media.adapter import batches, media_parts
+from reno_agents.media.adapter import MediaRef, batches, media_parts
+from reno_agents.media.boxes import Box, box_family, model_box_to_fractions
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.services.units import apply_event
@@ -91,6 +94,12 @@ _SEVERITY_RANK = {sev: rank for rank, sev in enumerate(Severity)}  # minor … s
 
 log = logging.getLogger(__name__)
 
+# A piece of evidence is a media id and, for a video, a time. ``_Sizes`` holds the pixel size of
+# the still image sent for each: the only places a box can be put.
+_EvidenceKey = tuple[str, Decimal | None]
+_Evidence = tuple[str, Decimal | None, Box | None]
+_Sizes = dict[_EvidenceKey, tuple[int, int]]
+
 
 class IssueEditBlocked(ValueError):
     """Issues can be edited, added or removed only while the unit is assessed or planned."""
@@ -109,7 +118,7 @@ class _Found:
     est_quantity: Decimal | None
     quantity_unit: str | None
     confidence: float
-    evidence: list[tuple[str, Decimal | None]] = field(default_factory=list)
+    evidence: list[_Evidence] = field(default_factory=list)
 
 
 # --- run ----------------------------------------------------------------------------------------
@@ -152,8 +161,8 @@ def run_assessment(
     if not results:
         raise ValueError("no usable before media")
     found: list[_Found] = []
-    for n, batch, answer in results:
-        found.extend(_reconcile(answer, batch, n))
+    for n, batch, answer, sizes in results:
+        found.extend(_reconcile(answer, batch, n, sizes=sizes, model=model))
 
     kept = _kept_issues(s, unit_id)
     found = _within_issue_limit(found, sum(1 for k in kept if not k.removed))
@@ -243,25 +252,28 @@ async def _assess_batches(
     settings: Settings,
     header: str,
     groups: list[list[Media]],
-) -> list[tuple[int, list[Media], AssessorOutput]]:
-    """Ask the model about each batch in turn; returns ``(batch number, usable media, answer)``.
+) -> list[tuple[int, list[Media], AssessorOutput, _Sizes]]:
+    """Ask the model about each batch in turn; returns ``(batch number, usable media, answer,
+    sizes of the still images sent)``.
 
     Sequential on purpose: one unit's batches shouldn't burst a provider's rate limit, and only
     one batch of media is held as model parts at a time. Media that can't be read is skipped and
     logged; a batch left with none is not sent.
     """
-    out: list[tuple[int, list[Media], AssessorOutput]] = []
+    out: list[tuple[int, list[Media], AssessorOutput, _Sizes]] = []
     for n, batch in enumerate(groups, start=1):
         usable: list[Media] = []
         parts: list[types.Part] = []
+        sizes: _Sizes = {}
         for m in batch:
             try:
-                got, _refs = media_parts(s, store, [m], model=model, settings=settings)
+                got, refs = media_parts(s, store, [m], model=model, settings=settings)
             except (MediaRejected, OSError) as exc:
                 log.warning("assessment skipped media id=%s: %s", m.id, type(exc).__name__)
                 continue
             usable.append(m)
             parts.extend(got)
+            sizes.update(_sent_sizes(refs))
         if not usable:
             continue
         intro = types.Part.from_text(
@@ -271,9 +283,18 @@ async def _assess_batches(
         answer = await run_with_retry(
             lambda: build_assessor_agent(model), [intro, *parts], AssessorOutput
         )
-        out.append((n, usable, answer))
+        out.append((n, usable, answer, sizes))
         del parts  # released before the next batch is read
     return out
+
+
+def _sent_sizes(refs: Sequence[MediaRef]) -> _Sizes:
+    """The size of each still image sent, keyed the way evidence is (a frame's time to 0.1 s)."""
+    return {
+        (r.media_id, None if r.ts_s is None else Decimal(f"{r.ts_s:.1f}")): r.size
+        for r in refs
+        if r.size is not None
+    }
 
 
 def _unit_header(unit: Unit) -> str:
@@ -290,7 +311,14 @@ def _unit_header(unit: Unit) -> str:
 # --- reconciliation -----------------------------------------------------------------------------
 
 
-def _reconcile(answer: AssessorOutput, batch: Sequence[Media], batch_no: int) -> list[_Found]:
+def _reconcile(
+    answer: AssessorOutput,
+    batch: Sequence[Media],
+    batch_no: int,
+    *,
+    sizes: _Sizes,
+    model: str,
+) -> list[_Found]:
     """Keep only what checks out against this batch's media; label survivors ``b<n>-<i>``."""
     by_id = {m.id: m for m in batch}
     kept: list[_Found] = []
@@ -298,10 +326,10 @@ def _reconcile(answer: AssessorOutput, batch: Sequence[Media], batch_no: int) ->
         if len(kept) >= MAX_ISSUES_PER_BATCH:
             log.warning("assessor batch %d: issues beyond %d dropped", batch_no, len(kept))
             break
-        evidence = _valid_evidence(raw, by_id)[:MAX_EVIDENCE_PER_ISSUE]
+        evidence = _valid_evidence(raw, by_id, sizes=sizes, model=model)[:MAX_EVIDENCE_PER_ISSUE]
         if not evidence:
             continue  # no evidence from this batch: the issue can't be traced to a photo
-        tags = [by_id[mid].room for mid, _ in evidence if by_id[mid].room]
+        tags = [by_id[mid].room for mid, _, _ in evidence if by_id[mid].room]
         room = normalize_room(tags[0] if tags else _clean(raw.room, MAX_ROOM_CHARS)) or OTHER_ROOM
         quantity, unit = _model_quantity(raw.est_quantity, raw.quantity_unit)
         kept.append(
@@ -323,15 +351,29 @@ def _reconcile(answer: AssessorOutput, batch: Sequence[Media], batch_no: int) ->
 
 
 def _valid_evidence(
-    raw: AssessorIssueOut, by_id: dict[str, Media]
-) -> list[tuple[str, Decimal | None]]:
-    out: dict[tuple[str, Decimal | None], None] = {}
+    raw: AssessorIssueOut, by_id: dict[str, Media], *, sizes: _Sizes, model: str
+) -> list[_Evidence]:
+    family = box_family(model)
+    out: list[_Evidence] = []
     for ev in raw.evidence:
         m = by_id.get(ev.media_id)
         if m is None:
             continue  # another batch, another phase, another unit, or invented
-        out[(m.id, _video_ts(m, ev.ts_s))] = None
-    return list(out)
+        key = (m.id, _video_ts(m, ev.ts_s))
+        # No size means no still image was sent for this place, so a box has nothing to sit on.
+        box = model_box_to_fractions(ev.box, family, sizes.get(key), model)
+        out.append((*key, box))
+    return _one_per_place(out)
+
+
+def _one_per_place(evidence: Iterable[_Evidence]) -> list[_Evidence]:
+    """One entry per media and time, in first-seen order; the first box given for it is kept."""
+    out: dict[_EvidenceKey, Box | None] = {}
+    for media_id, ts, box in evidence:
+        key = (media_id, ts)
+        if out.get(key) is None:
+            out[key] = box
+    return [(media_id, ts, box) for (media_id, ts), box in out.items()]
 
 
 def _video_ts(m: Media, ts: float | None) -> Decimal | None:
@@ -400,7 +442,7 @@ def _matches(f: "_Found", k: _Kept) -> bool:
     if f.category != k.category:
         return False
     if k.media_ids:
-        return any(mid in k.media_ids for mid, _ in f.evidence)
+        return any(mid in k.media_ids for mid, _, _ in f.evidence)
     return f.room.casefold() == k.room.casefold()
 
 
@@ -543,7 +585,7 @@ def _combine(members: list[_Found]) -> _Found:
     primary = max(members, key=lambda f: (_SEVERITY_RANK[f.severity], f.confidence))
     with_qty = [primary, *members]
     qty_source = next((f for f in with_qty if f.est_quantity is not None), primary)
-    evidence = dict.fromkeys(e for f in members for e in f.evidence)
+    evidence = _one_per_place(e for f in members for e in f.evidence)
     return _Found(
         ref=members[0].ref,
         batch=members[0].batch,
@@ -554,7 +596,7 @@ def _combine(members: list[_Found]) -> _Found:
         est_quantity=qty_source.est_quantity,
         quantity_unit=qty_source.quantity_unit,
         confidence=max(f.confidence for f in members),
-        evidence=list(evidence)[:MAX_EVIDENCE_PER_ISSUE],
+        evidence=evidence[:MAX_EVIDENCE_PER_ISSUE],
     )
 
 
@@ -600,12 +642,21 @@ def _insert(s: Session, unit_id: str, found: Sequence[_Found], threshold: float)
     s.add_all(issues)
     s.flush()
     s.add_all(
-        IssueEvidence(issue_id=issue.id, media_id=mid, ts_s=ts)
+        _evidence_row(issue.id, mid, ts, box)
         for issue, f in zip(issues, found, strict=True)
-        for mid, ts in f.evidence
+        for mid, ts, box in f.evidence
     )
     s.flush()
     return issues
+
+
+def _evidence_row(
+    issue_id: str, media_id: str, ts: Decimal | None, box: Box | None = None
+) -> IssueEvidence:
+    x1, y1, x2, y2 = box if box is not None else (None, None, None, None)
+    return IssueEvidence(
+        issue_id=issue_id, media_id=media_id, ts_s=ts, box_x1=x1, box_y1=y1, box_x2=x2, box_y2=y2
+    )
 
 
 # --- human edits (design §5.1: edit, add or remove issues before planning) ----------------------
