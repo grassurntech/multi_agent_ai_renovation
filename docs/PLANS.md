@@ -13,3 +13,4 @@ How execution plans work.
 ## Completed plans
 - [2026-11-27-phase-1-domain-core.md](exec-plans/completed/2026-11-27-phase-1-domain-core.md) — Phase 1 of 3: rules and maths core (no AI/DB/web). Shipped in PR #2.
 - [2026-11-27-phase-2-agents.md](exec-plans/completed/2026-11-27-phase-2-agents.md) — Phase 2 of 3: DB, media intake + video frames, four tool-free ADK agents with per-agent models, job worker. Shipped in PR #6.
+- [2026-12-04-user-testing-batch-1.md](exec-plans/completed/2026-12-04-user-testing-batch-1.md) — User testing round 1, batch 1: quick fixes, evidence page, plan choices saved. Shipped in PR #14.

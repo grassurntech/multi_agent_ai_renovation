@@ -13,6 +13,9 @@ _TBD_
 | Job handler raises | Worker catches it | Handler writes roll back; retried with backoff `60·2^(n-1)` s up to `job_max_attempts`, then `failed` with the error stored (truncated) |
 | Unit over a cost limit | `RunTooLarge` before media is read or a model called | Web request: 422. Job: failed at once, not retried |
 | Two people act at once | SQLite write lock at transaction start; row locks on PostgreSQL | One wins; the other gets 409 "reload" |
+| A plan page that is behind saves or submits | `choices_seen` no longer matches the stored lines | 409 "reload", nothing written; a submit that matches what is stored goes through |
+| Submit pressed while a plan save is unanswered | `plan.js` sees the request in flight | Held until it answers, at most 15 s, then sent; the server still checks it |
+| A plan save never reaches the server, or the page is left mid-save | — | Not reported: the page can still say "Choices saved" (TD-030) |
 | Database busy | SQLite waits up to 30 s for the write lock | Web answers 503 with `Retry-After` |
 | Worker dies mid-job | `locked_at` and `heartbeat_at` older than `job_stale_after_s` (900 s) | Requeued once per stale claim; a re-claimed job's old writes are discarded by the claim guard. A live handler beats every 60 s, for at most 8 stale limits (2 h) |
 | Large unit | Media is read one batch at a time | A QA or assessment run holds one batch of media in memory |

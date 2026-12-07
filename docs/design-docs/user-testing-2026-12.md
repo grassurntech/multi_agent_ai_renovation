@@ -1,7 +1,8 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 accepted (2026-12-04); batches 2–4 not yet designed
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batches 2–4 not yet designed
+**Last updated:** 2026-12-07
 
 ## Why
 
@@ -61,9 +62,16 @@ machine, roles or agent contracts.
 - **Plan choices persist.** Each change on the plan page saves the PM's include, swap and
   estimate choices on the proposed lines, using the existing columns with no migration.
   - Only the unit's PM can save, and only while the unit is planned.
-  - The same staleness check as submit applies.
+  - The page carries a fingerprint of the saved choices (`choices_seen`) besides the stage and line
+    checks. A save needs it to match. Submit is refused only when it doesn't match **and** the form
+    differs from what is stored, so a save whose answer was lost doesn't block the PM. Both lock the
+    unit row before reading the lines.
+  - Because a page learns the new fingerprint only when a save answers, `static/plan.js` holds
+    Submit while one is on its way (at most 15 s). Chosen over loosening the server check.
   - An invalid form saves nothing and shows the error, as today.
   - Re-running the Planner still replaces the lines and the choices made on them.
+- **Missing rooms.** After photos sent without a room can be sent again with one; that fills the
+  room, so completion isn't stuck. Rooms stay optional.
 - **Assessor rooms.** The Assessor's instruction lists the app's rooms. `normalize_room` maps
   "bath" and "bathroom" to Bath 1 and "bedroom" to Bedroom 1 (moved from the demo CLI, so there is
   one rule).
