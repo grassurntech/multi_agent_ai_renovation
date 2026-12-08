@@ -3,8 +3,8 @@
 ``GET /approvals`` shows each signed-in user only what they can act on:
 - an asset manager sees pending scope approvals and change requests (their own requests are
   listed, without a decide form: no self-approval);
-- a PM sees the draft POs they can sign: their own units' (and units with no PM yet, which any
-  PM may sign) while the unit is approved or in progress.
+- a PM sees the draft POs they can sign: their own units', while the unit is approved or in
+  progress.
 
 ``POST /approvals/{id}/decide`` calls ``decide_am_approval`` or ``decide_change_request``. The
 service rules stay authoritative (an active asset manager who didn't make the request). A request

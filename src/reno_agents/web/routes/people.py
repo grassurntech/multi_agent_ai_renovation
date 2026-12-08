@@ -19,8 +19,12 @@ router = APIRouter()
 
 
 def _chosen(form: FormData, key: str) -> str | None:
+    """A field's user id, or None for "nobody". A field that is missing or is not text is
+    refused: read as "nobody", it would empty the slot."""
     value = form.get(key)
-    return value if isinstance(value, str) and value else None
+    if not isinstance(value, str):
+        raise ValueError("The People form was incomplete. Reload the page and try again.")
+    return value or None
 
 
 @router.post("/units/{unit_id}/people")

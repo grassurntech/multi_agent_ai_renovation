@@ -5,7 +5,7 @@ The visibility rule is written once, as the SQL condition ``visible``: lists fil
 the role. Leasing is not part of it: a ready unit gives leasing its own view, never the unit.
 """
 
-from sqlalchemy import ColumnElement, false, or_, select, true
+from sqlalchemy import ColumnElement, and_, false, or_, select, true
 from sqlalchemy.orm import Session
 
 from reno_agents.db.models import Approval, Unit, User
@@ -16,6 +16,10 @@ INSPECTOR = "field_inspector"
 REVIEWER = "qa_reviewer"
 ASSET_MANAGER = "asset_manager"
 LEASING = "leasing"
+
+# A decision a person made. An automatic approval is not one, although it records who submitted
+# the plan as its decider.
+_DECIDED_BY_A_PERSON = ("approved", "rejected")
 
 
 def holds(user: User | None, role: str) -> bool:
@@ -62,13 +66,11 @@ def visible(user: User) -> ColumnElement[bool]:
     if holds(user, REVIEWER):
         conditions.append(Unit.qa_user_id == user.id)
     if holds(user, ASSET_MANAGER):
-        # Waiting for a decision, or decided by them. An automatic approval has no decider.
+        # Waiting for a decision, or decided by them.
+        decided = and_(Approval.decided_by == user.id, Approval.decision.in_(_DECIDED_BY_A_PERSON))
         conditions.append(
             select(Approval.id)
-            .where(
-                Approval.unit_id == Unit.id,
-                or_(Approval.decision == "pending", Approval.decided_by == user.id),
-            )
+            .where(Approval.unit_id == Unit.id, or_(Approval.decision == "pending", decided))
             .exists()
         )
     return or_(*conditions)

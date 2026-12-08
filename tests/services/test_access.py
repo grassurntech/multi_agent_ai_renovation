@@ -115,7 +115,8 @@ def test_asset_manager_sees_pending_or_own_decision_only(session: Session) -> No
     _approval(session, _unit(session, "MINE"), "approved", am)
     _approval(session, _unit(session, "REJECTED-BY-ME"), "rejected", am)
     _approval(session, _unit(session, "THEIRS"), "approved", _user(session, "asset_manager"))
-    _approval(session, _unit(session, "AUTO"), "auto")
+    # As production writes it: an automatic approval records who submitted it as the decider.
+    _approval(session, _unit(session, "AUTO"), "auto", am)
     _unit(session, "NONE")
     assert _codes(session, am) == ["MINE", "PENDING", "REJECTED-BY-ME"]
 
