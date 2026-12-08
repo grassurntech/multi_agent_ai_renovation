@@ -101,6 +101,11 @@ def am(session: Session) -> User:
     return _user(session, "am@example.com", ["asset_manager"])
 
 
+@pytest.fixture
+def admin(session: Session) -> User:
+    return _user(session, "admin@example.com", ["admin"])
+
+
 def _user(s: Session, email: str, roles: list[str], *, active: bool = True) -> User:
     u = User(email=email, display_name=email.split("@")[0], roles=roles, active=active)
     s.add(u)
@@ -420,44 +425,49 @@ def test_rebaseline_to_the_same_slip_is_sent_again(
     assert len(_escalations(session)) == 2
 
 
-def test_escalation_without_pm_goes_to_asset_managers(
-    session: Session, settings: Settings, am: User, quiet_model: FakeLlm
+def test_escalation_without_a_pm_goes_to_the_admins(
+    session: Session, settings: Settings, admin: User, am: User, quiet_model: FakeLlm
 ) -> None:
-    """TD-015: a unit with no active PM escalates to every active asset manager, once each."""
-    _user(session, "am2@example.com", ["asset_manager", "pm"])
-    _user(session, "gone@example.com", ["asset_manager"], active=False)
-    _user(session, "viewer@example.com", ["viewer"])
+    """A unit whose PM is missing, deactivated or no longer a PM escalates to every active admin,
+    once each, and says why."""
+    _user(session, "admin2@example.com", ["admin", "pm"])
+    _user(session, "gone@example.com", ["admin"], active=False)
     inactive_pm = _user(session, "oldpm@example.com", ["pm"], active=False)
-    u, _ = _slipping_unit(session, None, "U-NOPM")
-    u2, _ = _slipping_unit(session, inactive_pm, "U-OLDPM")
+    moved_pm = _user(session, "moved@example.com", ["field_inspector"])
+    units = [
+        _slipping_unit(session, who, code)[0]
+        for who, code in ((None, "U-NOPM"), (inactive_pm, "U-OLDPM"), (moved_pm, "U-MOVED"))
+    ]
 
     summary = _run(session, settings)
 
     escalations = _escalations(session)
     assert sorted((m.subject, m.to) for m in escalations) == [
-        ("[Reno] U-NOPM: slip", ("am2@example.com",)),
-        ("[Reno] U-NOPM: slip", ("am@example.com",)),
-        ("[Reno] U-OLDPM: slip", ("am2@example.com",)),
-        ("[Reno] U-OLDPM: slip", ("am@example.com",)),
+        (f"[Reno] {code}: slip", (to,))
+        for code in ("U-MOVED", "U-NOPM", "U-OLDPM")
+        for to in ("admin2@example.com", "admin@example.com")
     ]
-    assert all("No active PM" in m.body for m in escalations)
+    assert daily.NO_PM_NOTE == (
+        "No active PM is assigned to this unit, so this goes to the admins."
+    )
+    assert all(daily.NO_PM_NOTE in m.body for m in escalations)
     recorded = {(r.unit_id, r.kind) for r in session.scalars(select(EscalationSent))}
-    assert recorded == {(u.id, "slip"), (u2.id, "slip")}
+    assert recorded == {(u.id, "slip") for u in units}
     assert summary is not None and "U-NOPM" in summary.body
 
     # Recorded once: the next day's run doesn't repeat them.
     _run(session, settings, today=TODAY + timedelta(days=1))
-    assert len(_escalations(session)) == 4
+    assert len(_escalations(session)) == 6
 
 
-def test_escalation_with_no_pm_and_no_asset_manager_is_not_recorded(
-    session: Session, settings: Settings, quiet_model: FakeLlm
+def test_escalation_with_no_pm_and_no_admin_is_not_recorded(
+    session: Session, settings: Settings, am: User, quiet_model: FakeLlm
 ) -> None:
     _unit(session, "U-NOPM", None, planned_finish=date(2026, 11, 1))
 
     summary = _run(session, settings)
 
-    assert _escalations(session) == []
+    assert _escalations(session) == [] and _summaries(session) == []
     assert session.scalars(select(EscalationSent)).all() == []
     assert summary is not None and "U-NOPM" in summary.body  # still at risk in the summary
 
@@ -466,7 +476,7 @@ def test_escalation_with_no_pm_and_no_asset_manager_is_not_recorded(
 
 
 def test_daily_run_twice_same_day_queues_once(
-    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
+    session: Session, settings: Settings, pm: User, admin: User, quiet_model: FakeLlm
 ) -> None:
     _slipping_unit(session, pm)
 
@@ -474,7 +484,7 @@ def test_daily_run_twice_same_day_queues_once(
     assert _run(session, settings, holder="job-1") is None  # same holder: row exists
     assert _run(session, settings, holder="job-2") is None  # other holder: lock
 
-    assert sorted(m.to for m in _summaries(session)) == [("am@example.com",), ("pm@example.com",)]
+    assert [m.to for m in _summaries(session)] == [("admin@example.com",)]
     assert len(_escalations(session)) == 1
     assert len(session.scalars(select(DailySummary)).all()) == 1
 
@@ -500,7 +510,7 @@ def test_summary_numbers_come_from_code_not_model(
     session: Session,
     settings: Settings,
     pm: User,
-    am: User,
+    admin: User,
     model_override: Callable[[list[str]], FakeLlm],
 ) -> None:
     u = _unit(session, "U-1", pm, budget=D("1000.00"))
@@ -522,7 +532,7 @@ def test_summary_numbers_come_from_code_not_model(
     assert "Watch: U-1\n" in body and "NOPE-9" not in body
     queued = _summaries(session)
     assert {m.body for m in queued} == {body}
-    assert sorted(m.to for m in queued) == [("am@example.com",), ("pm@example.com",)]
+    assert [m.to for m in queued] == [("admin@example.com",)]
     # The model saw the facts as JSON in the message, with no database ids.
     texts = "\n".join(request_texts(fake.requests[0]))
     assert '"approved": "1000.00"' in texts and u.id not in texts
@@ -532,7 +542,7 @@ def test_model_failure_still_sends_figures(
     session: Session,
     settings: Settings,
     pm: User,
-    am: User,
+    admin: User,
     model_override: Callable[[list[str]], FakeLlm],
 ) -> None:
     u = _unit(session, "U-1", pm)
@@ -550,7 +560,7 @@ def test_daily_model_timeout_falls_back(
     session: Session,
     settings: Settings,
     pm: User,
-    am: User,
+    admin: User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """TD-016: a model that never answers is cut off, and the figures go out anyway."""
@@ -571,46 +581,42 @@ def test_daily_model_timeout_falls_back(
     assert started == [1]
     assert summary is not None and summary.highlights == FALLBACK_HIGHLIGHTS
     assert "Spent: 100.00" in summary.body
-    assert len(_summaries(session)) == 2
+    assert len(_summaries(session)) == 1
 
 
-def test_summary_recipients_are_active_pms_and_asset_managers(
-    session: Session, settings: Settings, pm: User, am: User, quiet_model: FakeLlm
+def test_summary_recipients_are_active_admins(
+    session: Session, settings: Settings, pm: User, am: User, admin: User, quiet_model: FakeLlm
 ) -> None:
-    _user(session, "old@example.com", ["pm"], active=False)
-    _user(session, "viewer@example.com", ["viewer"])
-    _user(session, "both@example.com", ["pm", "asset_manager"])
+    _user(session, "old@example.com", ["admin"], active=False)
+    _user(session, "inspector@example.com", ["field_inspector", "qa_reviewer", "leasing"])
+    _user(session, "both@example.com", ["pm", "admin"])
 
     _run(session, settings)
 
     queued = _summaries(session)
     assert {m.subject for m in queued} == {"[Reno] Daily summary 2026-12-01"}
     # One message per recipient: no one sees the others' addresses (TD-016).
-    assert sorted(m.to for m in queued) == [
-        ("am@example.com",),
-        ("both@example.com",),
-        ("pm@example.com",),
-    ]
+    assert sorted(m.to for m in queued) == [("admin@example.com",), ("both@example.com",)]
     keys = {r.dedupe_key for r in session.scalars(select(Outbox))}
     assert all(k is not None and k.startswith("summary:2026-12-01") for k in keys)
 
 
 def test_an_address_the_outbox_refuses_does_not_break_the_run(
-    session: Session, settings: Settings, am: User, quiet_model: FakeLlm
+    session: Session, settings: Settings, admin: User, quiet_model: FakeLlm
 ) -> None:
     """The user form accepts ``first,last@example.com``; the outbox refuses it. One user's odd
     address must cost that user the email, not everyone the summary."""
     odd_pm = _user(session, "first,last@example.com", ["pm"])
-    _user(session, "j\u00fcrgen@example.com", ["asset_manager"])
+    _user(session, "j\u00fcrgen@example.com", ["admin"])
     _slipping_unit(session, odd_pm)
 
     summary = _run(session, settings)
 
     assert summary is not None
-    assert [m.to for m in _summaries(session)] == [("am@example.com",)]
-    # The unit's PM can't be emailed, so its escalation goes to the asset managers instead.
+    assert [m.to for m in _summaries(session)] == [("admin@example.com",)]
+    # The unit's PM can't be emailed, so its escalation goes to the admins instead.
     [esc] = _escalations(session)
-    assert esc.to == ("am@example.com",) and "No active PM" in esc.body
+    assert esc.to == ("admin@example.com",) and "No active PM" in esc.body
 
 
 def test_summary_lists_stages_completions_and_pending_decisions(
@@ -718,7 +724,7 @@ def _seed(factory: Any, payload: dict[str, Any] | None = None) -> str:
     from reno_agents.jobs.queue import enqueue
 
     with factory() as s:
-        _user(s, "am@example.com", ["asset_manager"])
+        _user(s, "admin@example.com", ["admin"])
         job = enqueue(s, "daily_run", payload=payload)
         job.run_after = utcnow()
         s.commit()
@@ -740,7 +746,7 @@ def test_summary_queued_once_per_recipient_and_sent_after_commit(
 ) -> None:
     _seed(file_factory)
     with file_factory() as s:
-        _user(s, "pm@example.com", ["pm"])
+        _user(s, "admin2@example.com", ["admin"])
         s.commit()
     notifier = MemoryNotifier()
     ctx = _ctx(settings, ref, notifier)
@@ -751,7 +757,7 @@ def test_summary_queued_once_per_recipient_and_sent_after_commit(
         assert s.scalars(select(Job)).one().status == "done"
         assert s.scalars(select(DailySummary)).one().run_date == TODAY
     rows = _outbox_rows(file_factory)
-    assert sorted(r.to for r in rows) == [["am@example.com"], ["pm@example.com"]]
+    assert sorted(r.to for r in rows) == [["admin2@example.com"], ["admin@example.com"]]
     assert {r.status for r in rows} == {"pending"}
     assert notifier.sent == []
 
@@ -759,7 +765,7 @@ def test_summary_queued_once_per_recipient_and_sent_after_commit(
     assert worker.run_once(file_factory, ctx, "w1") is False
     assert worker.run_once(file_factory, ctx, "w1") is False
     sent = _sent(notifier, summary=True)
-    assert sorted(m.to for m in sent) == [("am@example.com",), ("pm@example.com",)]
+    assert sorted(m.to for m in sent) == [("admin2@example.com",), ("admin@example.com",)]
     assert {r.status for r in _outbox_rows(file_factory)} == {"sent"}
 
 
@@ -811,7 +817,7 @@ def test_smtp_down_does_not_fail_the_daily_run(
     ctx = _ctx(settings, ref, notifier)
     assert worker.run_once(file_factory, ctx, "w1", now=lambda: later) is False
     assert worker.run_once(file_factory, ctx, "w1", now=lambda: later) is False
-    assert [m.to for m in notifier.sent] == [("am@example.com",)]
+    assert [m.to for m in notifier.sent] == [("admin@example.com",)]
 
 
 def test_retry_of_the_same_job_reacquires_its_lock(

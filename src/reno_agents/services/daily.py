@@ -5,9 +5,9 @@ Once a day (a named lock plus the ``daily_summaries`` row for the date) it:
 1. projects each in-progress unit's finish (``project_finish`` over the open tasks) and spend
    (per approved line: the actual if the line is done, else ``max(actual, approved total)``);
 2. evaluates the escalation rules and queues each new or worse escalation for the unit's PM, or,
-   when the unit has no active PM, for every active asset manager (TD-015), recording it in
+   when the unit has no active PM, for every active admin (TD-015), recording it in
    ``escalations_sent``;
-3. queues one portfolio summary for every active asset manager and PM. Its figures are rendered
+3. queues one portfolio summary for every active admin. Its figures are rendered
    here from the database; the model writes only the highlights paragraph.
 
 Messages are **queued** in the outbox (``notify.outbox.queue_message``), one row per recipient, in
@@ -66,7 +66,9 @@ from reno_agents.jobs.locks import try_acquire
 from reno_agents.jobs.queue import ClaimLost
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.notify.outbox import check_address, queue_message
-from reno_agents.services.planning import AM_ROLE, PM_ROLE, clean_text
+from reno_agents.services.access import ADMIN, holds
+from reno_agents.services.access import PM as PM_ROLE
+from reno_agents.services.planning import clean_text
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +81,7 @@ FINISH_UNAVAILABLE = "finish unavailable"
 SUMMARY_TIMEOUT_S = 300.0
 SUMMARY_SUBJECT = "[Reno] Daily summary {date}"
 ESCALATION_SUBJECT = "[Reno] {code}: {kind}"
-NO_PM_NOTE = "No active PM is assigned to this unit, so this goes to the asset managers."
+NO_PM_NOTE = "No active PM is assigned to this unit, so this goes to the admins."
 
 _LIVE_LINE = ("approved", "done")
 _ZERO = to_money(Decimal("0"))
@@ -205,14 +207,13 @@ def daily_run(
         body,
         dedupe_key=f"summary:{today.isoformat()}",
     )
-    asset_managers = _active_with_role(s, AM_ROLE)
     queued = unrouted = 0
     now = utcnow()
     for day in days:
-        to = [day.pm_email] if day.pm_email is not None else asset_managers
+        to = [day.pm_email] if day.pm_email is not None else recipients  # the admins
         for e, text in day.to_send:
             if not to:
-                unrouted += 1  # no PM and no asset manager: shown in the summary only
+                unrouted += 1  # no PM and no admin: shown in the summary only
                 continue
             if day.pm_email is None:
                 text = f"{text}\n\n{NO_PM_NOTE}"
@@ -362,7 +363,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
     new = filter_new(candidates, _last_sent(s, unit.id, baseline))
     day.to_send = [(e, _escalation_body(s, day.code, e, tasks)) for e in new]
     pm = s.get(User, unit.pm_user_id) if unit.pm_user_id else None
-    if pm is not None and pm.active and _deliverable([pm.email]):
+    if pm is not None and holds(pm, PM_ROLE) and _deliverable([pm.email]):
         day.pm_email = pm.email
     return day
 
@@ -589,7 +590,8 @@ def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[s
 
 
 def _summary_recipients(s: Session) -> list[str]:
-    return sorted(set(_active_with_role(s, AM_ROLE)) | set(_active_with_role(s, PM_ROLE)))
+    """The admins: the summary covers every unit, which only they may all see."""
+    return _active_with_role(s, ADMIN)
 
 
 def _active_with_role(s: Session, role: str) -> list[str]:

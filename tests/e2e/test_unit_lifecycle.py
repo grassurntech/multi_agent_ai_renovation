@@ -182,6 +182,7 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     pm = _user(s, "pm@example.com", ["pm"])
     am = _user(s, "am@example.com", ["asset_manager"])
     reviewer = _user(s, "qa@example.com", ["qa_reviewer"])
+    _user(s, "admin@example.com", ["admin"])  # gets the daily summary
     inspector = _user(s, "inspector@example.com", ["field_inspector"])
     unit = create_unit(s, code="E2E-101", label="Sample unit 101", pm_user_id=pm.id)
     unit.qa_user_id = reviewer.id
@@ -428,9 +429,9 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     )
     assert [(e.from_stage, e.event, e.to_stage) for e in events] == EXPECTED_EVENTS
 
-    # One daily summary was sent, as one message each to the PM and the asset manager (the
-    # worker's outbox step sends it after the run commits); every model answer was used.
+    # One daily summary was sent, to the admin only (the worker's outbox step sends it after
+    # the run commits); every model answer was used.
     summaries = [m for m in notifier.sent if m.subject == SUMMARY_SUBJECT.format(date=DAILY_ON)]
-    assert sorted(m.to for m in summaries) == [("am@example.com",), ("pm@example.com",)]
+    assert [m.to for m in summaries] == [("admin@example.com",)]
     assert all(not f.responses for f in models.fakes.values())
     s.close()
