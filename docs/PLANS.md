@@ -12,6 +12,7 @@ How execution plans work.
 - [2026-12-07-user-testing-batch-2.md](exec-plans/active/2026-12-07-user-testing-batch-2.md) — User testing round 1, batch 2: yellow issue boxes, ignore list, removal reasons, photos on hand-added issues. Built; PR waiting on the owner.
 
 - [2026-12-08-testing-follow-ups.md](exec-plans/active/2026-12-08-testing-follow-ups.md) — Owner's testing notes on batch 2: arrows, upload buttons, a note for the Assessor, admin-only daily summary. In progress.
+- [2026-12-08-unit-assignment.md](exec-plans/active/2026-12-08-unit-assignment.md) — A PM, inspector and QA reviewer per unit; people see and act on only their own units. Planned; not started.
 
 ## Completed plans
 - [2026-11-27-phase-1-domain-core.md](exec-plans/completed/2026-11-27-phase-1-domain-core.md) — Phase 1 of 3: rules and maths core (no AI/DB/web). Shipped in PR #2.
