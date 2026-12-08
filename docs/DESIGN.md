@@ -6,7 +6,8 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 `app.css` and `templates/base.html`.
 
 ## Principles
-- **Plain and calm.** Black header and footer, white page, gray-50 cards, no shadow at rest.
+- **Plain and calm.** Black header and footer, white page, gray-50 cards, no shadow at rest
+  (except the unit page's buttons, below).
   Teal marks brand and status, not decoration.
 - **Phone first.** Every page renders at 360 px with no horizontal scroll; the nav collapses to a
   menu below 768 px (a CSS checkbox toggle, no JavaScript). Touch targets are at least 44 px.
