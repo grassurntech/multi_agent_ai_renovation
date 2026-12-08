@@ -89,7 +89,7 @@ def inbox(
             .join(Unit, Unit.id == PurchaseOrder.unit_id)
             .where(
                 PurchaseOrder.status == "draft",
-                (Unit.pm_user_id == user.id) | Unit.pm_user_id.is_(None),
+                Unit.pm_user_id == user.id,  # only the unit's PM can sign
                 Unit.stage.in_(["approved", "in_progress"]),
             )
             .order_by(Unit.code, PurchaseOrder.supplier, PurchaseOrder.id)

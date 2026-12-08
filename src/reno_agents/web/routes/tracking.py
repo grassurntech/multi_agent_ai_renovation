@@ -42,6 +42,7 @@ from reno_agents.domain.enums import Stage
 from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
+from reno_agents.services.access import is_pm
 from reno_agents.services.coordination import (
     COST_KINDS,
     MAX_REMAINING_HOURS,
@@ -146,10 +147,6 @@ def parse_hours(raw: str, *, field: str = "hours left") -> Decimal:
     if hours > MAX_REMAINING_HOURS:
         raise ValueError(f"{field} can't be more than {MAX_REMAINING_HOURS}")
     return hours
-
-
-def is_unit_pm(unit: Unit, user: User) -> bool:
-    return has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
 
 
 def group_items(ref: Reference, line: ScopeLine, today: date) -> list[InventoryItem]:
@@ -339,7 +336,7 @@ def page_context(
             Approval.decision == "pending",
         )
     ).first()
-    editor = is_unit_pm(unit, user)
+    editor = is_pm(unit, user)
     return {
         "unit": {
             "id": unit.id,

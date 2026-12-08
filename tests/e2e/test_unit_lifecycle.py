@@ -184,6 +184,7 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     reviewer = _user(s, "qa@example.com", ["qa_reviewer"])
     inspector = _user(s, "inspector@example.com", ["field_inspector"])
     unit = create_unit(s, code="E2E-101", label="Sample unit 101", pm_user_id=pm.id)
+    unit.qa_user_id = reviewer.id
     unit_id = unit.id
     s.commit()
 

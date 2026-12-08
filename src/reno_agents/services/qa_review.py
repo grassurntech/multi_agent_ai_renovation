@@ -93,9 +93,10 @@ from reno_agents.media.adapter import media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
+from reno_agents.services.access import is_pm, is_reviewer
 from reno_agents.services.activity import PEOPLE_CHANGED, log_activity
 from reno_agents.services.coordination import DEFAULT_TRADE, MIN_TASK_HOURS, QA_JOB_KIND
-from reno_agents.services.planning import PM_ROLE, clean_text
+from reno_agents.services.planning import clean_text
 from reno_agents.services.units import apply_event
 
 QA_REVIEWER_ROLE = "qa_reviewer"
@@ -802,19 +803,14 @@ def decide_qa(
 def request_qa_rerun(s: Session, unit_id: str, *, actor_id: str) -> Job:
     """Queue a QA re-run (``qa_unit`` job) for a unit in ``qa_review``. Returns the job.
 
-    The actor must be the unit's PM or an active QA reviewer (``PermissionError``). The unit
+    The actor must be the unit's PM or its QA reviewer (``PermissionError``). The unit
     must be in ``qa_review`` (``QaChanged``, an ``InvalidTransition``). A re-run already queued or
     running is returned instead of a second one. Each request is logged as activity. The run
     supersedes the pending report; the reviewer then decides on the new one.
     """
     unit = _locked_unit(s, unit_id)  # a request racing a decision sees the stage after it
     user = s.get(User, actor_id) if isinstance(actor_id, str) and actor_id else None
-    roles = user.roles if user is not None and isinstance(user.roles, list) else []
-    if (
-        user is None
-        or not user.active
-        or not (QA_REVIEWER_ROLE in roles or (PM_ROLE in roles and user.id == unit.pm_user_id))
-    ):
+    if user is None or not (is_reviewer(unit, user) or is_pm(unit, user)):
         raise PermissionError("only the unit's PM or a QA reviewer can request a QA re-run")
     if unit.stage != Stage.QA_REVIEW.value:
         raise QaChanged(
@@ -857,15 +853,11 @@ def _visible_chars(text: str) -> int:
 
 
 def _require_reviewer(s: Session, unit: Unit, reviewer_id: str) -> User:
+    """The unit's assigned reviewer, unless they have been its PM or done a PM's work on it."""
     user = s.get(User, reviewer_id) if isinstance(reviewer_id, str) else None
-    if (
-        user is None
-        or not user.active
-        or not isinstance(user.roles, list)
-        or QA_REVIEWER_ROLE not in user.roles
-    ):
+    if user is None or not is_reviewer(unit, user):
         raise PermissionError("only an active QA reviewer can decide QA")
-    if user.id == unit.pm_user_id or user.id in acted_as_pm(s, unit.id):
+    if user.id in barred_reviewers(s, unit):
         raise PermissionError("the unit's PM cannot review its QA")
     return user
 

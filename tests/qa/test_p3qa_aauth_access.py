@@ -68,6 +68,7 @@ def test_reviewer_who_is_the_units_pm_cannot_decide(env: Env) -> None:
     with env.client() as client:
         me = sign_in(env, client, "pm", "qa_reviewer")
         world = qa_support.make_qa_unit(env.factory, pm_user_id=me.id)
+        put(env.factory, world.unit_id, qa=me)
         before = snapshot(env.engine)
         assert _decide(client, world.unit_id, world.report_id) == 403
         assert _decide(client, world.unit_id, world.report_id, "fail") == 403
@@ -363,6 +364,7 @@ def test_error_pages_leak_nothing(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
         other = env.user("pm", email="canary-owner@example.com")
         b = seed_unit(env, "U-LEAK", label=CANARY_B, stage="qa_review", pm_user_id=other.id,
                       canary=CANARY_B)  # fmt: skip
+        put(env.factory, b.unit_id, qa=me)  # the reviewer, so a stale report is a 409
         token = csrf(client)
         responses = [
             client.get("/units/nope"),  # 404

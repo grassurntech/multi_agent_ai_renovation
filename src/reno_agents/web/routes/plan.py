@@ -33,6 +33,7 @@ from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
+from reno_agents.services.access import is_pm
 from reno_agents.services.planning import (
     ScopeSelection,
     clean_text,
@@ -42,7 +43,7 @@ from reno_agents.services.planning import (
 )
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
-from reno_agents.web.deps import DB, has_role, is_unit_pm, require_roles, unit_for
+from reno_agents.web.deps import DB, has_role, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.forms import parse_money
 from reno_agents.web.templating import render
@@ -124,8 +125,8 @@ def form_data(request: Request) -> FormData:
 
 
 def require_unit_pm(unit: Unit, user: User) -> None:
-    """``PermissionError`` unless ``user`` is the unit's PM (any PM while the unit has none)."""
-    if not is_unit_pm(unit, user):
+    """``PermissionError`` unless ``user`` is the unit's PM."""
+    if not is_pm(unit, user):
         raise PermissionError("only the unit's PM can do this")
 
 
@@ -368,7 +369,7 @@ def plan_page(
     items = {i.sku: i for i in ref.catalog.active(today)}
     lines = scope_lines(s, unit.id)
     stage = Stage(unit.stage)
-    editable = stage is Stage.PLANNED and is_unit_pm(unit, user)
+    editable = stage is Stage.PLANNED and is_pm(unit, user)
     editable_lines = proposed(lines)
 
     total = price_selection(lines, selection_from_rows(lines), ref, today=today, settings=settings)

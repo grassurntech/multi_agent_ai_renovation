@@ -1077,9 +1077,9 @@ def _has_role(user: User | None, role: str) -> bool:
 
 
 def _require_unit_pm(s: Session, unit: Unit, user_id: str) -> None:
-    """An active PM, and the unit's own PM when it has one (as at scope submission)."""
+    """The unit's own PM, active and still a PM (as at scope submission)."""
     user = s.get(User, user_id) if isinstance(user_id, str) else None
-    if not _has_role(user, PM_ROLE) or (unit.pm_user_id is not None and unit.pm_user_id != user_id):
+    if not _has_role(user, PM_ROLE) or unit.pm_user_id != user_id:
         raise PermissionError("only the unit's PM can do this")
 
 

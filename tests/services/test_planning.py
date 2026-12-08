@@ -94,8 +94,12 @@ def assessed(session: Session, unit: Unit) -> Unit:
 
 
 @pytest.fixture
-def pm(session: Session) -> User:
-    return _user(session, "pm@example.com", ["pm"])
+def pm(session: Session, unit: Unit) -> User:
+    """The unit's PM."""
+    user = _user(session, "pm@example.com", ["pm"])
+    unit.pm_user_id = user.id
+    session.flush()
+    return user
 
 
 @pytest.fixture
@@ -1615,9 +1619,9 @@ def test_draft_re_reads_a_unit_submitted_since_the_session_first_read_it(
     Base.metadata.create_all(engine)
     factory = make_session_factory(engine, lazy=True)
     with factory() as s:
-        unit = Unit(code="U-RACE", label="Race")
-        s.add(unit)
         pm = _user(s, "pm@example.com", ["pm"])
+        unit = Unit(code="U-RACE", label="Race", pm_user_id=pm.id)
+        s.add(unit)
         s.flush()
         apply_event(s, unit.id, Event.ASSESSOR_RUN, actor_id=None)
         apply_event(s, unit.id, Event.PLANNER_RUN, actor_id=None)

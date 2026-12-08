@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from test_p3qa_fweb_support import (  # noqa: F401  (fixtures are used by name)
     login,
     post,
+    put,
     qa_app,
     qa_client,
     qa_factory,
@@ -148,6 +149,7 @@ def test_pm_who_is_also_qa_reviewer_cannot_decide_own_unit(
 ) -> None:
     both = qa_make_user("pm", "qa_reviewer")
     world = qa_support.make_qa_unit(qa_factory, code="U-QA-C", pm_user_id=both.id)
+    put(qa_factory, world.unit_id, qa=both)
     assert login(qa_client, both.email).status_code == 303
     page = qa_client.get(f"/units/{world.unit_id}/qa")
     assert page.status_code == 200

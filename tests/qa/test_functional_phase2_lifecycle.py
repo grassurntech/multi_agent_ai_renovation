@@ -171,6 +171,7 @@ def _planned_world(settings: Settings, engine: Engine, models: Models) -> World:
     reviewer = _user(s, "qa@example.com", ["qa_reviewer"])
     inspector = _user(s, "inspector@example.com", ["field_inspector"])
     unit = create_unit(s, code="QA-1", label="QA unit", pm_user_id=pm.id)
+    unit.qa_user_id = reviewer.id
     s.commit()
     before = ingest_many(
         s,

@@ -238,7 +238,7 @@ def world(session: Session, store: LocalMediaStore) -> World:
     """
     pm = _user(session, "pm@example.com", ["pm"])
     reviewer = _user(session, "qa@example.com", ["qa_reviewer"])
-    unit = Unit(code="U-QA-1", label="QA unit", pm_user_id=pm.id)
+    unit = Unit(code="U-QA-1", label="QA unit", pm_user_id=pm.id, qa_user_id=reviewer.id)
     session.add(unit)
     session.flush()
     issues = {
@@ -908,6 +908,8 @@ def test_reviewer_cannot_be_unit_pm(
     session.flush()
 
     for user in (w.pm, outsider, inactive):
+        w.unit.qa_user_id = user.id  # even named as reviewer
+        session.flush()
         with pytest.raises(PermissionError):
             decide_qa(
                 session, w.unit.id, report_id=flagged.id, reviewer_id=user.id, passed=False,
@@ -929,9 +931,10 @@ def test_reviewer_cannot_be_who_marked_the_work_complete(
     w = world
     w.unit.pm_user_id = None  # no assigned PM: the PM who marked it complete is still excluded
     w.pm.roles = ["pm", "qa_reviewer"]
+    w.unit.qa_user_id = w.pm.id
     session.flush()
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="cannot review"):
         decide_qa(
             session, w.unit.id, report_id=flagged.id, reviewer_id=w.pm.id, passed=False,
             note=None, today=TODAY, settings=settings, ref=ref,
@@ -954,6 +957,7 @@ def test_reviewer_who_acted_as_pm_on_a_unit_with_no_pm_is_excluded(
     w = world
     w.unit.pm_user_id = None
     colleague = _user(session, "pm3@example.com", ["pm", "qa_reviewer"])
+    w.unit.qa_user_id = colleague.id
     session.flush()
     if how == "signed_po":
         session.add(
@@ -977,13 +981,14 @@ def test_reviewer_who_acted_as_pm_on_a_unit_with_no_pm_is_excluded(
             )
         )  # fmt: skip
     session.flush()
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="cannot review"):
         decide_qa(
             session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
             note=None, today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
     # A reviewer who took no part in the work can still decide.
     clean = _user(session, "qa9@example.com", ["qa_reviewer"])
+    w.unit.qa_user_id = clean.id
     session.flush()
     decide_qa(
         session, w.unit.id, report_id=flagged.id, reviewer_id=clean.id, passed=False,
@@ -1558,8 +1563,9 @@ def test_request_qa_rerun_roles_and_stage(
     inactive = _user(session, "qa3@example.com", ["qa_reviewer"])
     inactive.active = False
     asset = _user(session, "am@example.com", ["asset_manager"])
+    unassigned = _user(session, "qa4@example.com", ["qa_reviewer"])
     session.flush()
-    for actor in (other_pm.id, inactive.id, asset.id, "nobody", None):
+    for actor in (other_pm.id, inactive.id, asset.id, unassigned.id, "nobody", None):
         with pytest.raises(PermissionError):
             request_qa_rerun(session, w.unit.id, actor_id=actor)  # type: ignore[arg-type]
     with pytest.raises(LookupError):
@@ -1786,6 +1792,7 @@ def test_reviewer_who_recorded_a_cost_on_a_unit_with_no_pm_is_excluded(
     w = world
     w.unit.pm_user_id = None
     colleague = _user(session, "pm4@example.com", ["pm", "qa_reviewer"])
+    w.unit.qa_user_id = colleague.id
     session.flush()
     session.add(
         CostEntry(
@@ -1794,7 +1801,7 @@ def test_reviewer_who_recorded_a_cost_on_a_unit_with_no_pm_is_excluded(
         )
     )  # fmt: skip
     session.flush()
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="cannot review"):
         decide_qa(
             session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
             note=None, today=TODAY, settings=settings, ref=ref,

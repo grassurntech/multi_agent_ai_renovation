@@ -24,7 +24,7 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
-from reno_agents.services.access import can_see
+from reno_agents.services.access import can_see, is_worker
 from reno_agents.services.users import ROLES
 
 SESSION_USER = "uid"
@@ -143,11 +143,6 @@ def has_role(user: User | UserView, role: str) -> bool:
     return isinstance(user.roles, (list, tuple)) and role in user.roles
 
 
-def is_unit_pm(unit: Unit, user: User | UserView) -> bool:
-    """The unit's PM, or any PM while the unit has none."""
-    return has_role(user, "pm") and unit.pm_user_id in (None, user.id)
-
-
 def require_roles(*roles: str) -> Callable[..., User]:
     """A dependency: the signed-in user if they hold one of ``roles``, else 403."""
     unknown = [r for r in roles if r not in ROLES]
@@ -172,6 +167,12 @@ def unit_for(unit_id: str, user: User = Depends(current_user), s: Session = DB) 
     if unit is None or not can_see(s, user, unit.id):
         raise HTTPException(status_code=404, detail="Not found")
     return unit
+
+
+def require_worker(unit: Unit, user: User) -> None:
+    """``PermissionError`` unless ``user`` is the unit's inspector or its PM."""
+    if not is_worker(unit, user):
+        raise PermissionError("only the unit's inspector or PM can do this")
 
 
 def _unit_of(s: Session, obj: Any) -> str | None:

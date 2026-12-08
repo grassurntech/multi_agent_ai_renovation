@@ -29,7 +29,7 @@ from reno_agents.web.security import SECURITY_HEADERS
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "web"))
 
-from assign_support import assign_free  # noqa: E402
+from assign_support import assign_free, put  # noqa: E402, F401  (``put`` re-exported)
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "data" / "sample"

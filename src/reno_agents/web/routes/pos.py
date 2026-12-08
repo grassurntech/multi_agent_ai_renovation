@@ -17,10 +17,11 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.config import Settings
 from reno_agents.db.models import PoLine, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.access import is_pm
 from reno_agents.services.activity import log_activity
 from reno_agents.services.coordination import set_expected_delivery, sign_po
 from reno_agents.timeutil import local_today
-from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
+from reno_agents.web.deps import DB, owned, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.forms import parse_date
 from reno_agents.web.pdf import PoPdfLine, po_number, po_pdf
@@ -92,7 +93,7 @@ def po_page(
 ) -> Response:
     unit, po = _po_of(s, user, unit_id, po_id)
     settings: Settings = request.app.state.settings
-    is_pm = has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
+    unit_pm = is_pm(unit, user)
     live = Stage(unit.stage) in LIVE_STAGES
     context = {
         "unit": {"id": unit.id, "code": unit.code, "label": unit.label},
@@ -117,8 +118,8 @@ def po_page(
             for ln in po_lines(s, po)
         ],
         "currency": settings.currency,
-        "can_sign": is_pm and live and po.status == "draft",
-        "can_set_delivery": is_pm and live and po.status == "issued",
+        "can_sign": unit_pm and live and po.status == "draft",
+        "can_set_delivery": unit_pm and live and po.status == "issued",
     }
     return render(request, "pos/po.html", context)
 

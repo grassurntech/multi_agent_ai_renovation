@@ -2,9 +2,9 @@
 
 Each row's ``params`` hook moves the matrix unit to the state the route needs (approved with no
 PO, in progress, in progress with after photos) and creates the objects the path names. The
-matrix unit has no PM, so any user holding ``pm`` counts as its PM; the unit-PM rule itself is
-tested in ``test_tracking.py`` and ``test_changes.py``. Line ids are fixed (``trk-<name>``) so the
-rows' form data can name them.
+harness assigns the row's user to the unit afterwards; the unit-PM rule itself is tested in
+``test_slot_actions.py``. Line ids are fixed (``trk-<name>``) so the rows' form data can name
+them.
 """
 
 from collections.abc import Callable, Mapping
@@ -41,11 +41,15 @@ def _planned(world: World) -> PlannedUnit:
 
 
 def _setup_pm(world: World) -> str:
+    """A PM to build the state with, named as the unit's PM (the harness replaces them)."""
     with world.factory() as s:
         user = create_user(
             s, email="setup-pm-tracking@example.com", display_name="Setup PM", roles=["pm"],
             password=None,
         )  # fmt: skip
+        unit = s.get(Unit, world.unit_id)
+        assert unit is not None
+        unit.pm_user_id = user.id
         s.commit()
         return user.id
 

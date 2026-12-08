@@ -155,6 +155,7 @@ def test_reviewer_who_signed_the_po_cannot_decide(fenv: Env) -> None:
 def test_assigned_pm_with_reviewer_role_cannot_decide_own_unit(fenv: Env) -> None:
     x = fenv.user("pm", "qa_reviewer")
     qa = qa_support.make_qa_unit(fenv.factory, code="DUTY-3", pm_user_id=x.id)
+    put(fenv.factory, qa.unit_id, qa=x)
     cx, tx = client_for(fenv, x.email)
     assert _decide(cx, tx, qa.unit_id, qa.report_id) == 403
 
