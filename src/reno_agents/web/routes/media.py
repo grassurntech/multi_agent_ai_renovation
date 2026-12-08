@@ -29,7 +29,8 @@ from reno_agents.domain.enums import Stage
 from reno_agents.media.boxes import Box, check_fractions, svg_rect
 from reno_agents.media.intake import DECODE_LOCK
 from reno_agents.media.store import MediaStore
-from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
+from reno_agents.services.access import can_see
+from reno_agents.web.deps import DB, has_role, owned, require_roles
 from reno_agents.web.templating import evidence_url, render
 from reno_agents.web.unit_view import stamp
 
@@ -70,19 +71,24 @@ class MediaAccess:
 
 
 def media_access(
+    unit_id: str,
     user: User = Depends(require_roles(*UNIT_ROLES, "leasing")),
-    unit: Unit = Depends(unit_for),
+    s: Session = DB,
 ) -> MediaAccess:
     """The unit in the path, if this user may see its media.
 
-    The roles that work on units may see any media of any unit. A leasing user (who holds none of
-    those roles) may see only the finished-work photos (``after``) of a unit that is ready to
-    lease, which is what the leasing view shows. Everything else is the same 404 as a missing id.
+    Someone who may open the unit may see any of its media. Otherwise a leasing user may see only
+    the finished-work photos (``after``) of a unit that is ready to lease, which is what the
+    leasing view shows. Everything else is the same 404 as a missing id.
     """
-    leasing_only = not any(has_role(user, role) for role in UNIT_ROLES)
-    if leasing_only and unit.stage != Stage.READY_TO_LEASE:
+    unit = s.get(Unit, unit_id)
+    if unit is None:
         raise not_found()
-    return MediaAccess(unit, leasing_only)
+    if can_see(s, user, unit.id):
+        return MediaAccess(unit, leasing_only=False)
+    if has_role(user, "leasing") and unit.stage == Stage.READY_TO_LEASE:
+        return MediaAccess(unit, leasing_only=True)
+    raise not_found()
 
 
 def _may_see(access: MediaAccess, media: Media) -> None:

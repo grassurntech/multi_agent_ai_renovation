@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import uvicorn
 from sqlalchemy import func, select
-from test_p3qa_aauth_support import SAMPLE, Env, _load, csrf
+from test_p3qa_aauth_support import SAMPLE, Env, _load, assign, csrf
 from test_p3qa_fweb_support import login as fweb_login
 from test_p3rc_aauth_race import _fast, client_for, fenv  # noqa: F401
 
@@ -119,6 +119,7 @@ def test_dripping_admin_upload_does_not_hold_the_write_lock(fenv: Env, live: Liv
 def test_dripping_media_upload_does_not_hold_the_write_lock(fenv: Env, live: Live) -> None:
     world = qa_support.make_qa_unit(fenv.factory, code="DRIP-1")
     user = fenv.user("field_inspector")
+    assign(fenv.factory, world.unit_id, user)
     c, tok = client_for(fenv, user.email)
     body = _multipart("a.jpg", b"\xff\xd8\xff" + b"x" * 5000, {"phase": "after", "room": "Kitchen"})
     sock = _open(live.port, f"/units/{world.unit_id}/media?csrf_token={tok}", _cookie(c), body, 300)
@@ -139,6 +140,7 @@ def test_dripping_multipart_post_to_a_form_route_does_not_hold_the_write_lock(
 ) -> None:
     world = qa_support.make_qa_unit(fenv.factory, code="DRIP-2")
     user = fenv.user("admin", "pm", "qa_reviewer", "asset_manager")
+    assign(fenv.factory, world.unit_id, user)
     c, tok = client_for(fenv, user.email)
     body = _multipart("x.bin", b"x" * 5000, {"email": "a@example.com"})
     sock = _open(live.port, path.format(u=world.unit_id) + f"?csrf_token={tok}", _cookie(c),

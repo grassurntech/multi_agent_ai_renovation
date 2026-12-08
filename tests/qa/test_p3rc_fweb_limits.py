@@ -34,7 +34,9 @@ def _unit(env: Env, stage: str = "assessed", pm_user_id: str | None = None) -> s
         unit = Unit(code="LIM-1", label="Limits", stage=stage, pm_user_id=pm_user_id)
         s.add(unit)
         s.commit()
-        return unit.id
+        made = unit.id
+    env.seat()
+    return made
 
 
 def _fill(env: Env, unit_id: str, live: int, removed: int = 0) -> list[str]:

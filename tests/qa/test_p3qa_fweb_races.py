@@ -393,7 +393,7 @@ def test_same_cost_twice_at_once_is_recorded_once(
     assert len(entries) == 1, statuses
 
 
-def test_two_reviewers_fail_at_once_one_decision(
+def test_two_tabs_fail_at_once_one_decision(
     file_app: FastAPI,
     file_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
@@ -411,8 +411,12 @@ def test_two_reviewers_fail_at_once_one_decision(
     spec.loader.exec_module(qa_support)
     world = qa_support.make_qa_unit(file_factory, code="RACE-QA")
     _user(file_factory, "qa1@example.com", "qa_reviewer")
-    _user(file_factory, "qa2@example.com", "qa_reviewer")
-    clients = _two_clients(file_app, "qa1@example.com", "qa2@example.com")
+    with file_factory() as s:
+        unit = s.get(Unit, world.unit_id)
+        assert unit is not None
+        unit.qa_user_id = s.scalars(select(User.id).where(User.email == "qa1@example.com")).one()
+        s.commit()
+    clients = _two_clients(file_app, "qa1@example.com", "qa1@example.com")
     _together(monkeypatch, "reno_agents.web.routes.qa", "decide_qa")
     results = _post_together(
         clients,

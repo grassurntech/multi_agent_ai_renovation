@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs, csrf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -35,6 +36,12 @@ from reno_agents.db.models import Media, Unit
 from reno_agents.media import intake
 from reno_agents.media.video import VideoInfo
 from reno_agents.web.routes import uploads
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture

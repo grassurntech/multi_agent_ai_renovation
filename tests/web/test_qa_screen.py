@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from assign_support import assign, seated
 from conftest import LoginAs, csrf, login
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,6 +16,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.db.models import Job, Media, QaReport, ScopeLine, StageEvent, Task, Unit, User
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -67,9 +74,14 @@ def _rework_items(html: str) -> set[str]:
 
 
 @pytest.mark.parametrize("role", ["qa_reviewer", "pm", "asset_manager"])
-def test_qa_page_roles_that_may_see_it(client: TestClient, login_as: LoginAs, world: QaWorld,
-                                       role: str) -> None:  # fmt: skip
-    login_as(role)
+def test_qa_page_roles_that_may_see_it(
+    client: TestClient,
+    login_as: LoginAs,
+    world: QaWorld,
+    factory: sessionmaker[Session],
+    role: str,
+) -> None:
+    assign(factory, world.unit_id, login_as(role))
     assert client.get(f"/units/{world.unit_id}/qa").status_code == 200
 
 
@@ -570,12 +582,14 @@ def test_rerun_by_the_units_pm_is_allowed(
     assert len(_qa_jobs(factory, world.unit_id)) == 1
 
 
-def test_rerun_by_another_pm_is_403(
-    client: TestClient, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
+def test_rerun_by_another_pm_is_refused(
+    app: FastAPI, factory: sessionmaker[Session], login_as: LoginAs, world: QaWorld
 ) -> None:
-    login_as("pm")  # a PM, but not this unit's
-    resp = client.post(f"/units/{world.unit_id}/qa/rerun", data={"csrf_token": csrf(client)})
-    assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):  # neither is this unit's PM
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = other.post(f"/units/{world.unit_id}/qa/rerun", data={"csrf_token": csrf(other)})
+        assert resp.status_code == status, roles
     assert _qa_jobs(factory, world.unit_id) == []
 
 

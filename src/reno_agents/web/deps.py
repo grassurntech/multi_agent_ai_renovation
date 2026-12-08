@@ -24,6 +24,7 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
+from reno_agents.services.access import can_see
 from reno_agents.services.users import ROLES
 
 SESSION_USER = "uid"
@@ -161,10 +162,14 @@ def require_roles(*roles: str) -> Callable[..., User]:
     return dependency
 
 
-def unit_for(unit_id: str, s: Session = DB) -> Unit:
-    """The unit named in the path, else 404."""
+def unit_for(unit_id: str, user: User = Depends(current_user), s: Session = DB) -> Unit:
+    """The unit named in the path, if this user may see it; else 404.
+
+    Someone else's unit answers exactly like one that doesn't exist. Routes name their role
+    dependency first, so a wrong role is refused (403) before any unit is looked up.
+    """
     unit = s.get(Unit, unit_id)
-    if unit is None:
+    if unit is None or not can_see(s, user, unit.id):
         raise HTTPException(status_code=404, detail="Not found")
     return unit
 

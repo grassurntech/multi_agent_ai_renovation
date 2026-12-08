@@ -1,10 +1,12 @@
 """Media serving (Phase 3 Task 8): bytes, thumbnails, frames, Range, scoping."""
 
 import io
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import LoginAs
+from assign_support import seated
+from conftest import LoginAs, login
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -20,9 +22,15 @@ from seed_units import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.db.models import IssueEvidence
+from reno_agents.db.models import IssueEvidence, User
 from reno_agents.media.store import MediaStore
 from reno_agents.services.media_sweep import sweep_orphans
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -562,3 +570,20 @@ def test_video_evidence_without_its_frame_shows_the_video(
     login_as("pm")
     html = client.get(f"/units/{u}/media/{m}/view?t=4.5&ev={ev}").text
     assert "<video" in html and LAYER not in html
+
+
+@pytest.mark.parametrize("roles", [("leasing",), ("pm", "leasing")])
+def test_leasing_sees_after_photos_of_a_ready_unit_only(
+    client: TestClient,
+    make_user: Callable[..., User],
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    roles: tuple[str, ...],
+) -> None:
+    """A PM who is not this unit's PM gets no more of it than leasing does."""
+    ready = add_unit(factory, "LS-READY", stage="ready_to_lease")
+    after = add_media(factory, store, ready, phase="after")
+    before = add_media(factory, store, ready, phase="before")
+    assert login(client, make_user(*roles).email) == 303
+    assert client.get(f"/units/{ready}/media/{after}").status_code == 200
+    assert client.get(f"/units/{ready}/media/{before}").status_code == 404

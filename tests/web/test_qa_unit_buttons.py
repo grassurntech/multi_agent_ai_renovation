@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from seed_units import add_unit
@@ -18,6 +19,12 @@ from reno_agents.domain.enums import Stage
 
 WEB = Path(__file__).resolve().parents[2] / "src" / "reno_agents" / "web"
 PREFIX = ".unit-page .unit-links .btn"
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def _declared(css: str, prop: str) -> list[tuple[str, str]]:

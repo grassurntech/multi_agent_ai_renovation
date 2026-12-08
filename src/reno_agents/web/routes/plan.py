@@ -361,7 +361,7 @@ def plan_page(
     user: User = Depends(require_roles("pm", "asset_manager", "admin")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     settings: Settings = request.app.state.settings
     ref = active_reference(s, settings)
     today = local_today(settings)
@@ -445,7 +445,7 @@ def plan_total(
     doesn't validate (the fragment says why). A save hands the page the next ``choices_seen``.
     Without those three fields this only prices.
     """
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     form = form_data(request)
     saving = all(name in form for name in ("stage_seen", "lines_seen", "choices_seen"))
     if saving:
@@ -511,7 +511,7 @@ def plan_submit(
     saved choices did and the form doesn't match them: a page that is behind can't submit over
     newer choices. A form that matches them goes through (its own save may not have answered).
     """
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     unit = lock_unit(s, unit.id)  # nothing may change between the checks and the write
     lines = proposed(scope_lines(s, unit.id))

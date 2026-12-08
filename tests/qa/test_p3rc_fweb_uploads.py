@@ -28,7 +28,9 @@ def _unit(env: Env, stage: str = "draft", code: str = "UP-1", pm_user_id: str | 
         unit = Unit(code=code, label=f"Unit {code}", stage=stage, pm_user_id=pm_user_id)
         s.add(unit)
         s.commit()
-        return unit.id
+        made = unit.id
+    env.seat()
+    return made
 
 
 def _count(env: Env, unit_id: str, phase: str | None = None) -> int:
@@ -181,7 +183,7 @@ def test_the_same_file_sent_twice_at_once_is_stored_once(env: Env) -> None:
     from test_p3rc_fweb_support import race
 
     fi1, _ = env.signed_in("field_inspector")
-    fi2, _ = env.signed_in("field_inspector")
+    fi2, _ = env.signed_in("pm")
     unit_id = _unit(env)
     t1, t2 = fi1.token(), fi2.token()
     data = jpeg(6)
@@ -251,7 +253,7 @@ def test_two_uploads_at_once_cannot_exceed_the_phase_limit(
     from test_p3rc_fweb_support import race, together
 
     env: Env = env_factory(max_media_per_unit_phase=1)
-    people = [env.signed_in("field_inspector")[0] for _ in range(2)]
+    people = [env.signed_in(role)[0] for role in ("field_inspector", "pm")]
     tokens = [p.token() for p in people]
     unit_id = _unit(env)
     together(monkeypatch, "reno_agents.media.intake", "_existing")

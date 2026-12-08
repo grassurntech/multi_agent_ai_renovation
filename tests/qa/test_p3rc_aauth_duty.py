@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from test_p3qa_aauth_race import _plan_support
-from test_p3qa_aauth_support import Env, _load, csrf, settings_for, snapshot
+from test_p3qa_aauth_support import Env, _load, csrf, put, settings_for, snapshot
 from test_p3qa_fweb_flows import _planned_unit, _submit
 from test_p3qa_fweb_support import PASSWORD as FWEB_PASSWORD
 from test_p3qa_fweb_support import login as fweb_login
@@ -88,7 +88,7 @@ def _decide(c: TestClient, tok: str, unit_id: str, report_id: str, decision: str
 def _pm_less_unit_worked_by(env: Env, worker: User, finisher: User) -> str:
     """A unit with no named PM. ``finisher`` (a PM) scopes, signs and completes it; ``worker``
     (also a PM, and a QA reviewer) only updates its tasks."""
-    world = _planned_unit(env.factory, env.settings, None, code="DUTY-1")  # type: ignore[arg-type]
+    world = _planned_unit(env.factory, env.settings, finisher.id, code="DUTY-1")
     cf, tf = client_for(env, finisher.email)
     assert _submit(cf, world, "100").status_code == 303
     with env.factory() as s:
@@ -96,6 +96,7 @@ def _pm_less_unit_worked_by(env: Env, worker: User, finisher: User) -> str:
     assert cf.post(f"/units/{world['unit']}/pos/{po.id}/sign",
                    data={"csrf_token": tf}).status_code == 303  # fmt: skip
     cw, tw = client_for(env, worker.email)
+    put(env.factory, world["unit"], pm=worker)
     with env.factory() as s:
         tasks = list(s.scalars(select(Task.id).where(Task.unit_id == world["unit"])))
     assert tasks
@@ -109,8 +110,10 @@ def _pm_less_unit_worked_by(env: Env, worker: User, finisher: User) -> str:
                         mime="image/jpeg", storage_key=f"{world['unit']}/{room}.jpg",
                         sha256=(room.replace(" ", "") * 64)[:64], bytes=1))  # fmt: skip
         s.commit()
+    put(env.factory, world["unit"], pm=finisher)
     assert cf.post(f"/units/{world['unit']}/complete",
                    data={"csrf_token": tf}).status_code == 303  # fmt: skip
+    put(env.factory, world["unit"], pm=None)
     return str(world["unit"])
 
 
@@ -123,6 +126,7 @@ def test_reviewer_who_did_the_pm_work_on_a_pm_less_unit_cannot_decide(fenv: Env)
     unit_id = _pm_less_unit_worked_by(fenv, x, y)
     _drop_baselines(fenv, unit_id)
     world = qa_support.seed_qa(fenv.factory, unit_id, pm_user_id=None)
+    put(fenv.factory, unit_id, qa=x)
     cx, tx = client_for(fenv, x.email)
     status = _decide(cx, tx, unit_id, world.report_id)
     with fenv.factory() as s:
@@ -135,7 +139,7 @@ def test_reviewer_who_did_the_pm_work_on_a_pm_less_unit_cannot_decide(fenv: Env)
 def test_reviewer_who_signed_the_po_cannot_decide(fenv: Env) -> None:
     """Control: a footprint that ``_acted_as_pm`` does cover."""
     x = fenv.user("pm", "qa_reviewer")
-    world = _planned_unit(fenv.factory, fenv.settings, None, code="DUTY-2")  # type: ignore[arg-type]
+    world = _planned_unit(fenv.factory, fenv.settings, x.id, code="DUTY-2")
     cx, tx = client_for(fenv, x.email)
     assert _submit(cx, world, "100").status_code == 303
     with fenv.factory() as s:
@@ -144,6 +148,7 @@ def test_reviewer_who_signed_the_po_cannot_decide(fenv: Env) -> None:
                    data={"csrf_token": tx}).status_code == 303  # fmt: skip
     _drop_baselines(fenv, world["unit"])
     qa = qa_support.seed_qa(fenv.factory, world["unit"], pm_user_id=None)
+    put(fenv.factory, world["unit"], qa=x)
     assert _decide(cx, tx, world["unit"], qa.report_id) in (403, 409)
 
 
@@ -169,6 +174,7 @@ def test_decide_with_report_of_another_unit_is_refused(fenv: Env) -> None:
     rev = fenv.user("qa_reviewer")
     a = qa_support.make_qa_unit(fenv.factory, code="DUTY-5A")
     b = qa_support.make_qa_unit(fenv.factory, code="DUTY-5B")
+    put(fenv.factory, a.unit_id, qa=rev)
     cr, tr = client_for(fenv, rev.email)
     assert _decide(cr, tr, a.unit_id, b.report_id) in (404, 409)
     assert _decide(cr, tr, a.unit_id, a.old_report_id) in (404, 409)  # a superseded report
@@ -177,6 +183,7 @@ def test_decide_with_report_of_another_unit_is_refused(fenv: Env) -> None:
 def test_reviewer_cannot_force_pass_of_a_flagged_report_without_a_note(fenv: Env) -> None:
     rev = fenv.user("qa_reviewer")
     qa = qa_support.make_qa_unit(fenv.factory, code="DUTY-6", result="flagged")
+    put(fenv.factory, qa.unit_id, qa=rev)
     cr, tr = client_for(fenv, rev.email)
     for note in ("", "   ", "​​​", "ok"):
         r = cr.post(f"/units/{qa.unit_id}/qa/decide",

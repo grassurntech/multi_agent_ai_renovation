@@ -111,6 +111,14 @@ def test_needs_evidence_then_failed_review_then_rework_then_pass(
             .rsplit("/", 1)[-1]
         )
 
+        with factory() as s:  # the inspector and the reviewer go on the unit
+            unit = s.get(Unit, unit_id)
+            assert unit is not None
+            for column, email in (("inspector_user_id", "fi"), ("qa_user_id", "qa")):
+                person = s.scalars(select(User).where(User.email == f"{email}@example.com")).one()
+                setattr(unit, column, person.id)
+            s.commit()
+
         # before photos, assess
         assert (
             fi.upload(
@@ -406,10 +414,10 @@ def test_a_qa_rerun_queued_just_before_a_pass_does_not_leave_a_failing_job_on_th
         pm = create_user(
             s, email="pm@example.com", display_name="pm", roles=["pm"], password=PASSWORD
         )
-        create_user(
+        qa = create_user(
             s, email="qa@example.com", display_name="qa", roles=["qa_reviewer"], password=PASSWORD
         )
-        unit = Unit(code="RC-RERUN", label="r", pm_user_id=pm.id)
+        unit = Unit(code="RC-RERUN", label="r", pm_user_id=pm.id, qa_user_id=qa.id)
         s.add(unit)
         s.commit()
         unit_id, pm_email = unit.id, pm.email

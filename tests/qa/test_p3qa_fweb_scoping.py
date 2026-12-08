@@ -185,7 +185,7 @@ def test_pm_of_another_unit_cannot_rerun_qa(
     other = qa_make_user("pm")
     world = qa_support.make_qa_unit(qa_factory, code="U-QA-E", pm_user_id=owner.id)
     assert login(qa_client, other.email).status_code == 303
-    assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 403
+    assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 404
     assert login(qa_client, owner.email).status_code == 303
     assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 303
 
@@ -239,7 +239,7 @@ def test_task_and_line_of_other_unit_are_404(
         assert s.scalars(select(CostEntry)).all() == []
 
 
-def test_pm_of_another_unit_gets_403_on_tracking_posts(
+def test_pm_of_another_unit_gets_404_on_tracking_posts(
     qa_client: TestClient,
     qa_make_user: MakeUser,
     two_live_units: tuple[User, dict[str, str], dict[str, str]],
@@ -254,7 +254,7 @@ def test_pm_of_another_unit_gets_403_on_tracking_posts(
         (f"/units/{unit}/complete", {}),
         (f"/units/{unit}/changes", {}),
     ]:
-        assert post(qa_client, path, data).status_code == 403, path
+        assert post(qa_client, path, data).status_code == 404, path
 
 
 @pytest.mark.parametrize("amount", ["", "-5", "abc", "1,000", "1e3", "0", "10.001"])

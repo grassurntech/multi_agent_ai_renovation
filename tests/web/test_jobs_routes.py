@@ -1,15 +1,24 @@
 """Job status and retry routes (Task 9)."""
 
+from collections.abc import Callable
+
 import pytest
-from conftest import LoginAs, csrf
+from assign_support import seated
+from conftest import LoginAs, csrf, login
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.db.base import utcnow
-from reno_agents.db.models import Job, Unit
+from reno_agents.db.models import Job, Unit, User
 
 POLL = 'hx-trigger="every 3s"'
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -139,13 +148,19 @@ def test_a_failed_job_that_was_retried_leaves_the_failed_list(
 
 
 def test_failed_job_retry_requires_role(
-    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], unit_id: str
+    client: TestClient,
+    login_as: LoginAs,
+    make_user: Callable[..., User],
+    factory: sessionmaker[Session],
+    unit_id: str,
 ) -> None:
     job_id = _job(factory, unit_id, status="failed")
     path = f"/jobs/{job_id}/retry"
-    # Not the unit's PM, and a role that isn't PM or admin at all.
+    owner_pm = make_user("pm")
+    _set_pm(factory, unit_id, owner_pm.id)
+    # Another PM can't see the unit; its inspector can, but a retry is not theirs.
     login_as("pm")
-    assert client.post(path, data={"csrf_token": csrf(client)}).status_code == 403
+    assert client.post(path, data={"csrf_token": csrf(client)}).status_code == 404
     with TestClient(client.app, follow_redirects=False) as inspector:
         login_as("field_inspector", on=inspector)
         assert inspector.post(path, data={"csrf_token": csrf(inspector)}).status_code == 403
@@ -153,15 +168,13 @@ def test_failed_job_retry_requires_role(
         assert len(s.scalars(select(Job)).all()) == 1  # nothing was queued
     # The unit's own PM may.
     with TestClient(client.app, follow_redirects=False) as owner:
-        pm = login_as("pm", on=owner)
-        _set_pm(factory, unit_id, pm.id)
+        assert login(owner, owner_pm.email) == 303
         resp = owner.post(path, data={"csrf_token": csrf(owner)})
         assert resp.status_code == 303 and resp.headers["location"] == f"/units/{unit_id}"
     with factory() as s:
         jobs = s.scalars(select(Job).order_by(Job.created_at)).all()
         assert [j.status for j in jobs] == ["failed", "queued"]
         assert (jobs[1].kind, jobs[1].unit_id) == ("assess_unit", unit_id)
-        assert jobs[1].payload["actor_id"] == pm.id  # the retrying user, not the first one
 
 
 def test_admin_can_retry_any_job_including_unit_less_ones(

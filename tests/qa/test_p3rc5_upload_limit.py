@@ -195,7 +195,12 @@ def test_control_threads_never_break_the_limit_or_refuse_a_stored_file(
 def _client(r: Rig) -> tuple[TestClient, str]:
     factory = make_session_factory(r.engine)  # the web app's default: BEGIN IMMEDIATE
     with factory() as s:
-        create_user(s, email="pm@example.com", display_name="pm", roles=["pm"], password=PASSWORD)
+        pm = create_user(
+            s, email="pm@example.com", display_name="pm", roles=["pm"], password=PASSWORD
+        )
+        unit = s.get(Unit, r.unit_id)
+        assert unit is not None
+        unit.pm_user_id = pm.id
         s.commit()
     client = TestClient(create_app(r.settings, factory, r.store), follow_redirects=False)
 

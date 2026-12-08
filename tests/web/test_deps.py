@@ -18,6 +18,7 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
+from reno_agents.services.users import create_user
 from reno_agents.web.deps import has_role, owned, unit_for
 
 
@@ -40,10 +41,19 @@ def _line(s: Session, unit: Unit) -> ScopeLine:
 
 def test_unit_for(session: Session) -> None:
     u = _unit(session, "U-1")
-    assert unit_for(u.id, session) is u
-    with pytest.raises(HTTPException) as exc:
-        unit_for("missing", session)
-    assert exc.value.status_code == 404
+    pm, other = (
+        create_user(
+            session, email=f"{name}@example.com", display_name=name, roles=["pm"], password=None
+        )
+        for name in ("mine", "theirs")
+    )
+    u.pm_user_id = pm.id
+    session.flush()
+    assert unit_for(u.id, pm, session) is u
+    for unit_id, user in (("missing", pm), (u.id, other)):
+        with pytest.raises(HTTPException) as exc:
+            unit_for(unit_id, user, session)
+        assert (exc.value.status_code, exc.value.detail) == (404, "Not found")
 
 
 def test_owned_direct_and_through_joins(session: Session) -> None:

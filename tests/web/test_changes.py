@@ -7,6 +7,7 @@ over the approval threshold or the cumulative limit waits for the asset manager.
 from collections.abc import Callable
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from plan_support import post_form
@@ -19,6 +20,12 @@ from reno_agents.db.models import Approval, ScopeLine, Unit, User
 
 pytestmark = pytest.mark.usefixtures("pin_tracking_today")
 _ = pin_tracking_today
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -241,12 +248,18 @@ def test_change_request_by_a_non_pm_is_403_on_form_and_post(
 ) -> None:
     owner = make_user("pm")
     planned = in_progress_unit(factory, web_settings, pm_id=owner.id)
-    for roles in (("field_inspector",), ("asset_manager",), ("pm",)):
+    for roles, status in (
+        (("field_inspector",), 403),
+        (("asset_manager",), 403),
+        (("pm",), 404),  # another PM's unit looks like no unit
+        (("pm", "admin"), 403),
+    ):
         c = TestClient(client.app, follow_redirects=False)
         with c:
             login_as(*roles, on=c)
-            assert c.get(f"/units/{planned.unit_id}/changes/new").status_code == 403, roles
-            assert post_form(c, f"/units/{planned.unit_id}/changes", _form()).status_code == 403
+            assert c.get(f"/units/{planned.unit_id}/changes/new").status_code == status, roles
+            resp = post_form(c, f"/units/{planned.unit_id}/changes", _form())
+            assert resp.status_code == status, roles
     assert _approvals(factory, planned.unit_id) == []
 
 

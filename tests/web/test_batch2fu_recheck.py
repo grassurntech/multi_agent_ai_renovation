@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -11,6 +12,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from reno_agents.db.models import Activity, Unit
 
 OLD = "cabinets stay"
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.mark.parametrize(

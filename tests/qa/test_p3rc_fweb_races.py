@@ -105,7 +105,9 @@ def _draft_with_before(env: Env, pm_id: str | None = None) -> str:
             )
         )  # fmt: skip
         s.commit()
-        return unit.id
+        made = unit.id
+    env.seat()
+    return made
 
 
 def test_assess_clicked_twice_queues_one_job_and_logs_once(env: Env) -> None:
@@ -157,7 +159,9 @@ def _assessed_with_issues(env: Env, n: int = 1) -> tuple[str, list[str]]:
         ]  # fmt: skip
         s.add_all(rows)
         s.commit()
-        return unit.id, [r.id for r in rows]
+        made = unit.id, [r.id for r in rows]
+    env.seat()
+    return made
 
 
 @pytest.mark.parametrize("round_", range(ROUNDS))
@@ -234,7 +238,9 @@ def test_two_adds_at_199_live_issues_leave_exactly_the_limit(env: Env) -> None:
 
 
 def _planned(env: Env, pm: User) -> PlannedUnit:
-    return make_planned_unit(env.factory, env.settings, pm_user_id=pm.id, code="RACE-PL")
+    made = make_planned_unit(env.factory, env.settings, pm_user_id=pm.id, code="RACE-PL")
+    env.seat()
+    return made
 
 
 def test_plan_submit_from_two_tabs_applies_once(env: Env) -> None:
@@ -313,7 +319,9 @@ def _approved_unit_with_po(env: Env, pm: User) -> tuple[PlannedUnit, str]:
             select(PurchaseOrder).where(PurchaseOrder.unit_id == planned.unit_id)
         ).first()
         assert po is not None
-        return planned, po.id
+        made = planned, po.id
+    env.seat()
+    return made
 
 
 def test_sign_po_in_two_tabs_signs_once_and_delivery_dates_do_not_500(env: Env) -> None:
@@ -366,7 +374,9 @@ def test_start_clicked_twice_on_an_approved_unit_without_po(env: Env) -> None:
 
 
 def _running(env: Env, pm: User) -> PlannedUnit:
-    return in_progress_unit(env.factory, env.settings, pm_id=pm.id, code="RACE-IP")
+    made = in_progress_unit(env.factory, env.settings, pm_id=pm.id, code="RACE-IP")
+    env.seat()
+    return made
 
 
 def test_two_tasks_done_at_once_keep_their_line_state_coherent(env: Env) -> None:
@@ -514,17 +524,19 @@ def _qa_unit(env: Env, pm: User) -> tuple[str, str]:
         s.commit()
         unit_id = unit.id
     world = seed_qa(env.factory, unit_id, pm_user_id=pm.id)
-    return unit_id, world.report_id
+    made = unit_id, world.report_id
+    env.seat()
+    return made
 
 
 NOTE = "Dishwasher was never in scope; accepted."
 
 
-def test_pass_and_fail_by_two_reviewers_at_once_one_decision(env: Env) -> None:
+def test_pass_and_fail_from_two_tabs_at_once_one_decision(env: Env) -> None:
     pm = env.user("pm")
-    q1, q2 = env.user("qa_reviewer"), env.user("qa_reviewer")
+    reviewer = env.user("qa_reviewer")
     unit_id, report_id = _qa_unit(env, pm)
-    b1, b2 = env.browser(q1), env.browser(q2)
+    b1, b2 = env.browser(reviewer), env.browser(reviewer)
     t1, t2 = b1.token(), b2.token()
     results = race(
         [

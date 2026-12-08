@@ -101,11 +101,7 @@ def upload_page(
     s: Session = DB,
 ) -> Response:
     """Step 1: pick the unit. Step 2 (``?unit_id=``): the upload form for that unit."""
-    unit = None
-    if unit_id:
-        unit = s.get(Unit, unit_id)
-        if unit is None:
-            raise HTTPException(status_code=404, detail="Not found")
+    unit = unit_for(unit_id, user, s) if unit_id else None
     units = list(s.scalars(select(Unit).order_by(Unit.code).limit(LIST_LIMIT)))
     settings = request.app.state.settings
     return render(

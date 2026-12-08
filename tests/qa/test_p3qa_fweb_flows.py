@@ -277,7 +277,7 @@ def test_other_pm_cannot_submit_or_sign(
         owner_tokens = _tokens(c, world["unit"])
         assert login(c, other.email).status_code == 303
         assert 'name="stage_seen"' not in c.get(f"/units/{world['unit']}/plan").text
-        assert _submit(c, world, "100", **owner_tokens).status_code == 403
+        assert _submit(c, world, "100", **owner_tokens).status_code == 404
         assert login(c, owner.email).status_code == 303
         assert _submit(c, world, "100").status_code == 303
         assert _stage(qa_factory, world["unit"]) == "approved"
@@ -288,7 +288,7 @@ def test_other_pm_cannot_submit_or_sign(
         assert login(c, other.email).status_code == 303
         assert "Purchase orders to sign" in c.get("/approvals").text
         assert po.id not in c.get("/approvals").text  # another PM's PO isn't listed
-        assert post(c, f"/units/{world['unit']}/pos/{po.id}/sign").status_code == 403
+        assert post(c, f"/units/{world['unit']}/pos/{po.id}/sign").status_code == 404
         assert login(c, owner.email).status_code == 303
         assert po.id in c.get("/approvals").text
         assert post(c, f"/units/{world['unit']}/pos/{po.id}/sign").status_code == 303

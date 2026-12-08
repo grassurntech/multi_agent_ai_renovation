@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from pdf_text import pdf_text
@@ -28,6 +29,12 @@ from reno_agents.web.bundle import (
 from reno_agents.web.pdf import QaPdfLine, QaPdfReport, qa_report_pdf
 
 TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def _report(**over: object) -> QaPdfReport:

@@ -258,8 +258,8 @@ def test_pm_cannot_retry_another_pms_or_a_unitless_job(fenv: Env) -> None:
         s.commit()
         ids = (theirs.id, unitless.id)
     c, tok = client_for(fenv, pm2.email)
-    for job_id in ids:
-        assert c.post(f"/jobs/{job_id}/retry", data={"csrf_token": tok}).status_code == 403
+    for job_id, status in zip(ids, (404, 403), strict=True):  # not their unit; not their job
+        assert c.post(f"/jobs/{job_id}/retry", data={"csrf_token": tok}).status_code == status
     with fenv.factory() as s:
         queued = s.scalar(select(func.count()).select_from(Job).where(Job.status == "queued"))
     assert (queued or 0) == 0

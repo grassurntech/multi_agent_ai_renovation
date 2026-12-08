@@ -28,6 +28,7 @@ from test_p3qa_aauth_support import (
     _load,
     csrf,
     login,
+    put,
     settings_for,
 )
 
@@ -104,16 +105,17 @@ def _both(calls: list[Callable[[], int]]) -> list[int]:
     return results
 
 
-def test_two_reviewers_deciding_at_once_one_wins(
+def test_deciding_from_two_tabs_at_once_one_wins(
     file_env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import reno_agents.services.qa_review as qa_service
 
     env = file_env
     pm = env.user("pm")
-    r1, r2 = env.user("qa_reviewer"), env.user("qa_reviewer")
+    reviewer = env.user("qa_reviewer")
     world = qa_support.make_qa_unit(env.factory, pm_user_id=pm.id)
-    c1, c2 = _signed_in_client(env, r1.email), _signed_in_client(env, r2.email)
+    put(env.factory, world.unit_id, qa=reviewer)
+    c1, c2 = _signed_in_client(env, reviewer.email), _signed_in_client(env, reviewer.email)
     t1, t2 = csrf(c1), csrf(c2)
     _gate(monkeypatch, qa_service, "apply_event")
 
@@ -169,9 +171,10 @@ def test_sequential_double_submit_is_one_effect(file_env: Env) -> None:
     """Control: the same double decide, one after the other, is one win and one 409."""
     env = file_env
     pm = env.user("pm")
-    r1, r2 = env.user("qa_reviewer"), env.user("qa_reviewer")
+    reviewer = env.user("qa_reviewer")
     world = qa_support.make_qa_unit(env.factory, pm_user_id=pm.id)
-    c1, c2 = _signed_in_client(env, r1.email), _signed_in_client(env, r2.email)
+    put(env.factory, world.unit_id, qa=reviewer)
+    c1, c2 = _signed_in_client(env, reviewer.email), _signed_in_client(env, reviewer.email)
     data = {"report_id": world.report_id, "note": "reviewed carefully"}
     first = c1.post(f"/units/{world.unit_id}/qa/decide",
                     data={**data, "decision": "pass", "csrf_token": csrf(c1)})  # fmt: skip

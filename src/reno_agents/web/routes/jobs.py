@@ -14,6 +14,7 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.db.models import Job, Unit, User
 from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.jobs.queue import UNFINISHED, enqueue
+from reno_agents.services.access import can_see
 from reno_agents.services.activity import log_activity
 from reno_agents.web.deps import DB, has_role, require_roles, return_path, unit_for
 from reno_agents.web.templating import is_htmx, render
@@ -150,6 +151,8 @@ def retry(
     if job is None:
         raise HTTPException(status_code=404, detail="Not found")
     unit = s.get(Unit, job.unit_id) if job.unit_id else None
+    if unit is not None and not can_see(s, user, unit.id):
+        raise HTTPException(status_code=404, detail="Not found")
     if not _can_retry(user, unit):
         raise PermissionError("not this unit's PM")
     if job.status != "failed":

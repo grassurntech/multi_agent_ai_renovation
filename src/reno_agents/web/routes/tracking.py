@@ -386,7 +386,7 @@ def tracking_page(
     user: User = Depends(require_roles(*VIEW_ROLES)),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     settings: Settings = request.app.state.settings
     return render(request, "tracking/page.html", page_context(s, unit, user, settings, notice))
 
@@ -404,7 +404,7 @@ def task_status(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     lock_unit(s, unit)  # first, so the task read below is the one the last request left
     task = owned(s, Task, task_id, unit.id)
@@ -456,7 +456,7 @@ def line_cost(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     cost = parse_money(amount, field="amount")
     lock_unit(s, unit)  # before the line is read, so its status is current
@@ -490,7 +490,7 @@ def invoice(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     lock_unit(s, unit)  # the service's "already recorded" check is read-then-write
     invoice_total = parse_money(total, field="invoice total")
@@ -530,7 +530,7 @@ def installed(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     settings: Settings = request.app.state.settings
@@ -561,7 +561,7 @@ def link(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     settings: Settings = request.app.state.settings
@@ -587,7 +587,7 @@ def start(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     start_work(s, unit.id, pm_id=user.id)
     return done(unit.id, "started")
@@ -600,7 +600,7 @@ def complete(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     unit = lock_unit(s, unit)
     if unit.stage != Stage.IN_PROGRESS.value:  # a second click, or a stale tab: no second job

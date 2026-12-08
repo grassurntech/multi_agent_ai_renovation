@@ -73,8 +73,8 @@ def po_lines(s: Session, po: PurchaseOrder) -> list[PoPdfLine]:
     ]
 
 
-def _po_of(s: Session, unit_id: str, po_id: str) -> tuple[Unit, PurchaseOrder]:
-    unit = unit_for(unit_id, s)
+def _po_of(s: Session, user: User, unit_id: str, po_id: str) -> tuple[Unit, PurchaseOrder]:
+    unit = unit_for(unit_id, user, s)
     return unit, owned(s, PurchaseOrder, po_id, unit.id)
 
 
@@ -90,7 +90,7 @@ def po_page(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     settings: Settings = request.app.state.settings
     is_pm = has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
     live = Stage(unit.stage) in LIVE_STAGES
@@ -131,7 +131,7 @@ def po_pdf_file(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     settings: Settings = request.app.state.settings
     data = po_pdf(po, po_lines(s, po), unit, settings)
     name = po_number(po).replace(" ", "-").lower()
@@ -151,7 +151,7 @@ def sign(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     require_unit_pm(unit, user)
     if po.status != "draft":
         return error_response(request, 409, SIGNED_ALREADY)
@@ -170,7 +170,7 @@ def delivery(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     require_unit_pm(unit, user)
     if Stage(unit.stage) not in LIVE_STAGES:  # set_expected_delivery checks neither stage nor actor
         return error_response(request, 409, STAGE_CHANGED)

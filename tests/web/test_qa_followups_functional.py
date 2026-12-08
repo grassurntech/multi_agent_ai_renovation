@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
@@ -14,6 +15,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from upload_helpers import jpeg, post_upload
 
 from reno_agents.db.models import DailySummary, Job, Unit
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def _unit(factory: sessionmaker[Session], stage: str = "draft") -> str:

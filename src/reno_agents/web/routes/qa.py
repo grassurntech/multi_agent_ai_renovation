@@ -105,7 +105,7 @@ def decide(
     user: User = Depends(require_roles("qa_reviewer")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     if decision not in ("pass", "fail"):
         raise ValueError("choose pass or fail")
     settings: Settings = request.app.state.settings
@@ -129,13 +129,13 @@ def rerun(
     user: User = Depends(require_roles("qa_reviewer", "pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     request_qa_rerun(s, unit.id, actor_id=user.id)  # enqueues the job; the worker runs the model
     return RedirectResponse(f"/units/{unit.id}/qa", status_code=303)
 
 
-def _report_of(s: Session, unit_id: str, report_id: str) -> tuple[Unit, QaReport]:
-    unit = unit_for(unit_id, s)
+def _report_of(s: Session, user: User, unit_id: str, report_id: str) -> tuple[Unit, QaReport]:
+    unit = unit_for(unit_id, user, s)
     return unit, owned(s, QaReport, report_id, unit.id)
 
 
@@ -147,7 +147,7 @@ def report_pdf(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, report = _report_of(s, unit_id, report_id)
+    unit, report = _report_of(s, user, unit_id, report_id)
     settings: Settings = request.app.state.settings
     data = qa_report_pdf(report_view(s, unit, report, settings).pdf_report, unit, settings)
     return Response(
@@ -165,7 +165,7 @@ def bundle(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, report = _report_of(s, unit_id, report_id)
+    unit, report = _report_of(s, user, unit_id, report_id)
     settings: Settings = request.app.state.settings
     pdf = qa_report_pdf(report_view(s, unit, report, settings).pdf_report, unit, settings)
     scope, purchase_orders, media = bundle_rows(s, unit, report)

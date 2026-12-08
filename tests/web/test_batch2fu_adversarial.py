@@ -5,6 +5,7 @@ from datetime import date
 from urllib.parse import quote
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs, csrf
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,6 +18,12 @@ from reno_agents.db.models import Activity, DailySummary, Job, Media, Unit, User
 CANARY = "CANARY-7f3a"
 XSS = '"><script>alert(1)</script></textarea></summary></pre><img src=x onerror=alert(2)>{{7*7}}'
 OTHER_ROLES = ["asset_manager", "qa_reviewer", "leasing", "admin"]
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def _unit(factory: sessionmaker[Session], stage: str = "assessed", code: str = "U-ADV-1") -> str:
