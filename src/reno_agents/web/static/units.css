@@ -199,6 +199,7 @@
 
 /* The People box: one column on a phone, more as there is room. */
 .people { margin-bottom: var(--space-4); }
+.people h2 { font-size: var(--text-h3); font-weight: 500; }
 .people-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3) var(--space-4); }
 .people-rows .field { min-width: 0; align-items: flex-start; overflow-wrap: anywhere; }
 .people-title { font-size: var(--text-small); color: var(--gray-600); }
