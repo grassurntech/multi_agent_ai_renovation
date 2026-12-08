@@ -37,8 +37,8 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 - **Section jump links:** `.jump-nav`, outlined pill buttons with a 44 px tap height.
 - **Raised buttons (unit page, owner decision):** inside `.unit-page`, header actions are teal with a
   solid bottom edge and shadow (the one waiting on the user is black on a teal edge), section links
-  (and a job's Retry) are white on a teal edge and squared off; all press flat on click, with a still
-  click area. Tags and badges stay flat.
+  (and a job's Retry) are white on a teal edge and squared off; all press flat on click, with a click
+  area that reaches 6 px past the button so the slide drops no clicks. Tags and badges stay flat.
 - **Needs a price:** an included line without a required estimate gets a `--danger` outline in CSS
   (`:has()`, no script); the total box links to each one, which is the accessible cue.
 - **Card:** `.card`, gray-50 with 24 px padding; `.card-link` adds the hover lift.

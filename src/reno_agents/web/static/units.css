@@ -129,6 +129,8 @@
    edge is not lost. */
 .unit-page .unit-links .btn, .unit-page .jump-nav a, .unit-page .job-status .btn { position: relative; }
 .unit-page .unit-links .btn::after, .unit-page .jump-nav a::after, .unit-page .job-status .btn::after { content: ""; position: absolute; inset: -6px 0; }
+/* Retry re-runs a job: keep that reach off the text above and below it. */
+.unit-page .job-status .btn { margin-block: var(--space-2); }
 .unit-page .unit-links .btn {
   min-height: 44px;
   border: 1px solid var(--teal-deep);

@@ -63,8 +63,8 @@ def test_every_raised_button_rule_is_scoped_to_the_unit_page() -> None:
             assert selector.strip().startswith(".unit-page "), selector.strip()
 
 
-def test_the_click_area_does_not_move_with_the_button() -> None:
-    """A button that slides on press would drop clicks near its top or bottom edge."""
+def test_the_click_area_reaches_past_the_button() -> None:
+    """A button slides on press, so without the margin clicks near its edges are dropped."""
     css = (STATIC / "units.css").read_text(encoding="utf-8")
     rule = re.search(r"(?m)^([^{}\n]*::after[^{}\n]*) \{([^}]*)\}", css)
     assert rule, "no ::after hit area"
@@ -78,3 +78,16 @@ def test_the_job_retry_button_is_raised_too() -> None:
     css = (STATIC / "units.css").read_text(encoding="utf-8")
     for state in ("", ":hover", ":active"):
         assert re.search(rf"(?m)^[^{{}}\n]*\.unit-page \.job-status \.btn{state}[ ,]", css), state
+    # The raised look itself, not only some rule naming the button.
+    raised = (
+        r"\.unit-page \.job-status \.btn,\n\.unit-page \.jump-nav a \{[^}]*0 3px 0 var\(--teal-"
+    )
+    assert re.search(raised, css)
+
+
+def test_the_retry_click_area_stays_off_the_text_around_it() -> None:
+    """Retry re-runs a paid job, so its enlarged click area must not cover its neighbours."""
+    css = (STATIC / "units.css").read_text(encoding="utf-8")
+    assert re.search(
+        r"(?m)^\.unit-page \.job-status \.btn \{ margin-block: var\(--space-2\); \}", css
+    )
