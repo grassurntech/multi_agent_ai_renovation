@@ -66,6 +66,8 @@ class Unit(Base):
         JSON, default=list, server_default=text("'[]'")
     )
     ignore_rooms: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
+    # The same, in a person's words (migration 0005). Sent to the Assessor as one line of data.
+    ignore_note: Mapped[str] = mapped_column(default="", server_default=text("''"))
 
 
 class StageEvent(Base):

@@ -29,6 +29,7 @@ from reno_agents.services.assessment import (
     CATEGORIES,
     EDITABLE_STAGES,
     IGNORE_STAGES,
+    MAX_IGNORE_NOTE_CHARS,
     MAX_NOTE_CHARS,
     QUANTITY_UNITS,
     IssueEditBlocked,
@@ -214,6 +215,8 @@ def ignore_context(unit: Unit) -> dict[str, object]:
     return {
         "categories": sorted(unit.ignore_categories),
         "rooms": [r for r in ROOMS if r in unit.ignore_rooms],
+        "note": unit.ignore_note,
+        "note_max": MAX_IGNORE_NOTE_CHARS,
         "editable": Stage(unit.stage) in IGNORE_STAGES,
         "all_categories": sorted(CATEGORIES),
         "all_rooms": ROOMS,
@@ -456,11 +459,12 @@ def ignore(
     unit: Unit = Depends(unit_for),
     category: list[str] = Form(default=[], max_length=50),
     room: list[str] = Form(default=[], max_length=50),
+    note: str = Form(default="", max_length=4 * MAX_IGNORE_NOTE_CHARS),  # line breaks, spaces
     s: Session = DB,
 ) -> Response:
     """Set what is not being renovated. Applied by the next assessor run."""
     try:
-        set_ignore_list(s, unit.id, actor_id=user.id, categories=category, rooms=room)
+        set_ignore_list(s, unit.id, actor_id=user.id, categories=category, rooms=room, note=note)
     except IssueEditBlocked as exc:
         raise _blocked(exc) from exc
     log_activity(
@@ -468,7 +472,8 @@ def ignore(
         unit.id,
         actor_id=user.id,
         action="ignore_list_changed",
-        detail={"categories": unit.ignore_categories, "rooms": unit.ignore_rooms},
+        detail={"categories": unit.ignore_categories, "rooms": unit.ignore_rooms}
+        | ({"note": unit.ignore_note} if unit.ignore_note else {}),
     )
     back = return_path(request)
     return RedirectResponse(back if back != "/" else f"/units/{unit.id}/issues", status_code=303)

@@ -63,6 +63,7 @@
 .ignore-list, .left-out { margin: var(--space-4) 0; }
 /* list-item keeps the browser's arrow: it is what says these open. */
 .ignore-list > summary, .left-out > summary { cursor: pointer; font-weight: 500; display: list-item; min-height: 44px; padding-block: 10px; }
+.ignore-list > summary, .ignore-note { overflow-wrap: anywhere; }
 .left-out-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-3); }
 .left-out-list p { margin: 0; overflow-wrap: anywhere; }
 .left-out-list .small { font-size: var(--text-small); }

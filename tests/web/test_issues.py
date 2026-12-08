@@ -737,6 +737,53 @@ def test_ignore_form_on_upload_page_only_in_draft_or_assessed(
     assert "Not being renovated" not in client.get("/upload").text
 
 
+def _note_of(factory: sessionmaker[Session], unit_id: str) -> str:
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        return unit.ignore_note
+
+
+def test_ignore_form_saves_the_written_note_and_shows_it_escaped(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("field_inspector")
+    typed = "Cabinets stay\r\n</textarea><script>x()</script>"
+    assert _ignore_post(client, assessed, {"note": typed}).status_code == 303
+    assert _note_of(factory, assessed) == "Cabinets stay </textarea><script>x()</script>"
+    for url in (URL.format(unit=assessed), f"/upload?unit_id={assessed}"):
+        page = client.get(url).text
+        assert "Anything else not being renovated?" in page
+        assert "<script>x()</script>" not in page and "&lt;/textarea&gt;&lt;script&gt;" in page
+        assert 'maxlength="500"' in page
+    with factory() as s:
+        logged = s.scalars(select(Activity).where(Activity.action == "ignore_list_changed")).one()
+        assert logged.detail["note"] == _note_of(factory, assessed)
+    assert _ignore_post(client, assessed, {"note": ""}).status_code == 303
+    assert _note_of(factory, assessed) == ""
+
+
+def test_ignore_form_refuses_a_note_that_is_too_long(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], assessed: str
+) -> None:
+    login_as("pm")
+    assert _ignore_post(client, assessed, {"note": "x" * 501}).status_code == 422
+    assert _note_of(factory, assessed) == ""
+
+
+def test_the_note_is_shown_once_the_list_can_no_longer_be_changed(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = _make_unit(factory, Stage.PLANNED.value)
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        unit.ignore_note = "Floors are staying"
+        s.commit()
+    login_as("pm")
+    assert "Not being renovated: Floors are staying" in client.get(URL.format(unit=unit_id)).text
+
+
 # --- boxes on cards and the photo picker on Add issue -----------------------------------------
 
 

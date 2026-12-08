@@ -16,10 +16,12 @@ as evidence (so an edited room doesn't hide it) or, for a kept issue with no evi
 room. A re-run so never brings back a problem a person edited or removed (TD-011), and a
 look-alike grouping can't suppress an unrelated finding.
 
-The unit's ignore list ("not being renovated") is applied here, in code, and is never sent to a
-model. A finding on it is stored as removed with reason ``ignore_list``, so it is shown as left out
-rather than vanishing; one with severity ``safety`` or ``system_level`` stays live and is tagged.
-Those rows are replaced on every run, so each run applies the list as it is then.
+The unit's ignore list ("not being renovated") is applied here, in code. Its categories and rooms
+are never sent to a model. Its written note is, as one line of data in the Assessor's message, and
+the model only marks what the note covers. A finding on the list is stored as removed with reason
+``ignore_list``, so it is shown as left out rather than vanishing; one with severity ``safety`` or
+``system_level`` stays live and is tagged. Those rows are replaced on every run, so each run applies
+the list as it is then.
 
 All model calls and media IO happen before the first write of this run. The one exception is
 the video frame cache, which ``media_parts`` writes in a SAVEPOINT; on SQLite (pysqlite emits no
@@ -44,6 +46,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from reno_agents.agents.assessor import (
+    STAFF_NOTE_LABEL,
     AssessorIssueOut,
     AssessorOutput,
     ConsolidationOutput,
@@ -70,6 +73,8 @@ from reno_agents.services.units import apply_event
 MAX_ROOM_CHARS = 60
 MAX_DESCRIPTION_CHARS = 500
 MAX_NOTE_CHARS = 200  # the note on an issue removed as "other"
+MAX_IGNORE_NOTE_CHARS = 500  # the written note on what is not being renovated
+NOTE_MATCH = "Covered by the written note"  # shown on a finding left out because of that note
 MAX_QUANTITY = Decimal("1000000")
 MAX_ISSUES_PER_BATCH = 100
 MAX_ISSUES_PER_UNIT = 200  # live issues; keeps the Planner request far below PLANNER_MAX_CHARS
@@ -131,6 +136,7 @@ class _Found:
     confidence: float
     evidence: list[_Evidence] = field(default_factory=list)
     kept_despite_ignore: bool = False
+    matches_note: bool = False
 
 
 # --- run ----------------------------------------------------------------------------------------
@@ -169,6 +175,9 @@ def run_assessment(
     model = settings.assessor_model
     groups = check_run_size(media, settings)  # a cost limit, checked before any media is read
     header = _unit_header(unit)
+    note = _clean(unit.ignore_note, MAX_IGNORE_NOTE_CHARS).replace("|", "/")  # read once
+    if note:
+        header += f"\n{STAFF_NOTE_LABEL}: {note}"
     ignore = _IgnoreList(frozenset(unit.ignore_categories), frozenset(unit.ignore_rooms))
     # One batch at a time: a batch's media is encoded, sent and released before the next is read.
     results = asyncio.run(_assess_batches(s, store, model, settings, header, groups))
@@ -177,6 +186,8 @@ def run_assessment(
     found: list[_Found] = []
     for n, batch, answer, sizes in results:
         found.extend(_reconcile(answer, batch, n, sizes=sizes, model=model))
+    for f in found:
+        f.matches_note = f.matches_note and bool(note)  # a mark means nothing without a note
 
     kept = _kept_issues(s, unit_id)
     # Limited apart, so findings that will be left out never take the place of wanted ones.
@@ -238,7 +249,7 @@ class _IgnoreList:
     rooms: frozenset[str]
 
     def covers(self, f: _Found) -> bool:
-        return f.category in self.categories or f.room in self.rooms
+        return f.category in self.categories or f.room in self.rooms or f.matches_note
 
     def leaves_out(self, f: _Found) -> bool:
         """On the list and not serious enough to be reported anyway."""
@@ -252,11 +263,13 @@ def set_ignore_list(
     actor_id: str,
     categories: Sequence[str],
     rooms: Sequence[str],
+    note: str = "",
 ) -> None:
     """Set what is not being renovated in this unit; the next run applies it.
 
-    Only values from the fixed category and room lists. ``IssueEditBlocked`` once the unit is
-    past the stages an Assessor run is allowed in.
+    Categories and rooms only from the fixed lists. ``note`` is a person's own words, kept on
+    one line; empty clears it. ``IssueEditBlocked`` once the unit is past the stages an Assessor
+    run is allowed in.
     """
     unit = lock_unit(s, unit_id)
     if unit.stage not in IGNORE_STAGES:
@@ -271,8 +284,12 @@ def set_ignore_list(
     for value in rooms:
         if value not in ROOMS:
             raise ValueError(f"unknown room {value[:40]!r}")
+    text = _one_line(note)
+    if len(text) > MAX_IGNORE_NOTE_CHARS:
+        raise ValueError(f"the note is longer than {MAX_IGNORE_NOTE_CHARS} characters")
     unit.ignore_categories = sorted(set(categories))
     unit.ignore_rooms = sorted(set(rooms))
+    unit.ignore_note = text
     s.flush()
 
 
@@ -417,6 +434,7 @@ def _reconcile(
                 quantity_unit=unit,
                 confidence=float(raw.confidence),
                 evidence=evidence,
+                matches_note=raw.matches_note,
             )
         )
     return kept
@@ -685,6 +703,7 @@ def _combine(members: list[_Found]) -> _Found:
         quantity_unit=qty_source.quantity_unit,
         confidence=max(f.confidence for f in members),
         evidence=evidence[:MAX_EVIDENCE_PER_ISSUE],
+        matches_note=all(f.matches_note for f in members),  # one unmarked finding keeps it live
     )
 
 
@@ -759,7 +778,13 @@ def _insert(
 
     live = [row(f) for f in found]
     left_out = [
-        row(f, removed=True, removed_reason=RemovalReason.IGNORE_LIST.value, removed_at=now)
+        row(
+            f,
+            removed=True,
+            removed_reason=RemovalReason.IGNORE_LIST.value,
+            removed_note=NOTE_MATCH if f.matches_note else None,
+            removed_at=now,
+        )
         for f in ignored
     ]
     s.add_all([*live, *left_out])

@@ -346,6 +346,7 @@ Unique: (kind) where (active)
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 | `ignore_categories` | `JSON()` | no |  |
 | `ignore_rooms` | `JSON()` | no |  |
+| `ignore_note` | `String()` | no |  |
 
 Unique: (code)
 

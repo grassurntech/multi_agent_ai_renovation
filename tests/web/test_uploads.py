@@ -148,9 +148,7 @@ def test_the_no_js_result_page_offers_assess_the_unit(
     client: TestClient, login_as: LoginAs, unit_id: str
 ) -> None:
     login_as("field_inspector")
-    nothing = post_upload(
-        client, unit_id, [("notes.txt", b"hello")], csrf=csrf(client), htmx=False
-    )
+    nothing = post_upload(client, unit_id, [("notes.txt", b"hello")], csrf=csrf(client), htmx=False)
     assert "Assess the unit" not in nothing.text
     stored = post_upload(client, unit_id, [("a.jpg", jpeg(1))], csrf=csrf(client), htmx=False)
     assert f'action="/units/{unit_id}/assess"' in stored.text
