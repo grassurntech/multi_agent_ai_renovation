@@ -93,7 +93,7 @@ from reno_agents.media.adapter import media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
-from reno_agents.services.activity import log_activity
+from reno_agents.services.activity import PEOPLE_CHANGED, log_activity
 from reno_agents.services.coordination import DEFAULT_TRADE, MIN_TASK_HOURS, QA_JOB_KIND
 from reno_agents.services.planning import PM_ROLE, clean_text
 from reno_agents.services.units import apply_event
@@ -912,6 +912,18 @@ def acted_as_pm(s: Session, unit_id: str) -> set[str]:
         )
     )
     return {a for a in actors if a is not None}
+
+
+def barred_reviewers(s: Session, unit: Unit) -> set[str]:
+    """Who may not review this unit: its PM, every former PM the audit log names, and anyone who
+    acted as its PM."""
+    changes = s.scalars(
+        select(Activity.detail).where(
+            Activity.unit_id == unit.id, Activity.action == PEOPLE_CHANGED
+        )
+    )
+    former = {d.get("from_id") for d in changes if isinstance(d, dict) and d.get("slot") == "pm"}
+    return {i for i in (unit.pm_user_id, *former) if i} | acted_as_pm(s, unit.id)
 
 
 def _plan_rework(

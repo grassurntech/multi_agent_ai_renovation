@@ -11,7 +11,7 @@ Sorting is done in Python (TD-008: SQLite orders Decimal columns as text).
 """
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -43,6 +43,8 @@ from reno_agents.db.models import (
 )
 from reno_agents.jobs.queue import UNFINISHED
 from reno_agents.media.intake import ROOMS
+from reno_agents.services.activity import PEOPLE_CHANGED
+from reno_agents.services.assignment import SLOTS
 from reno_agents.services.daily import unit_projection
 from reno_agents.timeutil import local_today
 
@@ -617,6 +619,16 @@ def detail_text(detail: Any) -> str | None:
     return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
 
 
+def _people_text(detail: Any, names: Mapping[str, str]) -> str | None:
+    """``Field inspector: Not assigned → Name``: names, never ids."""
+    if not isinstance(detail, dict) or detail.get("slot") not in SLOTS:
+        return None
+    before, after = (
+        names.get(str(detail.get(key)), "Not assigned") for key in ("from_id", "to_id")
+    )
+    return f"{SLOTS[detail['slot']].title}: {before} → {after}"
+
+
 def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[str, Any]:
     # Newest first, and no more than the page shows: a long-lived unit has many rows.
     events = list(
@@ -635,7 +647,13 @@ def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
             .limit(AUDIT_LIMIT)
         )
     )
-    names = user_names(s, [e.actor_user_id for e in events] + [a.actor_user_id for a in acts])
+    people = [a.detail for a in acts if a.action == PEOPLE_CHANGED and isinstance(a.detail, dict)]
+    names = user_names(
+        s,
+        [e.actor_user_id for e in events]
+        + [a.actor_user_id for a in acts]
+        + [d.get(key) for d in people for key in ("from_id", "to_id")],
+    )
     merged: list[tuple[datetime, str, AuditEntry]] = []
     for e in events:
         merged.append(
@@ -659,8 +677,10 @@ def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
                 AuditEntry(
                     stamp(a.at, settings),
                     "action",
-                    a.action,
-                    detail_text(a.detail),
+                    "People changed" if a.action == PEOPLE_CHANGED else a.action,
+                    _people_text(a.detail, names)
+                    if a.action == PEOPLE_CHANGED
+                    else detail_text(a.detail),
                     names.get(a.actor_user_id) if a.actor_user_id else None,
                 ),
             )
