@@ -10,7 +10,7 @@ is: the templates escape it, and nothing here marks anything safe.
 Sorting is done in Python (TD-008: SQLite orders Decimal columns as text).
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -197,7 +197,14 @@ def people_context(s: Session, unit: Unit, viewer: User) -> list[PersonRow]:
             if current is not None and current not in offered:
                 offered.append(current)
             offered.sort(key=lambda u: (u.display_name.casefold(), u.id))
-            choices = [(u.id, u.display_name) for u in offered]
+            names = Counter(u.display_name.casefold() for u in offered)
+            choices = [
+                # Two people with one name could not be told apart: add the address.
+                (u.id, f"{u.display_name} ({u.email})")
+                if names[u.display_name.casefold()] > 1
+                else (u.id, u.display_name)
+                for u in offered
+            ]
         note = None
         if current is not None and not current.active:
             note = "no longer active"

@@ -632,10 +632,13 @@ def _latest_baseline(s: Session, unit_id: str) -> Baseline | None:
 
 def _count(s: Session, model: Any, condition: Any, only: Sequence[str] | None = None) -> int:
     """Rows matching ``condition``; with ``only``, those of these units."""
-    query = select(func.count()).select_from(model).where(condition)
-    if only is not None:
-        query = query.where(model.unit_id.in_(only))
-    return int(s.scalar(query) or 0)
+    if only is None:
+        return int(s.scalar(select(func.count()).select_from(model).where(condition)) or 0)
+    # Filtered here: one SQL variable per unit would run out on a large portfolio.
+    wanted = set(only)
+    return sum(
+        1 for unit_id in s.scalars(select(model.unit_id).where(condition)) if unit_id in wanted
+    )
 
 
 def _code(code: str) -> str:

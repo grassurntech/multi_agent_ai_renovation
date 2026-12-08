@@ -261,3 +261,17 @@ def test_names_are_escaped(
     put(factory, unit_id, inspector=hostile)
     box = _box(client, unit_id)
     assert "<script>alert" not in box and "&lt;script&gt;" in box
+
+
+def test_people_who_share_a_name_are_told_apart_by_email(
+    client: TestClient, login_as: LoginAs, make_user: MakeUser, factory: Factory, unit_id: str
+) -> None:
+    first, second = make_user("field_inspector"), make_user("field_inspector")
+    other = make_user("field_inspector")
+    _edit_user(factory, first, display_name="Sam Field")
+    _edit_user(factory, second, display_name="sam field")
+    login_as("admin")
+    offered = _options(_box(client, unit_id), "inspector")
+    assert offered[first.id] == f"Sam Field ({first.email})"
+    assert offered[second.id] == f"sam field ({second.email})"
+    assert offered[other.id] == other.display_name  # no address where the name is enough
