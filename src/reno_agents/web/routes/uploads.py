@@ -30,7 +30,7 @@ from starlette.responses import Response
 
 from reno_agents.config import Settings, get_settings
 from reno_agents.db.base import LAZY, SQLITE_BEGIN
-from reno_agents.db.models import Unit, User
+from reno_agents.db.models import Media, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.intake import ROOMS, ingest_path
@@ -56,6 +56,7 @@ _PHASE_BY_STAGE = {Stage.IN_PROGRESS.value: "progress"}
 # is answered by adding photos and re-running QA, and a failed review sends the unit back to
 # ``in_progress`` for rework (new after photos).
 CLOSED_STAGES = frozenset({Stage.READY_TO_LEASE.value})
+ASSESS_STAGES = frozenset({Stage.DRAFT.value, Stage.ASSESSED.value})  # a run is allowed in these
 LIST_LIMIT = 500
 
 
@@ -82,6 +83,14 @@ class UploadRow:
     room: str | None
     phase: str
     media_id: str | None = None
+
+
+def _has_before(s: Session, unit_id: str) -> bool:
+    """Whether the Assessor has anything to look at."""
+    found = s.scalar(
+        select(Media.id).where(Media.unit_id == unit_id, Media.phase == "before").limit(1)
+    )
+    return found is not None
 
 
 @router.get("/upload")
@@ -113,6 +122,8 @@ def upload_page(
             "max_video_mb": settings.max_video_mb,
             "max_items": settings.max_items_per_upload,
             "ignore": ignore_context(unit) if unit else None,
+            "can_assess": unit is not None and unit.stage in ASSESS_STAGES,
+            "has_before": unit is not None and _has_before(s, unit.id),
         },
     )
 
@@ -286,4 +297,7 @@ async def upload_media(
     }
     name = "uploads/_rows.html" if is_htmx(request) else "uploads/result.html"
     context["unit"] = unit
+    if not is_htmx(request):  # the no-JS result page offers the next step
+        context["can_assess"] = unit.stage in ASSESS_STAGES
+        context["has_before"] = await run_in_threadpool(_has_before, s, unit_id)
     return render(request, name, context, status_code=_overall_status(rows))

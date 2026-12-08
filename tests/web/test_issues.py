@@ -339,6 +339,27 @@ def test_assess_over_htmx_returns_the_job_status(
     assert 'hx-trigger="every 3s"' in resp.text  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize(
+    ("then", "landing"),
+    [("issues", "/units/{id}/issues"), ("", "/units/{id}"), ("https://evil.test", "/units/{id}")],
+)
+def test_assess_can_open_the_issues_page_afterwards(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    no_model: None,
+    then: str,
+    landing: str,
+) -> None:
+    """The upload page's "Assess the unit". ``then`` is a fixed word, never a URL to follow."""
+    unit_id = _make_unit(factory, "draft")
+    _before_media(factory, unit_id)
+    login_as("field_inspector")
+    resp = _post(client, f"/units/{unit_id}/assess", {"then": then[:10]})
+    assert resp.status_code == 303  # type: ignore[attr-defined]
+    assert resp.headers["location"] == landing.format(id=unit_id)  # type: ignore[attr-defined]
+
+
 def test_assess_needs_before_media_and_a_stage_that_allows_it(
     client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], no_model: None
 ) -> None:

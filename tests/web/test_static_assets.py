@@ -122,3 +122,15 @@ def test_raised_buttons_stay_on_the_unit_page() -> None:
     shared = (STATIC / "app.css").read_text(encoding="utf-8")
     assert "unit-page" not in shared
     assert "border-radius: var(--radius-pill);" in _rule(shared, ".jump-nav a")
+
+
+def test_disclosure_summaries_keep_the_browser_arrow() -> None:
+    """``display: flex`` on a summary removes its arrow, so nothing says it opens."""
+    css = (STATIC / "uploads.css").read_text(encoding="utf-8")
+    for selector in (
+        ".ignore-list > summary, .left-out > summary",
+        ".issue-card details > summary",
+    ):
+        rule = _rule(css, selector)
+        assert "display: list-item;" in rule and "display: flex" not in rule, selector
+        assert "min-height: 44px;" in rule, selector  # still a full touch target

@@ -65,11 +65,14 @@
   <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
   <p id="upload-summary" class="upload-summary" role="status"></p>
   <div class="upload-actions">
+    {# The script shows one of these two at a time. Without it, both are always usable. #}
     <button class="btn btn-primary" type="submit" id="upload-send">Upload</button>
+    {% if can_assess %}<button class="btn btn-primary" type="submit" id="assess-send" form="assess-form"{% if not has_before %} hidden{% endif %}>Assess the unit</button>{% endif %}
     <button class="btn btn-ghost" type="button" id="upload-retry" hidden>Retry failed files</button>
     <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
   </div>
 </form>
+{% if can_assess %}{% include "uploads/_assess_form.html" %}{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

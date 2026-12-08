@@ -7,8 +7,10 @@
 <ul class="upload-list">
 {% include "uploads/_rows.html" %}
 </ul>
+{% if can_assess and has_before %}{% include "uploads/_assess_form.html" %}{% endif %}
 <p>
-  <a class="btn btn-primary" href="/upload?unit_id={{ unit.id }}">Upload more</a>
+  {% if can_assess and has_before %}<button class="btn btn-primary" type="submit" form="assess-form">Assess the unit</button>{% endif %}
+  <a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">Upload more</a>
   <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
 </p>
 {% endblock %}

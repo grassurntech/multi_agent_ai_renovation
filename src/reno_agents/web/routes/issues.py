@@ -501,15 +501,20 @@ def assess(
     request: Request,
     user: User = Depends(require_roles(*REVIEWERS)),
     unit: Unit = Depends(unit_for),
+    then: str = Form(default="", max_length=20),
     s: Session = DB,
 ) -> Response:
-    """Queue the assessor (also "re-run assessor"). Allowed in ``draft`` and ``assessed``."""
+    """Queue the assessor (also "re-run assessor"). Allowed in ``draft`` and ``assessed``.
+
+    ``then=issues`` (the upload page) opens the issues page instead of going back."""
     transition(Stage(unit.stage), Event.ASSESSOR_RUN)  # InvalidTransition → 409
     before = list(s.scalars(select(Media).where(Media.unit_id == unit.id, Media.phase == "before")))
     if not before:
         raise ValueError("Upload at least one 'before' photo or video first.")
     check_run_size(before, request.app.state.settings)  # too much for one run → 422 now
     _enqueue_once(s, "assess_unit", unit, user)
+    if then == "issues" and not is_htmx(request):
+        return RedirectResponse(f"/units/{unit.id}/issues", status_code=303)
     return _after_enqueue(request, s, unit, user)
 
 
