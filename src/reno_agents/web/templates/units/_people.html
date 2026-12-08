@@ -1,0 +1,32 @@
+{% set editable = people|selectattr("editable")|list %}
+<section class="card people" aria-labelledby="people-title">
+  <h2 id="people-title">People</h2>
+  {% if editable %}
+  <form method="post" action="/units/{{ unit.id }}/people">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% endif %}
+    <div class="people-rows">
+      {% for row in people %}
+      <div class="field">
+        {% if row.editable %}
+        <label for="people-{{ row.slot }}">{{ row.title }}</label>
+        <select id="people-{{ row.slot }}" name="{{ row.slot }}">
+          <option value=""{% if not row.current_id %} selected{% endif %}>Not assigned</option>
+          {% for uid, name in row.choices %}
+          <option value="{{ uid }}"{% if uid == row.current_id %} selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+        <input type="hidden" name="was_{{ row.slot }}" value="{{ row.current_id }}">
+        {% else %}
+        <span class="people-title">{{ row.title }}</span>
+        <span class="people-name">{{ row.current_name or row.empty_text }}</span>
+        {% endif %}
+        {% if row.note %}<span class="tag warn">{{ row.note }}</span>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  {% if editable %}
+    <button class="btn btn-ghost" type="submit">Save people</button>
+  </form>
+  {% endif %}
+</section>
