@@ -66,6 +66,29 @@ class Severity(StrEnum):
     SAFETY = "safety"
 
 
+class RemovalReason(StrEnum):
+    """Why an issue was removed."""
+
+    NOT_AN_ISSUE = "not_an_issue"
+    DUPLICATE = "duplicate"
+    NOT_UNIT = "not_unit"  # tenant belongings, a common area
+    OUT_OF_SCOPE = "out_of_scope"
+    ALREADY_FIXED = "already_fixed"
+    OTHER = "other"  # needs a note
+    IGNORE_LIST = "ignore_list"  # set by code only: the unit's ignore list left it out
+
+
+# The reasons a person may give, in the order the form shows them.
+HUMAN_REASONS: tuple[RemovalReason, ...] = (
+    RemovalReason.NOT_AN_ISSUE,
+    RemovalReason.DUPLICATE,
+    RemovalReason.NOT_UNIT,
+    RemovalReason.OUT_OF_SCOPE,
+    RemovalReason.ALREADY_FIXED,
+    RemovalReason.OTHER,
+)
+
+
 class LineVerdict(StrEnum):
     """QA judgement of one approved scope line, against the PM-recorded installed item."""
 

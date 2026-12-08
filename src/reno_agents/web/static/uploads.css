@@ -47,9 +47,26 @@
 .issue-grid { display: grid; gap: var(--space-3); }
 .issue-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); }
 .issue-evidence { margin: 0 0 var(--space-3); padding-left: var(--space-5); font-size: var(--text-small); }
-.issue-card details > summary { cursor: pointer; font-weight: 500; min-height: 44px; display: flex; align-items: center; }
+.issue-card details > summary { cursor: pointer; font-weight: 500; display: list-item; min-height: 44px; padding-block: 10px; }
 .unit-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0; }
 .unit-actions form { margin: 0; }
+
+/* Radio and checkbox groups: removal reasons, "Not being renovated" */
+.choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+.choices legend { font-weight: 600; font-size: var(--text-small); margin-bottom: var(--space-2); padding: 0; }
+.choice { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; font-weight: 400; }
+.choice input { flex: none; width: 20px; height: 20px; accent-color: var(--teal-dark); }
+.choices-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); column-gap: var(--space-3); }
+.choices-grid legend { grid-column: 1 / -1; }
+.remove-form { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--gray-200); }
+
+.ignore-list, .left-out { margin: var(--space-4) 0; }
+/* list-item keeps the browser's arrow: it is what says these open. */
+.ignore-list > summary, .left-out > summary { cursor: pointer; font-weight: 500; display: list-item; min-height: 44px; padding-block: 10px; }
+.ignore-list > summary, .ignore-note { overflow-wrap: anywhere; }
+.left-out-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-3); }
+.left-out-list p { margin: 0; overflow-wrap: anywhere; }
+.left-out-list .small { font-size: var(--text-small); }
 
 @media (min-width: 768px) {
   .issue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

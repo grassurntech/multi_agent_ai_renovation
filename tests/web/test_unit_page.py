@@ -515,3 +515,13 @@ def test_section_links_use_jump_nav(
     unit_id = add_unit(factory, "JN-1")
     login_as("pm")
     assert '<nav class="jump-nav"' in client.get(f"/units/{unit_id}").text
+
+
+def test_the_unit_page_scopes_its_raised_buttons(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    unit_id = add_unit(factory, "RB-1")
+    login_as("pm")
+    html = client.get(f"/units/{unit_id}").text
+    start = html.index('<div class="unit-page">')
+    assert start < html.index('<header class="unit-head">') < html.index('<nav class="jump-nav"')

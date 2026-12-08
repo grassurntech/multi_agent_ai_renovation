@@ -9,7 +9,7 @@
     {% else %}<span class="tag danger">Failed</span> Failed after {{ job.attempts }} attempt{{ "" if job.attempts == 1 else "s" }}
     {% endif %}
     {% if job.status == "failed" and can_retry and job.id in newest %}
-    <form method="post" action="/jobs/{{ job.id }}/retry" hx-post="/jobs/{{ job.id }}/retry" hx-target="#job-status" hx-swap="outerHTML">
+    <form method="post" action="/jobs/{{ job.id }}/retry" hx-post="/jobs/{{ job.id }}/retry" hx-target="#job-status" hx-swap="outerHTML"{% if job.kind == "assess_unit" %} data-assessor-run{% endif %}>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn btn-ghost btn-sm" type="submit">Retry</button>
     </form>

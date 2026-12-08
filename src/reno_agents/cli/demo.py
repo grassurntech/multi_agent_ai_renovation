@@ -36,7 +36,8 @@ FAKE_LABEL = "FAKE MODEL"
 # --- the fake model -----------------------------------------------------------------------------
 
 _MEDIA_LABEL = re.compile(
-    r"^MEDIA id=(?P<id>\S+) room=(?P<room>.+?) kind=(?P<kind>photo|video)(?: t=(?P<t>[0-9.]+)s)?$"
+    r"^MEDIA id=(?P<id>\S+) room=(?P<room>.+?) kind=(?P<kind>photo|video)"
+    r"(?: size=(?P<w>\d+)x(?P<h>\d+))?(?: t=(?P<t>[0-9.]+)s)?$"
 )
 # (category, description, severity, est_quantity, quantity_unit, confidence) per room kind.
 _Scenario = tuple[str, str, str, str | None, str | None, float]

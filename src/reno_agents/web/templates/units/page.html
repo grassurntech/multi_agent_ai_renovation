@@ -2,6 +2,7 @@
 {% block title %}{{ unit.code }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
 {% block content %}
+<div class="unit-page">
 <p class="crumbs"><a href="/">Portfolio</a></p>
 {% include "units/_header.html" %}
 <nav class="jump-nav" aria-label="Sections">
@@ -15,5 +16,6 @@
   {% for sec in sections %}
   {% include "units/_" ~ sec.name ~ ".html" %}
   {% endfor %}
+</div>
 </div>
 {% endblock %}

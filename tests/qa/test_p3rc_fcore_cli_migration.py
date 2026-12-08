@@ -1,5 +1,5 @@
 """P3 re-check, core: ``reno`` / ``reno-admin`` on migrated, old-revision and unmigrated databases,
-and migrations up/down/up (the head must still be 0003).
+and migrations up/down/up (one head, 0005 since the testing follow-ups).
 """
 
 import io
@@ -100,21 +100,21 @@ def _jpeg(path: Path, colour: tuple[int, int, int]) -> Path:
     return path
 
 
-def test_the_head_is_still_0003() -> None:
+def test_there_is_one_head_0005() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO / "alembic.ini")))
-    assert script.get_heads() == ["0003"]
+    assert script.get_heads() == ["0005"]
 
 
 def test_up_down_up_up_is_stable_and_keeps_the_head(settings: Settings) -> None:
     cfg = _cfg(settings)
     command.upgrade(cfg, "head")
-    assert _revision(settings) == "0003"
+    assert _revision(settings) == "0005"
     command.downgrade(cfg, "0002")
     assert _revision(settings) == "0002"
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
     command.upgrade(cfg, "head")  # again: a no-op
-    assert _revision(settings) == "0003"
+    assert _revision(settings) == "0005"
     path = settings.database_url.removeprefix("sqlite:///")
     con = sqlite3.connect(path)
     try:
@@ -147,8 +147,8 @@ def test_init_upgrades_an_old_revision_and_keeps_its_rows(
     assert "init" in shown.err or "migrat" in shown.err or "upgrade" in shown.err, shown.err
     first = reno("init", "--json")
     assert first.code == 0, first.err
-    assert json.loads(first.out)["revision"] == "0003"
-    assert _revision(settings) == "0003"
+    assert json.loads(first.out)["revision"] == "0005"
+    assert _revision(settings) == "0005"
     again = reno("show", "OLD-1", "--json")
     assert again.code == 0, again.err
     assert json.loads(again.out)["unit"]["code"] == "OLD-1"

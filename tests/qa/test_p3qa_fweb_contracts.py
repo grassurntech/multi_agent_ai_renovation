@@ -437,7 +437,7 @@ def test_dashboard_summary_is_escaped(
             )
         )
         s.commit()
-    user = qa_make_user("pm")
+    user = qa_make_user("admin")  # the summary is shown to admins only
     assert login(qa_client, user.email).status_code == 303
     page = qa_client.get("/").text
     assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page

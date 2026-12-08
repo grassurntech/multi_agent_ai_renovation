@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_box.html" import box_layer %}
 {% block title %}Evidence · {{ unit_code }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('media.css') }}">{% endblock %}
 {% block content %}
@@ -6,11 +7,17 @@
 <p class="muted">{{ unit_code }} · {{ room }} · {{ phase }} · {{ taken }}</p>
 <p><a class="btn btn-primary" href="{{ back_href }}">{{ back_text }}</a></p>
 <figure class="evidence">
-  {% if is_video %}
+  {% if rect %}
+  <span class="boxed">
+    <img src="{{ picture }}" alt="{% if is_video %}Video frame at {{ at }} s{% else %}{{ phase }} photo{% endif %}, {{ room }}, with the issue marked">
+    {{ box_layer(rect) }}
+  </span>
+  {% elif is_video %}
   <video controls preload="metadata" src="{{ src }}">Your browser can't play this video. Open the original file instead.</video>
   {% else %}
   <img src="{{ src }}" alt="{{ phase }} photo, {{ room }}">
   {% endif %}
 </figure>
+{% if play_url %}<p><a class="btn btn-ghost" href="{{ play_url }}">Play from here</a></p>{% endif %}
 <p><a href="{{ raw_url }}">Open the original file</a></p>
 {% endblock %}

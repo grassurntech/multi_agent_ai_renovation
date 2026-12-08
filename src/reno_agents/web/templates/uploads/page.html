@@ -3,6 +3,7 @@
 {% block head %}
 <link rel="stylesheet" href="{{ static_url('uploads.css') }}">
 {% if unit and not closed %}<script src="{{ static_url('upload.js') }}" defer></script>{% endif %}
+{% if unit and not closed and ignore.editable %}<script src="{{ static_url('ignore-guard.js') }}" defer></script>{% endif %}
 {% endblock %}
 {% block content %}
 <h1>Upload photos and videos</h1>
@@ -30,6 +31,7 @@
 {% if closed %}
 <p class="card">QA has already passed for this unit, so no more photos or videos can be added.</p>
 {% else %}
+{% if ignore.editable %}{% include "issues/_ignore_form.html" %}{% endif %}
 <form id="upload-form" class="card stack" method="post"
       action="/units/{{ unit.id }}/media?csrf_token={{ csrf_token|urlencode }}"
       enctype="multipart/form-data"
@@ -64,11 +66,14 @@
   <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
   <p id="upload-summary" class="upload-summary" role="status"></p>
   <div class="upload-actions">
+    {# The script shows one of these two at a time. Without it, both are always usable. #}
     <button class="btn btn-primary" type="submit" id="upload-send">Upload</button>
+    {% if can_assess %}<button class="btn btn-primary" type="submit" id="assess-send" form="assess-form"{% if not has_before %} hidden{% endif %}>Assess the unit</button>{% endif %}
     <button class="btn btn-ghost" type="button" id="upload-retry" hidden>Retry failed files</button>
     <a class="btn btn-ghost" href="/units/{{ unit.id }}/issues">Review issues</a>
   </div>
 </form>
+{% if can_assess %}{% include "uploads/_assess_form.html" %}{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

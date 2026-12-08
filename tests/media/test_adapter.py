@@ -61,9 +61,14 @@ def test_parts_are_labelled_with_media_id(
     )
     assert parts[0].text is not None
     assert parts[0].text.startswith(f"MEDIA id={sample_photo.id}")
-    assert parts[0].text == f"MEDIA id={sample_photo.id} room=Kitchen kind=photo"
+    blob = parts[1].inline_data
+    assert blob is not None and blob.data is not None
+    sent = Image.open(io.BytesIO(blob.data)).size
+    assert parts[0].text == (
+        f"MEDIA id={sample_photo.id} room=Kitchen kind=photo size={sent[0]}x{sent[1]}"
+    )
     assert refs[0].media_id == sample_photo.id
-    assert refs == [MediaRef(media_id=sample_photo.id, room="Kitchen", ts_s=None)]
+    assert refs == [MediaRef(media_id=sample_photo.id, room="Kitchen", ts_s=None, size=sent)]
     assert len(parts) == 2
     blob = parts[1].inline_data
     assert blob is not None and blob.mime_type == "image/jpeg"
@@ -79,7 +84,7 @@ def test_unknown_room_label(
         room=None, uploader_id=None, settings=settings,
     )  # fmt: skip
     parts, _ = media_parts(session, store, [m], model="gemini-pro-latest", settings=settings)
-    assert parts[0].text == f"MEDIA id={m.id} room=unknown kind=photo"
+    assert parts[0].text == f"MEDIA id={m.id} room=unknown kind=photo size=8x8"
 
 
 def test_photos_are_resized_for_the_model(
@@ -166,10 +171,11 @@ def test_frames_are_cached_and_reused(
     parts, refs = media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
     labels = [p.text for p in parts if p.text]
     assert labels == [
-        f"MEDIA id={v.id} room=Kitchen kind=video t={t}s"
+        f"MEDIA id={v.id} room=Kitchen kind=video size=16x12 t={t}s"
         for t in ("0.0", "3.0", "4.2", "6.0", "9.0")
     ]
     assert [r.ts_s for r in refs] == [0.0, 3.0, 4.2, 6.0, 9.0]
+    assert [r.size for r in refs] == [(16, 12)] * 5
     rows = session.scalars(select(MediaFrame).where(MediaFrame.media_id == v.id)).all()
     assert sorted(r.ts_s for r in rows) == [Decimal(x) for x in ("0", "3", "4.2", "6", "9")]
     assert all(store.local_path(r.storage_key).exists() for r in rows)
@@ -196,12 +202,55 @@ def test_video_as_frames_labels_each_timestamp(
     frames = settings.model_copy(update={"video_mode": "frames"})
     parts, refs = media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
     labels = [p.text for p in parts if p.text]
-    assert labels == [f"MEDIA id={v.id} room=Bath 1 kind=video t=0.0s"]
-    assert labels[0].endswith(" t=0.0s")
-    assert refs == [MediaRef(media_id=v.id, room="Bath 1", ts_s=0.0)]
     blob = parts[1].inline_data
     assert blob is not None and blob.data is not None
-    assert Image.open(io.BytesIO(blob.data)).format == "JPEG"
+    frame = Image.open(io.BytesIO(blob.data))
+    assert frame.format == "JPEG"
+    w, h = frame.size
+    assert labels == [f"MEDIA id={v.id} room=Bath 1 kind=video size={w}x{h} t=0.0s"]
+    assert refs == [MediaRef(media_id=v.id, room="Bath 1", ts_s=0.0, size=(w, h))]
+
+
+def test_photo_label_gives_the_sent_size(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), (20, 30, 40)).save(buf, format="JPEG")
+    m = ingest_file(
+        session, store, unit_id=unit.id, filename="big.jpg", data=buf.getvalue(),
+        phase="before", room="Living", uploader_id=None, settings=settings,
+    )  # fmt: skip
+    sized = settings.model_copy(update={"model_image_max_px": 1600})
+    parts, refs = media_parts(session, store, [m], model="gemini-pro-latest", settings=sized)
+    assert parts[0].text is not None and parts[0].text.endswith(" size=1600x1067")
+    assert refs[0].size == (1600, 1067)
+
+
+def test_native_video_has_no_size(
+    session: Session, store: LocalMediaStore, unit: Unit, settings: Settings
+) -> None:
+    v = _fake_video(session, store, unit)
+    parts, refs = media_parts(session, store, [v], model="gemini-pro-latest", settings=settings)
+    assert parts[0].text is not None and "size=" not in parts[0].text
+    assert refs[0].size is None
+
+
+def test_unreadable_frame_has_no_size(
+    session: Session,
+    store: LocalMediaStore,
+    unit: Unit,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_frames(monkeypatch)
+    frames = settings.model_copy(update={"video_mode": "frames"})
+    v = _fake_video(session, store, unit, duration="2")
+    media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
+    for row in session.scalars(select(MediaFrame).where(MediaFrame.media_id == v.id)):
+        store.put(row.storage_key, b"not a jpeg")
+    parts, refs = media_parts(session, store, [v], model="gemini-pro-latest", settings=frames)
+    assert parts[0].text == f"MEDIA id={v.id} room=Kitchen kind=video t=0.0s"
+    assert refs[0].size is None
 
 
 # --- batches ---------------------------------------------------------------------------------

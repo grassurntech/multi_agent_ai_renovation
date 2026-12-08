@@ -89,6 +89,10 @@ Unique: (unit_id, kind, key)
 | `issue_id` | `String(length=36)` | no | `issues.id` |
 | `media_id` | `String(length=36)` | no | `media.id` |
 | `ts_s` | `DecimalType(length=40)` | yes |  |
+| `box_x1` | `Float()` | yes |  |
+| `box_y1` | `Float()` | yes |  |
+| `box_x2` | `Float()` | yes |  |
+| `box_y2` | `Float()` | yes |  |
 
 ## `issues`
 
@@ -109,6 +113,10 @@ Unique: (unit_id, kind, key)
 | `source` | `String()` | no |  |
 | `edited_by` | `String(length=36)` | yes | `users.id` |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `removed_reason` | `String()` | yes |  |
+| `removed_note` | `String()` | yes |  |
+| `removed_at` | `UtcDateTime(timezone=True)` | yes |  |
+| `kept_despite_ignore` | `Boolean()` | no |  |
 
 ## `jobs`
 
@@ -336,6 +344,9 @@ Unique: (kind) where (active)
 | `approved_on` | `Date()` | yes |  |
 | `completed_on` | `Date()` | yes |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `ignore_categories` | `JSON()` | no |  |
+| `ignore_rooms` | `JSON()` | no |  |
+| `ignore_note` | `String()` | no |  |
 
 Unique: (code)
 

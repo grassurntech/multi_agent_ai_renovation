@@ -22,9 +22,9 @@ from sqlalchemy.orm import Session
 from reno_agents.agents.planner import PLANNER_MAX_CHARS, planner_message
 from reno_agents.cli.main import main as reno_main
 from reno_agents.config import Settings
-from reno_agents.db.base import Base, make_engine, make_session_factory
+from reno_agents.db.base import Base, make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Issue, Job, Media, Unit, User
-from reno_agents.domain.enums import Event, Severity
+from reno_agents.domain.enums import Event, RemovalReason, Severity
 from reno_agents.domain.errors import RunTooLarge
 from reno_agents.jobs import worker
 from reno_agents.jobs.queue import enqueue
@@ -269,9 +269,13 @@ def test_manual_issues_stop_at_the_limit_and_a_removal_frees_a_slot(
     made = [_manual(session, unit.id, pm.id, n) for n in range(4)]  # just under, then at
     with pytest.raises(RunTooLarge):
         _manual(session, unit.id, pm.id, 4)  # over
-    assessment.remove_issue(session, made[0].id, actor_id=pm.id)
+    assessment.remove_issue(
+        session, made[0].id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow()
+    )
     _manual(session, unit.id, pm.id, 5)  # a slot is free again
-    assessment.remove_issue(session, made[1].id, actor_id=pm.id)
+    assessment.remove_issue(
+        session, made[1].id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=utcnow()
+    )
     # live 3 (<4), rows 5 (<6): one more fits; then the rows limit (live 4, rows 6) refuses
     _manual(session, unit.id, pm.id, 6)
     with pytest.raises(RunTooLarge):

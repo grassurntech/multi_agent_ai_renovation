@@ -9,7 +9,7 @@ lifecycle are in the [system design](../design-docs/reno-agents-system.md) ยง2โ€
 
 | Screen | Who | What they do |
 |--------|-----|--------------|
-| Portfolio dashboard | Unit-working roles | Counts by stage, budget, pending decisions (the daily summary's own figures); filter by stage, PM, at risk |
+| Portfolio dashboard | Unit-working roles | Counts by stage, budget, pending decisions (the daily summary's own figures); filter by stage, PM, at risk; the latest daily summary for admins only |
 | Unit page | Unit-working roles | Media, issues, plan, approvals, roadmap, POs, budget, timeline, audit log, job status; buttons to Issues and the plan |
 | New unit | PM, admin | Create a unit; also offered on the dashboard and the upload page |
 | Upload | Field inspector, PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed |

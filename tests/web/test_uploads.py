@@ -98,6 +98,63 @@ def test_room_select_starts_on_an_optional_placeholder(
     assert "If one went up without a room, send it again with the room picked." in html
 
 
+def _tag(html: str, element_id: str) -> str:
+    found = re.search(rf'<[a-z]+\b[^>]*\bid="{element_id}"[^>]*>', html)
+    assert found, f"no element with id {element_id}"
+    return found.group(0)
+
+
+def _is_hidden(tag: str) -> bool:
+    return re.search(r"\shidden(?=[\s>])", tag) is not None
+
+
+def test_assess_the_unit_is_offered_once_there_is_a_before_file(
+    client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("field_inspector")
+    url = f"/upload?unit_id={unit_id}"
+    empty = client.get(url).text
+    assert _is_hidden(_tag(empty, "assess-send"))
+    # Without JavaScript the Upload button must always be there; the script hides it.
+    assert not _is_hidden(_tag(empty, "upload-send"))
+
+    post_upload(client, unit_id, [("after.jpg", jpeg(1))], csrf=csrf(client), phase="after")
+    assert _is_hidden(_tag(client.get(url).text, "assess-send"))
+
+    post_upload(client, unit_id, [("a.jpg", jpeg(2))], csrf=csrf(client))
+    ready = client.get(url).text
+    button = _tag(ready, "assess-send")
+    assert not _is_hidden(button) and 'form="assess-form"' in button
+    assert ">Assess the unit<" in ready
+    assert f'action="/units/{unit_id}/assess"' in _tag(ready, "assess-form")
+    assert 'name="then" value="issues"' in ready
+
+
+def test_assess_the_unit_is_not_offered_once_a_run_is_no_longer_allowed(
+    client: TestClient, login_as: LoginAs, unit_id: str, factory: sessionmaker[Session]
+) -> None:
+    login_as("field_inspector")
+    post_upload(client, unit_id, [("a.jpg", jpeg(1))], csrf=csrf(client))
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        unit.stage = "approved"
+        s.commit()
+    html = client.get(f"/upload?unit_id={unit_id}").text
+    assert "assess-send" not in html and "assess-form" not in html
+
+
+def test_the_no_js_result_page_offers_assess_the_unit(
+    client: TestClient, login_as: LoginAs, unit_id: str
+) -> None:
+    login_as("field_inspector")
+    nothing = post_upload(client, unit_id, [("notes.txt", b"hello")], csrf=csrf(client), htmx=False)
+    assert "Assess the unit" not in nothing.text
+    stored = post_upload(client, unit_id, [("a.jpg", jpeg(1))], csrf=csrf(client), htmx=False)
+    assert f'action="/units/{unit_id}/assess"' in stored.text
+    assert 'name="then" value="issues"' in stored.text and "Assess the unit" in stored.text
+
+
 def test_upload_page_with_an_unknown_unit_is_404(client: TestClient, login_as: LoginAs) -> None:
     login_as("pm")
     assert client.get("/upload?unit_id=nope").status_code == 404

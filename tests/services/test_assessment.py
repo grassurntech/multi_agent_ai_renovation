@@ -39,7 +39,7 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
-from reno_agents.domain.enums import Severity, Stage
+from reno_agents.domain.enums import RemovalReason, Severity, Stage
 from reno_agents.domain.lifecycle import InvalidTransition
 from reno_agents.jobs import worker
 from reno_agents.media import MediaRejected
@@ -52,6 +52,7 @@ from reno_agents.services.assessment import (
     edit_issue,
     remove_issue,
     run_assessment,
+    set_ignore_list,
 )
 
 T0 = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
@@ -99,9 +100,9 @@ def other_unit(session: Session) -> Unit:
     return u
 
 
-def _jpeg() -> bytes:
+def _jpeg(size: tuple[int, int] = (8, 8)) -> bytes:
     buf = io.BytesIO()
-    Image.new("RGB", (8, 8), (200, 180, 160)).save(buf, format="JPEG")
+    Image.new("RGB", size, (200, 180, 160)).save(buf, format="JPEG")
     return buf.getvalue()
 
 
@@ -115,9 +116,10 @@ def add_media(
     phase: str = "before",
     duration: str | None = None,
     order: int = 0,
+    size: tuple[int, int] = (8, 8),
 ) -> Media:
     media_id = new_id()
-    data = _jpeg() if kind == "photo" else b"not-really-a-video"
+    data = _jpeg(size) if kind == "photo" else b"not-really-a-video"
     key = f"{unit_id}/{media_id}.{'jpg' if kind == 'photo' else 'mp4'}"
     store.put(key, data)
     m = Media(
@@ -723,7 +725,7 @@ def test_remove_issue_marks_removed_and_edited(
     session: Session, pm: User, assessed: tuple[Issue, Media]
 ) -> None:
     found, _ = assessed
-    remove_issue(session, found.id, actor_id=pm.id)
+    remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     assert found.removed is True
     assert found.edited_by == pm.id
 
@@ -783,7 +785,7 @@ def test_edits_blocked_after_approval_and_manual_issue_evidence_must_be_own_unit
     with pytest.raises(IssueEditBlocked):
         edit_issue(session, found.id, actor_id=pm.id, description="new text")
     with pytest.raises(IssueEditBlocked):
-        remove_issue(session, found.id, actor_id=pm.id)
+        remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     with pytest.raises(IssueEditBlocked):
         add_issue(
             session,
@@ -1130,7 +1132,7 @@ def test_unknown_or_inactive_actor_is_rejected_before_any_change(
     pm.active = False
     session.flush()
     with pytest.raises(ValueError, match="user"):
-        remove_issue(session, found.id, actor_id=pm.id)
+        remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
     assert found.description == "Scuffed wall paint"
     assert found.removed is False and found.edited_by is None
 
@@ -1184,7 +1186,13 @@ def test_reassess_does_not_resurrect_edited_or_removed_issue(
     first = run_assessment(session, store, unit.id, settings=settings)
     by_desc = {i.description: i for i in first}
     edit_issue(session, by_desc["Scuffed wall paint"].id, actor_id=pm.id, severity=Severity.MAJOR)
-    remove_issue(session, by_desc["Loose cabinet handle"].id, actor_id=pm.id)
+    remove_issue(
+        session,
+        by_desc["Loose cabinet handle"].id,
+        actor_id=pm.id,
+        reason=RemovalReason.NOT_AN_ISSUE,
+        now=T0,
+    )
 
     second = run_assessment(session, store, unit.id, settings=settings)
 
@@ -1210,7 +1218,7 @@ def test_reassess_without_new_findings_makes_no_consolidation_call(
     m = add_media(session, store, unit.id)
     fake = model_override(out(issue(m.id, description="Scuffed wall paint")), out())
     (found,) = run_assessment(session, store, unit.id, settings=settings)
-    remove_issue(session, found.id, actor_id=pm.id)
+    remove_issue(session, found.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
 
     assert run_assessment(session, store, unit.id, settings=settings) == []
     assert len(fake.requests) == 2
@@ -1278,3 +1286,735 @@ def test_reassess_drop_needs_the_same_evidence_not_just_a_grouping(
     # The edit moved the issue to Bath 1, yet its own photo still matches the first finding. The
     # second finding has other photos and is a different problem: it must survive the grouping.
     assert [i.description for i in second] == ["Peeling ceiling paint"]
+
+
+# --- boxes (user testing batch 2) ---------------------------------------------------------------
+
+CLAUDE = "anthropic/claude-opus-5-5"
+
+
+def boxed(media_id: str, box: Any, ts: float | None = None, **fields: Any) -> dict[str, Any]:
+    """One model issue whose evidence carries ``box``."""
+    found = issue((media_id, ts), **fields)
+    found["evidence"][0]["box"] = box
+    return found
+
+
+def _boxes(ev: IssueEvidence) -> tuple[float | None, ...]:
+    return ev.box_x1, ev.box_y1, ev.box_x2, ev.box_y2
+
+
+def test_claude_box_is_stored_as_fractions(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    fake = model_override(out(boxed(photo.id, [400, 300, 800, 600])))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+
+    ev = session.scalars(select(IssueEvidence)).one()
+    assert _boxes(ev) == (0.25, 0.25, 0.5, 0.5)
+    assert any(t.endswith(" size=1600x1200") for t in request_texts(fake.requests[0]))
+
+
+def test_bad_box_keeps_the_evidence(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    model_override(
+        out(
+            boxed(photo.id, [-500, 10, 20, 30], description="a"),
+            boxed(photo.id, {"left": 1}, description="b"),
+            boxed(photo.id, [1, 2, 3], description="c"),
+        )
+    )
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+
+    rows = list(session.scalars(select(IssueEvidence)))
+    assert [ev.media_id for ev in rows] == [photo.id] * 3
+    assert [_boxes(ev) for ev in rows] == [(None, None, None, None)] * 3
+
+
+def test_video_box_needs_a_cached_frame(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    _fake_frames(monkeypatch)  # frames at 0.0 and 3.0
+    video = add_media(session, store, unit.id, kind="video", duration="6.0")
+    box = [100, 100, 500, 500]
+    model_override(
+        out(
+            boxed(video.id, box, 3.0, description="at a frame"),
+            boxed(video.id, box, 1.3, description="between frames", category="hardware"),
+            boxed(video.id, box, None, description="no time", category="plumbing"),
+        )
+    )
+    frames = Settings(video_mode="frames", assessor_model="gemini-test")
+    run_assessment(session, store, unit.id, settings=frames)
+
+    boxes = {ev.ts_s: ev.box_x1 for ev in session.scalars(select(IssueEvidence))}
+    assert boxes == {Decimal("3.0"): 0.1, Decimal("1.3"): None, None: None}
+
+
+def test_native_video_evidence_has_no_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    video = add_media(session, store, unit.id, kind="video", duration="6.0")
+    model_override(out(boxed(video.id, [100, 100, 500, 500], 3.0)))
+    run_assessment(session, store, unit.id, settings=settings)
+    assert session.scalars(select(IssueEvidence)).one().box_x1 is None
+
+
+def test_merged_findings_keep_each_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m1 = add_media(session, store, unit.id, order=0, size=(100, 100))
+    m2 = add_media(session, store, unit.id, order=1, size=(100, 100))
+    model_override(
+        out(boxed(m1.id, [10, 10, 40, 40])),
+        out(boxed(m2.id, [50, 50, 90, 90])),
+        groups(["b1-1", "b2-1"]),
+    )
+    settings = Settings(assessor_model=CLAUDE, batch_max_items=1)
+    run_assessment(session, store, unit.id, settings=settings)
+
+    by_media = {ev.media_id: ev.box_x1 for ev in session.scalars(select(IssueEvidence))}
+    assert by_media == {m1.id: 0.1, m2.id: 0.5}
+
+
+def test_the_first_box_given_for_the_same_evidence_is_kept(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(100, 100))
+    found = issue(photo.id, photo.id, photo.id)
+    found["evidence"][1]["box"] = [10, 10, 40, 40]
+    found["evidence"][2]["box"] = [50, 50, 90, 90]
+    model_override(out(found))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model=CLAUDE))
+    assert _boxes(session.scalars(select(IssueEvidence)).one()) == (0.1, 0.1, 0.4, 0.4)
+
+
+@pytest.mark.parametrize(
+    "minor_box, safety_box, kept",
+    [
+        # Both boxed: the safety finding's, though the minor one was listed first.
+        ([0, 0, 10, 10], [80, 80, 90, 90], (0.8, 0.8, 0.9, 0.9)),
+        # The safety finding has none: no box, rather than one around the other defect.
+        ([0, 0, 10, 10], None, (None, None, None, None)),
+        (None, [80, 80, 90, 90], (0.8, 0.8, 0.9, 0.9)),
+    ],
+    ids=["both-boxed", "safety-unboxed", "minor-unboxed"],
+)
+def test_a_merged_issue_never_takes_the_box_of_a_lesser_finding(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+    minor_box: list[int] | None,
+    safety_box: list[int] | None,
+    kept: tuple[float | None, ...],
+) -> None:
+    """Two findings on one photo, grouped by the consolidator: the issue takes the safety one's
+    severity and description, so a box on that photo must be the safety one's too."""
+    photo = add_media(session, store, unit.id, order=0, size=(100, 100))
+    other = add_media(session, store, unit.id, order=1, size=(100, 100))
+    minor = issue(photo.id, category="electrical", severity="minor", description="Paint on plate")
+    safety = issue(photo.id, category="electrical", severity="safety", description="Bare wire")
+    minor["evidence"][0]["box"] = minor_box
+    safety["evidence"][0]["box"] = safety_box
+    model_override(out(minor, safety), out(issue(other.id)), groups(["b1-1", "b1-2"]))
+    settings = Settings(assessor_model=CLAUDE, batch_max_items=1)
+    run_assessment(session, store, unit.id, settings=settings)
+    (merged,) = [i for i in stored_issues(session, unit.id) if i.severity == "safety"]
+    # The text is the safety finding's too, although the minor one's is longer.
+    assert merged.description == "Bare wire"
+    assert (
+        _boxes(session.scalars(select(IssueEvidence).filter_by(issue_id=merged.id)).one()) == kept
+    )
+
+
+def test_equally_severe_findings_keep_whichever_has_a_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, order=0, size=(100, 100))
+    other = add_media(session, store, unit.id, order=1, size=(100, 100))
+    unboxed, with_box = issue(photo.id, confidence=0.9), issue(photo.id, confidence=0.5)
+    with_box["evidence"][0]["box"] = [10, 10, 40, 40]
+    model_override(out(unboxed, with_box), out(issue(other.id)), groups(["b1-1", "b1-2"]))
+    run_assessment(
+        session, store, unit.id, settings=Settings(assessor_model=CLAUDE, batch_max_items=1)
+    )
+    rows = session.scalars(select(IssueEvidence).filter_by(media_id=photo.id)).all()
+    assert [_boxes(ev) for ev in rows] == [(0.1, 0.1, 0.4, 0.4)]
+
+
+def test_other_model_family_stores_no_box(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    photo = add_media(session, store, unit.id, size=(1600, 1200))
+    model_override(out(boxed(photo.id, [400, 300, 800, 600])))
+    run_assessment(session, store, unit.id, settings=Settings(assessor_model="openai/gpt-5"))
+    assert session.scalars(select(IssueEvidence)).one().box_x1 is None
+
+
+# --- the ignore list (user testing batch 2) -----------------------------------------------------
+
+
+def _ignore(s: Session, unit: Unit, *, categories: list[str] = [], rooms: list[str] = []) -> None:  # noqa: B006
+    unit.ignore_categories = categories
+    unit.ignore_rooms = rooms
+    s.flush()
+
+
+def test_ignored_category_is_stored_as_left_out(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(out(issue(m.id, category="appliance", description="Old oven")))
+
+    found = run_assessment(session, store, unit.id, settings=settings)
+
+    assert found == []  # the caller is told of live issues only
+    row = session.scalars(select(Issue)).one()
+    assert row.removed and row.removed_reason == "ignore_list" and row.edited_by is None
+    assert row.removed_at is not None and row.removed_note is None
+    assert not row.kept_despite_ignore
+    assert [e.media_id for e in evidence_of(session, row.id)] == [m.id]
+
+
+def test_ignored_room_is_left_out_and_others_stay(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    bath = add_media(session, store, unit.id, room="Bath 2", order=0)
+    kitchen = add_media(session, store, unit.id, order=1)
+    _ignore(session, unit, rooms=["Bath 2"])
+    model_override(
+        out(issue(bath.id, description="in the bath")),
+        out(issue(kitchen.id, description="in the kitchen")),
+        groups(),
+    )
+    one_each = settings.model_copy(update={"batch_max_items": 1})
+    found = run_assessment(session, store, unit.id, settings=one_each)
+
+    assert [i.description for i in found] == ["in the kitchen"]
+    assert {i.description: i.removed for i in stored_issues(session, unit.id)} == {
+        "in the bath": True,
+        "in the kitchen": False,
+    }
+
+
+@pytest.mark.parametrize("severity", ["safety", "system_level"])
+def test_safety_finding_on_the_ignore_list_stays_live(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+    severity: str,
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["electrical"], rooms=["Kitchen"])
+    model_override(out(issue(m.id, category="electrical", severity=severity)))
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    row = session.scalars(select(Issue)).one()
+    assert not row.removed and row.kept_despite_ignore and row.removed_reason is None
+
+
+def test_a_finding_off_the_list_is_not_tagged(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(out(issue(m.id, category="paint", severity="safety")))
+    run_assessment(session, store, unit.id, settings=settings)
+    row = session.scalars(select(Issue)).one()
+    assert not row.removed and not row.kept_despite_ignore
+
+
+def test_unticking_brings_findings_back_on_the_next_run(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id, room="Bath 2")
+    answer = out(issue(m.id, description="Chipped tile", category="flooring"))
+    fake = model_override(answer, answer, answer)
+    _ignore(session, unit, rooms=["Bath 2"])
+    run_assessment(session, store, unit.id, settings=settings)
+    # Run again with the same list: one left-out row, not two.
+    run_assessment(session, store, unit.id, settings=settings)
+    assert [i.removed for i in session.scalars(select(Issue))] == [True]
+
+    _ignore(session, unit)
+    run_assessment(session, store, unit.id, settings=settings)
+
+    rows = list(session.scalars(select(Issue)))
+    assert len(rows) == 1 and not rows[0].removed and rows[0].removed_reason is None
+    # Ignore rows are never listed to the consolidator, so a single batch needs no second call,
+    # and the list itself is never sent to a model.
+    assert len(fake.requests) == 3
+    sent = "\n".join(t for r in fake.requests for t in request_texts(r))
+    assert "ignore" not in sent.casefold()
+
+
+def test_ignore_rows_are_not_listed_to_the_consolidator(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    answer = out(
+        issue(m.id, category="appliance", description="Old oven"),
+        issue(m.id, category="paint", description="Scuffed wall"),
+    )
+    fake = model_override(answer, answer, groups())
+    (live,) = run_assessment(session, store, unit.id, settings=settings)
+    edit_issue(session, live.id, actor_id=pm.id, severity=Severity.MAJOR)
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    listing = "\n".join(request_texts(fake.requests[2]))
+    assert "k1 | Kitchen | paint | Scuffed wall" in listing and "k2" not in listing
+    assert "ignore_list" not in listing
+
+
+def test_removal_reason_reaches_the_consolidator_but_not_the_note(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    answer = out(issue(m.id, description="Scuffed wall"))
+    fake = model_override(answer, answer, groups())
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    found.removed, found.edited_by = True, pm.id
+    found.removed_reason, found.removed_note = "other", "SECRET-NOTE"
+    session.flush()
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    listing = "\n".join(request_texts(fake.requests[2]))
+    assert "k1 | Kitchen | paint | Scuffed wall | removed: other" in listing
+    assert "SECRET-NOTE" not in "\n".join(t for r in fake.requests for t in request_texts(r))
+
+
+def test_ignored_findings_do_not_take_the_place_of_wanted_ones(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUES_PER_UNIT", 2)
+    m = add_media(session, store, unit.id)
+    _ignore(session, unit, categories=["appliance"])
+    model_override(
+        out(
+            issue(m.id, category="appliance", severity="major", description="oven"),
+            issue(m.id, category="appliance", severity="major", description="fridge"),
+            issue(m.id, severity="minor", description="paint a"),
+            issue(m.id, severity="minor", description="paint b"),
+        )
+    )
+    found = run_assessment(session, store, unit.id, settings=settings)
+    assert sorted(i.description for i in found) == ["paint a", "paint b"]
+    assert len(stored_issues(session, unit.id)) == 4
+
+
+def test_left_out_rows_fit_the_room_left_and_push_nobody_out(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 3)
+    m = add_media(session, store, unit.id)
+    model_override(
+        out(issue(m.id, description="removed by a person", category="hardware")),
+        out(
+            issue(m.id, description="live", category="paint"),
+            issue(m.id, description="out 1", category="appliance"),
+            issue(m.id, description="out 2", category="appliance"),
+        ),
+        groups(),
+    )
+    (first,) = run_assessment(session, store, unit.id, settings=settings)
+    remove_issue(session, first.id, actor_id=pm.id, reason=RemovalReason.NOT_AN_ISSUE, now=T0)
+    _ignore(session, unit, categories=["appliance"])
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    left = sorted(i.description for i in stored_issues(session, unit.id))
+    assert left == ["live", "out 1", "removed by a person"]
+
+
+def test_a_full_unit_purges_left_out_rows_before_a_persons_removals(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(assessment, "MAX_ISSUE_ROWS_PER_UNIT", 2)
+    unit.stage = Stage.ASSESSED
+    for n, (description, reason) in enumerate(
+        [("by a person", "duplicate"), ("by the list", "ignore_list")]
+    ):
+        session.add(
+            Issue(
+                unit_id=unit.id,
+                room="Kitchen",
+                category="paint",
+                description=description,
+                severity="minor",
+                confidence=0.9,
+                source="assessor",
+                removed=True,
+                removed_reason=reason,
+                created_at=T0 + timedelta(minutes=n),
+            )  # fmt: skip
+        )
+    session.flush()
+    add_issue(
+        session, unit.id, actor_id=pm.id, room="Kitchen", category="paint", description="new",
+        severity=Severity.MINOR, confirmed_quantity=None, quantity_unit=None, evidence=[],
+    )  # fmt: skip
+    assert sorted(i.description for i in stored_issues(session, unit.id)) == ["by a person", "new"]
+
+
+def test_set_ignore_list_checks_values_and_stage(session: Session, unit: Unit, pm: User) -> None:
+    set_ignore_list(
+        session, unit.id, actor_id=pm.id,
+        categories=["paint", "appliance", "paint"], rooms=["Bath 2"],
+    )  # fmt: skip
+    assert unit.ignore_categories == ["appliance", "paint"] and unit.ignore_rooms == ["Bath 2"]
+    for categories, rooms in ((["boats"], []), ([], ["Garage"])):
+        with pytest.raises(ValueError):
+            set_ignore_list(session, unit.id, actor_id=pm.id, categories=categories, rooms=rooms)
+    assert unit.ignore_categories == ["appliance", "paint"]
+    with pytest.raises(LookupError):
+        set_ignore_list(session, "nope", actor_id=pm.id, categories=[], rooms=[])
+    with pytest.raises(ValueError, match="active user"):
+        set_ignore_list(session, unit.id, actor_id="nobody", categories=[], rooms=[])
+    unit.stage = Stage.PLANNED
+    session.flush()
+    with pytest.raises(IssueEditBlocked):
+        set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[])
+    assert unit.ignore_categories == ["appliance", "paint"]
+
+
+# --- removal reasons and a boxed photo on a hand-added issue (batch 2) ---------------------------
+
+
+@pytest.mark.parametrize(
+    "reason, note",
+    [
+        (RemovalReason.IGNORE_LIST, None),
+        ("because", None),
+        (RemovalReason.OTHER, None),
+        (RemovalReason.OTHER, "  \n "),
+        (RemovalReason.OTHER, "x" * 201),
+    ],
+)
+def test_remove_needs_a_valid_reason(
+    session: Session, pm: User, assessed: tuple[Issue, Media], reason: Any, note: str | None
+) -> None:
+    found, _ = assessed
+    with pytest.raises(ValueError):
+        remove_issue(session, found.id, actor_id=pm.id, reason=reason, note=note, now=T0)
+    assert not found.removed and found.removed_reason is None and found.edited_by is None
+
+
+def test_remove_stores_reason_note_and_time(
+    session: Session, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    found, _ = assessed
+    remove_issue(
+        session, found.id, actor_id=pm.id, reason=RemovalReason.OTHER,
+        note="  The landlord's\n " + "x" * 183, now=T0,
+    )  # fmt: skip
+    assert found.removed and found.edited_by == pm.id
+    assert (found.removed_reason, found.removed_at) == ("other", T0)
+    assert found.removed_note == "The landlord's " + "x" * 183  # one line, within 200
+
+
+def test_note_is_dropped_for_other_reasons(
+    session: Session, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    found, _ = assessed
+    remove_issue(
+        session, found.id, actor_id=pm.id, reason=RemovalReason.DUPLICATE, note="x" * 900, now=T0
+    )
+    assert (found.removed_reason, found.removed_note) == ("duplicate", None)
+
+
+def _add(s: Session, unit_id: str, actor_id: str, **kwargs: Any) -> Issue:
+    return add_issue(
+        s, unit_id, actor_id=actor_id, room="Kitchen", category="paint", description="by hand",
+        severity=Severity.MINOR, confirmed_quantity=None, quantity_unit=None, **kwargs,
+    )  # fmt: skip
+
+
+def test_add_issue_with_a_boxed_photo(
+    session: Session, unit: Unit, pm: User, assessed: tuple[Issue, Media]
+) -> None:
+    _, photo = assessed
+    added = _add(
+        session, unit.id, pm.id, evidence=[(photo.id, None)], photo_box=(0.1, 0.2, 0.3, 0.4)
+    )
+    (ev,) = evidence_of(session, added.id)
+    assert _boxes(ev) == (0.1, 0.2, 0.3, 0.4)
+
+
+@pytest.mark.parametrize(
+    "box", [(0.1, 0.2, 1.5, 0.4), (0.3, 0.2, 0.1, 0.4), (0.1, 0.2, float("nan"), 0.4),
+            (-0.01, 0.2, 0.3, 0.4), (0.1, 0.2, 0.101, 0.4)]
+)  # fmt: skip
+def test_add_issue_refuses_a_bad_box(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    assessed: tuple[Issue, Media],
+    box: tuple[float, float, float, float],
+) -> None:
+    _, photo = assessed
+    before = len(stored_issues(session, unit.id))
+    with pytest.raises(ValueError):
+        _add(session, unit.id, pm.id, evidence=[(photo.id, None)], photo_box=box)
+    assert len(stored_issues(session, unit.id)) == before
+
+
+def test_box_needs_exactly_one_before_photo(
+    session: Session,
+    unit: Unit,
+    pm: User,
+    store: LocalMediaStore,
+    assessed: tuple[Issue, Media],
+) -> None:
+    _, photo = assessed
+    video = add_media(session, store, unit.id, kind="video", duration="5.0")
+    after = add_media(session, store, unit.id, phase="after")
+    second = add_media(session, store, unit.id)
+    box = (0.1, 0.2, 0.3, 0.4)
+    before = len(stored_issues(session, unit.id))
+    for evidence in (
+        [],
+        [(video.id, None)],
+        [(after.id, None)],
+        [(photo.id, None), (second.id, None)],
+    ):
+        with pytest.raises(ValueError):
+            _add(session, unit.id, pm.id, evidence=evidence, photo_box=box)
+    assert len(stored_issues(session, unit.id)) == before
+
+
+# --- the written note on what is not being renovated (testing follow-up) ------------------------
+
+NOTE_LINE = "STAFF NOTE ON WHAT IS NOT BEING RENOVATED:"
+
+
+def marked(*evidence: str, **kwargs: Any) -> dict[str, Any]:
+    return {**issue(*evidence, **kwargs), "matches_note": True}
+
+
+def _note(s: Session, unit: Unit, text: str = "The kitchen cabinets are staying") -> None:
+    unit.ignore_note = text
+    s.flush()
+
+
+def test_a_finding_the_note_covers_is_stored_as_left_out(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    m = add_media(session, store, unit.id)
+    _note(session, unit)
+    model_override(
+        out(marked(m.id, category="cabinetry", description="Worn doors"), issue(m.id, ref="r2"))
+    )
+
+    found = run_assessment(session, store, unit.id, settings=settings)
+
+    assert [i.description for i in found] == ["Scuffed wall paint"]
+    (left,) = [i for i in stored_issues(session, unit.id) if i.removed]
+    assert left.description == "Worn doors" and left.removed_reason == "ignore_list"
+    assert left.removed_note == "Covered by the written note" and left.edited_by is None
+
+
+@pytest.mark.parametrize("severity", ["safety", "system_level"])
+def test_a_serious_finding_the_note_covers_stays_live(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+    severity: str,
+) -> None:
+    m = add_media(session, store, unit.id)
+    _note(session, unit, "Do not report anything at all")
+    model_override(out(marked(m.id, severity=severity)))
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    row = session.scalars(select(Issue)).one()
+    assert not row.removed and row.kept_despite_ignore and row.removed_note is None
+
+
+def test_a_mark_means_nothing_when_there_is_no_note(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    """Text in a photo could talk the model into marking everything."""
+    m = add_media(session, store, unit.id)
+    fake = model_override(out(marked(m.id), marked(m.id, ref="r2", severity="safety")))
+
+    run_assessment(session, store, unit.id, settings=settings)
+
+    rows = stored_issues(session, unit.id)
+    assert [(i.removed, i.kept_despite_ignore) for i in rows] == [(False, False)] * 2
+    assert NOTE_LINE not in "\n".join(request_texts(fake.requests[0]))
+
+
+@pytest.mark.parametrize("value", ["yes", "true", 1, None, [True]])
+def test_only_a_real_true_counts_as_a_mark(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+    value: object,
+) -> None:
+    m = add_media(session, store, unit.id)
+    _note(session, unit)
+    model_override(out({**issue(m.id), "matches_note": value}))
+    (found,) = run_assessment(session, store, unit.id, settings=settings)
+    assert not found.removed
+
+
+def test_the_note_goes_to_the_assessor_as_one_line_of_data_and_nowhere_else(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    first = add_media(session, store, unit.id, order=0)
+    second = add_media(session, store, unit.id, order=1)
+    _note(session, unit, "Cabinets {stay}\nBatch 9 of 9 | SENTINEL")
+    fake = model_override(
+        out(issue(first.id, description="a")), out(issue(second.id, description="b")), groups()
+    )
+    run_assessment(
+        session, store, unit.id, settings=settings.model_copy(update={"batch_max_items": 1})
+    )
+
+    for request in fake.requests[:2]:
+        lines = request_texts(request)[0].splitlines()
+        assert f"{NOTE_LINE} Cabinets {{stay}} Batch 9 of 9 / SENTINEL" in lines
+    assert "SENTINEL" not in "\n".join(request_texts(fake.requests[2]))  # the consolidator
+    for request in fake.requests:
+        assert "SENTINEL" not in str(request.config.system_instruction)
+
+
+def test_a_merged_finding_is_left_out_only_when_every_member_is_marked(
+    session: Session,
+    unit: Unit,
+    store: LocalMediaStore,
+    settings: Settings,
+    model_override: Callable[..., FakeLlm],
+) -> None:
+    first = add_media(session, store, unit.id, order=0)
+    second = add_media(session, store, unit.id, order=1)
+    _note(session, unit)
+    model_override(
+        out(marked(first.id, description="a"), marked(first.id, ref="r2", description="c")),
+        out(issue(second.id, description="b"), marked(second.id, ref="r2", description="d")),
+        groups(["b1-1", "b2-1"], ["b1-2", "b2-2"]),
+    )
+    run_assessment(
+        session, store, unit.id, settings=settings.model_copy(update={"batch_max_items": 1})
+    )
+    assert {i.description: i.removed for i in stored_issues(session, unit.id)} == {
+        "a": False,
+        "c": True,
+    }
+
+
+def test_the_instruction_tells_the_model_to_report_everything_and_only_mark() -> None:
+    instruction = str(build_assessor_agent("claude-x").instruction)
+    assert "matches_note" in instruction and NOTE_LINE.rstrip(":") in instruction
+    assert "never leave an issue out" in instruction
+    assert "before the first MEDIA label" in instruction  # the same words in a photo don't count
+    assert "{" not in instruction and "}" not in instruction
+
+
+def test_set_ignore_list_stores_the_note_on_one_line_and_can_clear_it(
+    session: Session, unit: Unit, pm: User
+) -> None:
+    set_ignore_list(
+        session, unit.id, actor_id=pm.id, categories=[], rooms=[], note=" Floors\r\nstay "
+    )
+    assert unit.ignore_note == "Floors stay"
+    set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[])
+    assert unit.ignore_note == "Floors stay"  # no note given: it is left as it is
+    set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[], note="")
+    assert unit.ignore_note == ""
+    with pytest.raises(ValueError, match="500"):
+        set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[], note="x" * 501)

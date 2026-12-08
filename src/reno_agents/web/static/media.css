@@ -1,4 +1,4 @@
-/* The evidence page. Tokens from app.css only. */
+/* The evidence page and boxes over pictures. Tokens from app.css only. */
 
 .evidence { margin: 0 0 var(--space-4); }
 .evidence img, .evidence video {
@@ -10,3 +10,33 @@
   background: var(--gray-100);
 }
 .evidence video { width: 100%; }
+
+/* An image with a box over it. The wrapper is exactly the image's size, which keeps the box
+   (stretched over the wrapper) on the right spot. */
+.boxed { position: relative; display: inline-block; max-width: 100%; vertical-align: top; line-height: 0; }
+.boxed img { display: block; max-width: 100%; height: auto; }
+.box-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+.box-edge, .box-mark { fill: none; vector-effect: non-scaling-stroke; }
+.box-edge { stroke: var(--box-edge); stroke-width: 6px; }
+.box-mark { stroke: var(--box-mark); stroke-width: 3px; }
+
+/* Issue card thumbnail */
+.issue-thumb.boxed { display: block; width: min(240px, 100%); margin: 0 0 var(--space-3); }
+.issue-thumb img { width: 100%; }
+
+/* Add issue: pick a photo, then drag a box on it */
+.photo-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--space-3);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: var(--space-1);
+}
+.photo-option { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); min-height: 44px; font-weight: 400; cursor: pointer; }
+.photo-option input { width: 20px; height: 20px; accent-color: var(--teal-dark); }
+/* contain, not cover: a portrait photo must be recognisable, so none of it is cut off */
+.photo-option img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; border-radius: var(--radius); background: var(--gray-100); }
+.photo-option input:checked + img { outline: 3px solid var(--teal-dark); }
+.box-draw[hidden] { display: none; }
+.box-canvas { cursor: crosshair; touch-action: none; user-select: none; }

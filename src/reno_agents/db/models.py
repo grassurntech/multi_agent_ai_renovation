@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import JSON, Float, ForeignKey, Index, String, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from reno_agents.db.base import Base, new_id, utcnow
@@ -61,6 +61,13 @@ class Unit(Base):
     approved_on: Mapped[date | None]
     completed_on: Mapped[date | None]
     created_at: Mapped[datetime] = _now()
+    # Not being renovated (migration 0004): issue categories and rooms a run leaves out.
+    ignore_categories: Mapped[list[str]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'")
+    )
+    ignore_rooms: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
+    # The same, in a person's words (migration 0005). Sent to the Assessor as one line of data.
+    ignore_note: Mapped[str] = mapped_column(default="", server_default=text("''"))
 
 
 class StageEvent(Base):
@@ -126,6 +133,11 @@ class Issue(Base):
     source: Mapped[str]  # assessor | manual
     edited_by: Mapped[str | None] = _fk_opt("users.id")
     created_at: Mapped[datetime] = _now()
+    # Migration 0004. ``removed_reason`` is a ``RemovalReason``; None on rows removed before it.
+    removed_reason: Mapped[str | None]
+    removed_note: Mapped[str | None]
+    removed_at: Mapped[datetime | None]
+    kept_despite_ignore: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class IssueEvidence(Base):
@@ -135,6 +147,12 @@ class IssueEvidence(Base):
     issue_id: Mapped[str] = _fk("issues.id")
     media_id: Mapped[str] = _fk("media.id")
     ts_s: Mapped[Decimal | None]
+    # Where in the image the issue is, as fractions from the top-left (migration 0004). All four
+    # or none.
+    box_x1: Mapped[float | None] = mapped_column(Float)
+    box_y1: Mapped[float | None] = mapped_column(Float)
+    box_x2: Mapped[float | None] = mapped_column(Float)
+    box_y2: Mapped[float | None] = mapped_column(Float)
 
 
 class Approval(Base):

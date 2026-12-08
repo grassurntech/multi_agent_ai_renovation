@@ -115,8 +115,10 @@ ROWS: list[Row] = [
         "/units/{unit_id}/issues/{issue_id}/remove",
         FIELD_OR_PM,
         ok=frozenset({303}),
+        data={"reason": "duplicate"},
         params=_assessed_with_issue,
     ),  # fmt: skip
+    Row("POST", "/units/{unit_id}/ignore", FIELD_OR_PM, ok=frozenset({303}), params=_assessed),
     Row(
         "POST",
         "/units/{unit_id}/issues/add",

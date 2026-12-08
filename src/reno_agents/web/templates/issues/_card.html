@@ -1,4 +1,6 @@
-{# One issue. ``card`` = {issue, evidence}. The same markup is the HTMX answer to an edit. #}
+{# One issue. ``card`` = {issue, evidence, thumb, token}. The same markup is the HTMX answer to an
+   edit. #}
+{% from "_box.html" import box_layer %}
 {% set issue = card.issue %}
 <article class="issue-card" id="issue-{{ issue.id }}">
   <div class="issue-head">
@@ -7,6 +9,7 @@
     <span class="tag">{{ issue.room }}</span>
     <span class="tag">{{ issue.category }}</span>
     {% if issue.needs_review %}<span class="tag warn">needs a human look</span>{% endif %}
+    {% if issue.kept_despite_ignore %}<span class="tag warn">On the ignore list, kept: safety</span>{% endif %}
     {% if issue.source == "manual" %}<span class="tag teal">added by hand</span>{% elif issue.edited_by %}<span class="tag teal">edited</span>{% endif %}
   </div>
   <p class="issue-meta">
@@ -15,10 +18,16 @@
     · Confidence {{ "%.0f"|format(issue.confidence * 100) }}%
   </p>
   {% if error %}<p class="alert alert-error" role="alert">{{ error }}</p>{% endif %}
+  {% if card.thumb %}
+  <a class="issue-thumb boxed" href="{{ card.thumb.href }}">
+    <img src="{{ card.thumb.src }}" alt="Where the issue is (open the full picture)" loading="lazy">
+    {{ box_layer(card.thumb.rect) }}
+  </a>
+  {% endif %}
   {% if card.evidence %}
   <ul class="issue-evidence">
     {% for ev in card.evidence %}
-    <li><a href="{{ evidence_url(unit.id, ev.media_id, "issues", "#t=%s"|format(ev.ts_s) if ev.ts_s is not none else "") }}">Evidence{% if ev.ts_s is not none %} at {{ ev.ts_s }} s{% endif %}</a></li>
+    <li><a href="{{ evidence_url(unit.id, ev.media_id, "issues", "#t=%s"|format(ev.ts_s) if ev.ts_s is not none else "", ev=ev.id if ev.box_x1 is not none else "") }}">Evidence{% if ev.ts_s is not none %} at {{ ev.ts_s }} s{% endif %}</a></li>
     {% endfor %}
   </ul>
   {% endif %}
@@ -54,8 +63,18 @@
         <button class="btn btn-primary btn-sm" type="submit">Save changes</button>
       </div>
     </form>
-    <form class="issue-actions" method="post" action="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-post="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-target="#issue-{{ issue.id }}" hx-swap="outerHTML" hx-confirm="Remove this issue?">
+    <form class="stack remove-form" method="post" action="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-post="/units/{{ unit.id }}/issues/{{ issue.id }}/remove" hx-target="#issue-{{ issue.id }}" hx-swap="outerHTML">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <fieldset class="choices">
+        <legend>Remove this issue because</legend>
+        {% for value, label in removal_reasons %}
+        <label class="choice"><input type="radio" name="reason" value="{{ value }}" required{% if value == remove_reason %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <div class="field">
+        <label for="n-{{ issue.id }}">Note (needed for "Other")</label>
+        <textarea id="n-{{ issue.id }}" name="note" rows="2" maxlength="{{ note_max }}">{{ remove_note }}</textarea>
+      </div>
       <button class="btn btn-ghost btn-sm" type="submit">Remove issue</button>
     </form>
   </details>

@@ -117,8 +117,8 @@ def test_demo_llm_answers_match_the_agent_schemas() -> None:
                 role="user",
                 parts=[
                     types.Part(text="UNIT code=DEMO-101\nBatch 1 of 1."),
-                    types.Part(text="MEDIA id=m-1 room=Kitchen kind=photo"),
-                    types.Part(text="MEDIA id=m-2 room=Bath 1 kind=video t=4.0s"),
+                    types.Part(text="MEDIA id=m-1 room=Kitchen kind=photo size=1600x1200"),
+                    types.Part(text="MEDIA id=m-2 room=Bath 1 kind=video size=1280x720 t=4.0s"),
                 ],
             )
         ]

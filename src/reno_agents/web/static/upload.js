@@ -13,6 +13,10 @@
   var list = document.getElementById("upload-list");
   var summary = document.getElementById("upload-summary");
   var retryBtn = document.getElementById("upload-retry");
+  var sendBtn = document.getElementById("upload-send");
+  // Absent once the unit is past the stages an assessor run is allowed in.
+  var assessBtn = document.getElementById("assess-send");
+  var hasBefore = assessBtn !== null && !assessBtn.hidden; // the server knows what is stored
   var csrf = document.querySelector('meta[name="csrf-token"]').content;
   var maxPhoto = Number(form.dataset.maxPhotoMb) * 1048576;
   var maxVideo = Number(form.dataset.maxVideoMb) * 1048576;
@@ -47,6 +51,15 @@
     summary.textContent = items.length ? done + " of " + items.length + " uploaded" +
       (failed ? ", " + failed + " need attention" : "") : "";
     retryBtn.hidden = !items.some(function (i) { return i.state === "failed" || (i.state === "rejected" && i.retryable); });
+    nextStep();
+  }
+
+  // "Upload" while there is something to send; "Assess the unit" once nothing is left to send.
+  function nextStep() {
+    var busy = items.some(function (i) { return i.state === "waiting" || i.state === "sending"; });
+    var ready = items.some(function (i) { return i.state === "ready"; });
+    sendBtn.hidden = busy || !ready;
+    if (assessBtn) assessBtn.hidden = busy || ready || !hasBefore;
   }
 
   function tooBig(file) {
@@ -101,7 +114,8 @@
     running += 1;
     item.tries += 1;
     var data = new FormData();
-    data.append("phase", document.getElementById("phase").value);
+    var phase = document.getElementById("phase").value;
+    data.append("phase", phase);
     data.append("room", item.room.value);
     data.append("file", item.file, item.file.name);
     var xhr = new XMLHttpRequest();
@@ -129,6 +143,7 @@
       var text = doc.querySelector(".upload-msg") || doc.querySelector(".alert");
       var note = text ? text.textContent.trim() : "";
       if (xhr.status === 200 && row) {
+        if (phase === "before") hasBefore = true;
         finish(row.dataset.state === "duplicate" ? "duplicate" : "stored", note || "Stored");
       } else if (xhr.status >= 500 || xhr.status === 0) {
         lost();
@@ -161,6 +176,7 @@
     items.forEach(function (item) { if (item.state === "ready") queue(item); });
     pump();
   });
+  nextStep();
   retryBtn.addEventListener("click", function () {
     items.forEach(function (item) {
       if (item.state === "failed" || (item.state === "rejected" && item.retryable)) { item.tries = 0; queue(item); }

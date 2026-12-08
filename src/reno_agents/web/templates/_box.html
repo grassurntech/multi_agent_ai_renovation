@@ -1,0 +1,9 @@
+{# The yellow box over a picture. ``rect`` is ``media.boxes.svg_rect``: whole numbers on a
+   1000 by 1000 grid stretched over the image, so it follows the picture at any size. A dark line
+   under the yellow one keeps it visible on light walls. Wrap the image and this in ``.boxed``. #}
+{% macro box_layer(rect) %}
+<svg class="box-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
+  <rect class="box-edge" x="{{ rect.x }}" y="{{ rect.y }}" width="{{ rect.width }}" height="{{ rect.height }}"/>
+  <rect class="box-mark" x="{{ rect.x }}" y="{{ rect.y }}" width="{{ rect.width }}" height="{{ rect.height }}"/>
+</svg>
+{% endmacro %}
