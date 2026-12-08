@@ -18,10 +18,21 @@
     });
   }
 
-  // Capture on the document, so this runs before htmx sends the issues page's run button.
+  // Undoing the change takes the warning away.
+  function settle() {
+    if (!unsaved()) warning.hidden = true;
+  }
+  form.addEventListener("input", settle);
+  form.addEventListener("change", settle);
+
+  // Forms that start an assessor run carry data-assessor-run: the run buttons and the Retry of a
+  // failed run. Capture on the document, so this runs before htmx sends them.
   document.addEventListener("submit", function (e) {
-    var action = e.target.getAttribute("action") || "";
-    if (!/\/assess$/.test(action) || !unsaved()) return;
+    if (!e.target.hasAttribute("data-assessor-run")) return;
+    if (!unsaved()) {
+      warning.hidden = true;
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     list.open = true;

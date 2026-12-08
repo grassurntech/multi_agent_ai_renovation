@@ -1,6 +1,6 @@
 {# The form behind "Assess the unit": needs ``unit`` and ``csrf_token``. It sits outside the
    upload form (forms can't nest); the button names it with ``form="assess-form"``. #}
-<form id="assess-form" method="post" action="/units/{{ unit.id }}/assess">
+<form id="assess-form" method="post" action="/units/{{ unit.id }}/assess" data-assessor-run>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="then" value="issues">
 </form>

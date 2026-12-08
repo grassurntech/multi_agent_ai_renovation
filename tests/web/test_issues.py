@@ -1064,3 +1064,32 @@ def test_pages_with_the_ignore_form_guard_unsaved_changes(
         warning = re.search(r"<p[^>]*data-unsaved[^>]*>", page)
         assert (warning is not None) is guarded, url
         assert warning is None or " hidden" in warning.group(0)
+
+
+def test_every_form_that_starts_an_assessor_run_is_marked_for_the_guard(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    """The run button on both pages and the Retry of a failed assessor run, not the planner's."""
+    unit_id = _make_unit(factory, "draft")
+    _before_media(factory, unit_id)
+    with factory() as s:
+        jobs = {
+            kind: Job(kind=kind, unit_id=unit_id, status="failed", attempts=3)
+            for kind in ("assess_unit", "plan_unit")
+        }
+        s.add_all(jobs.values())
+        s.commit()
+        ids = {kind: job.id for kind, job in jobs.items()}
+    login_as("admin", "pm")
+    issues = client.get(URL.format(unit=unit_id)).text
+    for page in (issues, client.get(f"/upload?unit_id={unit_id}").text):
+        run = re.search(rf'<form[^>]*action="/units/{unit_id}/assess"[^>]*>', page)
+        assert run is not None and "data-assessor-run" in run.group(0)
+    status = client.get(f"/units/{unit_id}/_jobs").text
+    retry = {
+        kind: re.search(rf'<form[^>]*action="/jobs/{job_id}/retry"[^>]*>', status)
+        for kind, job_id in ids.items()
+    }
+    assert all(retry.values()), status
+    assert "data-assessor-run" in retry["assess_unit"].group(0)
+    assert "data-assessor-run" not in retry["plan_unit"].group(0)

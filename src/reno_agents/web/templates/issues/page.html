@@ -17,7 +17,7 @@
 <div class="unit-actions">
   {% if unit.stage != "ready_to_lease" %}<a class="btn btn-ghost" href="/upload?unit_id={{ unit.id }}">{{ "Add more images" if media_count else "Upload images" }}</a>{% endif %}
   {% if can_assess %}
-  <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-area" hx-swap="innerHTML">
+  <form method="post" action="/units/{{ unit.id }}/assess" hx-post="/units/{{ unit.id }}/assess" hx-target="#job-area" hx-swap="innerHTML" data-assessor-run>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn btn-teal" type="submit"{% if not media_count %} disabled{% endif %}>{{ "Re-run assessor" if unit.stage == "assessed" else "Run assessor" }}</button>
   </form>
