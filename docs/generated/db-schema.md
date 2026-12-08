@@ -347,6 +347,8 @@ Unique: (kind) where (active)
 | `ignore_categories` | `JSON()` | no |  |
 | `ignore_rooms` | `JSON()` | no |  |
 | `ignore_note` | `String()` | no |  |
+| `inspector_user_id` | `String(length=36)` | yes | `users.id` |
+| `qa_user_id` | `String(length=36)` | yes | `users.id` |
 
 Unique: (code)
 
