@@ -43,6 +43,7 @@
   </section>
 </div>
 
+{% if show_summary %}
 <section class="card" aria-labelledby="h-summary">
   <h2 id="h-summary">Latest daily summary{% if summary %} <span class="muted">· {{ summary.run_date }}</span>{% endif %}</h2>
   {% if summary %}
@@ -51,6 +52,7 @@
   <p class="muted">No daily summary yet. The first one is written after the next daily run.</p>
   {% endif %}
 </section>
+{% endif %}
 
 <section aria-labelledby="h-units" class="units-list">
   <h2 id="h-units">Units</h2>

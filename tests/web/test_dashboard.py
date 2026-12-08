@@ -105,7 +105,7 @@ def test_dashboard_shows_latest_daily_summary(
             )
         )
         s.commit()
-    login_as("pm")
+    login_as("admin")
     page = client.get("/").text
     assert "Daily summary for 2026-11-30" in page
     assert "OLD BODY LINE" not in page
@@ -116,8 +116,29 @@ def test_dashboard_shows_latest_daily_summary(
 
 
 def test_dashboard_without_a_summary_says_so(client: TestClient, login_as: LoginAs) -> None:
-    login_as("pm")
+    login_as("admin")
     assert "No daily summary yet" in client.get("/").text
+
+
+@pytest.mark.parametrize("role", ["pm", "field_inspector", "asset_manager", "qa_reviewer"])
+def test_the_daily_summary_is_for_admins_only(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], role: str
+) -> None:
+    """It is a team-wide report (owner's testing note, 2026-12-08)."""
+    with factory() as s:
+        s.add(DailySummary(run_date=date(2026, 11, 30), highlights="h", body="TEAM WIDE BODY\n"))
+        s.commit()
+    login_as(role)
+    page = client.get("/").text
+    assert "TEAM WIDE BODY" not in page
+    assert "daily summary" not in page.lower()
+
+
+def test_an_admin_who_is_also_a_pm_sees_the_daily_summary(
+    client: TestClient, login_as: LoginAs
+) -> None:
+    login_as("pm", "admin")
+    assert "Latest daily summary" in client.get("/").text
 
 
 def test_dashboard_100_units_renders_under_300ms(

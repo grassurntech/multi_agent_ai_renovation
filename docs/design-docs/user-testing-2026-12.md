@@ -101,9 +101,9 @@ is. Who reviews (field inspector or PM), and when (unit assessed or planned), st
 **Anti-goals.** Batch 2 fails, even if it technically works, if any of these happen:
 - an issue disappears without a trace;
 - an ignore setting hides a safety problem;
-- text a user types in a batch 2 field (the removal note) reaches a model prompt. Text that
-  already reaches models today (issue descriptions, the unit code) stays as `docs/SECURITY.md`
-  accepts it;
+- the removal note reaches a model prompt. Text that already reaches models (issue
+  descriptions, the unit code, and since follow-up 5 the "not being renovated" note) stays as
+  `docs/SECURITY.md` accepts it;
 - a box is drawn somewhere other than where the model or person put it.
 
 **Approaches considered.**
@@ -234,6 +234,43 @@ is. Who reviews (field inspector or PM), and when (unit assessed or planned), st
 - **Adding later isn't included.** In batch 2, a photo can't be added or changed on an existing
   issue.
 
+### 5. Follow-ups from testing (2026-12-08, owner approved)
+
+**Disclosure arrows.** "Not being renovated", "Left out" and "Edit or remove" show the browser's
+arrow. They opened before, but nothing said so.
+
+**Upload page buttons** (with JavaScript):
+
+| Moment | Button shown |
+|---|---|
+| No files chosen | none |
+| Files chosen | Upload |
+| Uploading | progress only |
+| Finished | Assess the unit |
+
+- "Assess the unit" queues the Assessor and opens the issues page. It shows only in the stages a
+  run is allowed in, when the unit has at least one "before" file and nothing is waiting to go up.
+  That includes coming back to the page later (builder's call: saving the ignore list reloads the
+  page, and the button must not vanish).
+- Failed files keep their Retry. Without JavaScript the Upload button is always there and the
+  result page offers "Assess the unit".
+
+**A note for the Assessor.** "Anything else not being renovated?", at most 500 characters, in the
+"Not being renovated" form (`units.ignore_note`, migration 0005).
+- The note goes in the Assessor's user message as one cleaned line of data, never in its
+  instruction. The consolidator never sees it.
+- The Assessor reports everything as it would without the note, and sets `matches_note` on a
+  finding the note clearly covers.
+- **Code decides what happens,** exactly as for ticked categories and rooms: a marked finding is
+  stored under "Left out"; a `safety` or `system_level` one stays live with the "kept" tag.
+  `matches_note` is ignored when the unit has no note. A merged finding is left out only if every
+  member was marked.
+- **Accepted risk:** the note could still sway what the model reports or how severe it calls it.
+  The people who may write it may already remove any issue by hand.
+- Rejected: telling the model not to report those things at all. A wrong call would leave no trace.
+
+**Daily summary on the dashboard:** admins only. The daily email's recipients don't change.
+
 **Migration (0004):**
 - `issue_evidence`: four nullable float box columns;
 - `issues`: `removed_reason` and `removed_note`, both nullable (existing removed rows have
@@ -245,7 +282,7 @@ Regenerate `docs/generated/db-schema.md`.
 **Non-goals for batch 2:**
 - redrawing or deleting an Assessor box;
 - restoring a removed issue;
-- free-text ignore notes;
+- free-text ignore notes (added later as follow-up 5);
 - adding a photo to an existing issue;
 - video on hand-added issues;
 - showing every issue's box on one photo;

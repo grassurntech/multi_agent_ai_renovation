@@ -2,7 +2,8 @@
 
 Counts by stage, the in-progress budget and the pending decisions come from the daily run's own
 figures (``daily.portfolio_facts``), so the page and the morning email never disagree. The latest
-daily summary is shown as escaped preformatted text. Units are filtered by stage, PM and at-risk,
+daily summary, a team-wide report, is read and shown for admins only, as escaped preformatted
+text. Units are filtered by stage, PM and at-risk,
 sorted in Python by code (TD-008) and paged 50 at a time.
 """
 
@@ -94,9 +95,12 @@ def dashboard(
 
     counts = facts["units_by_stage"]
     budget = facts["in_progress_budget"]
-    summary = s.scalars(
-        select(DailySummary).order_by(DailySummary.run_date.desc()).limit(1)
-    ).first()
+    show_summary = has_role(user, "admin")
+    summary = None
+    if show_summary:
+        summary = s.scalars(
+            select(DailySummary).order_by(DailySummary.run_date.desc()).limit(1)
+        ).first()
     filters = {
         k: v for k, v in (("stage", stage), ("pm", pm), ("at_risk", "1" if at_risk else "")) if v
     }
@@ -111,6 +115,7 @@ def dashboard(
             "pending": facts["decisions_pending"],
             "completed_yesterday": facts["completed_yesterday"],
             "at_risk_count": len(facts["at_risk_units"]),
+            "show_summary": show_summary,
             "summary": {"run_date": summary.run_date.isoformat(), "body": summary.body}
             if summary
             else None,
