@@ -1,6 +1,6 @@
 # Unit assignment: people see their own units
 
-Status: Accepted · Last updated: 2026-12-08 · Plan: [2026-12-08-unit-assignment.md](../exec-plans/active/2026-12-08-unit-assignment.md)
+Status: Accepted, built (in review) · Last updated: 2026-12-08 · Plan: [2026-12-08-unit-assignment.md](../exec-plans/active/2026-12-08-unit-assignment.md)
 
 ## Intent
 
@@ -98,7 +98,8 @@ These follow from the rules above; the owner has not been asked about each one.
   stored, so the People box can show it as needing a replacement ("no longer active", "no longer
   holds the role").
 - Asset manager: any approval on the unit with decision pending, or decided by them. A plan that
-  was approved automatically does not count.
+  was approved automatically does not count. An automatic approval stores the submitting PM as its
+  decider, so the rule counts only a person's approve or reject.
 - Leasing: a ready-to-lease unit gives the leasing view only (the leasing page and finished-work
   photos), never the unit page, as today.
 
@@ -122,7 +123,8 @@ services. A unit with no PM waits for an admin to assign one.
 
 - Only an admin changes the PM or the QA reviewer. An admin or the unit's PM changes or clears the
   inspector.
-- The person chosen must be active and hold the role.
+- The person chosen must be active and hold the role. People who share a name are listed with their
+  email, so they can be told apart.
 - A QA reviewer who is the unit's PM, was its PM before a change in the People box, has acted as
   it or marked its work complete is refused. So is making the current reviewer the PM.
 - Each change is written to the audit log with the person before and after, which is how a former

@@ -28,8 +28,12 @@ _TBD_
 | Model answer invalid | Pydantic validation | One retry with the error appended, then the job fails and the queue retries |
 | Model down or slow during the daily run | Exception or timeout (`min(300 s, stale/2)`) | Summary still sent with fixed highlights text; all figures are code-rendered |
 | One room fills a unit's after-media limit | Uploads refused | Raise `RENO_MAX_MEDIA_PER_UNIT_PHASE`; media can't be deleted (TD-021) |
+| A unit has no active PM, inspector or reviewer | Admin dashboard "Needs people" | It waits; its alerts go to admins. Nothing notifies anyone that it waits |
+| New code on a database that was not upgraded | Pages fail with a 500; nothing checks at start-up | Stop the app, back up, `alembic upgrade head` (TD-025) |
+| Two uploads at once with JavaScript off | One stalls about 30 s and gets 503 | Send it again (TD-035) |
 
 ## Runbooks
 - **Start:** `uv run alembic upgrade head`, then `uv run reno-worker` (SIGTERM stops it after the current job) and `uv run reno-web`, from the repo root or with `RENO_BASE_DIR` set. First admin: `uv run reno-admin create-admin`.
+- **Upgrade:** stop both processes, back up the database, `uv run alembic upgrade head`, start again. After migration 0006, inspectors and QA reviewers see no units until an admin assigns them.
 - **A job failed:** an admin reads the error on the jobs page (or `jobs.error`), fixes the cause and retries it there; the unit's PM can retry too.
 - **Email failed:** fix SMTP, then retry the rows on the admin outbox page.

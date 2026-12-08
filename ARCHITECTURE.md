@@ -16,10 +16,11 @@ Built so far: phase 1 (domain core), phase 2 (database, media, job worker, agent
 | Calc | Money, costing and approval rules, working-day schedule, escalations, QA metrics | `src/reno_agents/calc/` | design §3, §5.2–5.4 |
 | Reference | Loads inventory, labor rates and tier rules once per process | `src/reno_agents/reference.py` | design §6 |
 | DB | SQLAlchemy models, exact `DecimalType`, Alembic migrations, generated schema doc | `src/reno_agents/db/` | [db-schema.md](docs/generated/db-schema.md) |
-| Media | Store (path-safe keys; local disk or GCS), intake (magic-byte typing, limits, metadata stripping, dedupe), video probe/frames, model-ready labelled parts, orphan sweep | `src/reno_agents/media/`, `services/media_sweep.py` | design §4 |
+| Media | Store (path-safe keys; local disk or GCS), intake (magic-byte typing, limits, metadata stripping, dedupe), video probe/frames, model-ready labelled parts, issue boxes (per model family in, fractions stored), orphan sweep | `src/reno_agents/media/`, `services/media_sweep.py` | design §4 |
 | Jobs | DB-backed queue (atomic claim, backoff, heartbeat, stale requeue), named locks, daily schedule, `reno-worker` with `@register` handlers | `src/reno_agents/jobs/` | [RELIABILITY.md](docs/RELIABILITY.md) |
 | Agents | Tool-free ADK `LlmAgent` builders and output schemas; runtime (`run_structured`, one retry, model routing) | `src/reno_agents/agents/` | [tool-free-agents.md](docs/design-docs/tool-free-agents.md) |
 | Services | Per-agent use cases: units/stage audit, assessment, planning + scope approval, coordination (POs, costs, change requests, hand-off), daily run, QA review | `src/reno_agents/services/` | design §5 |
+| Access | The one rule for who sees and acts on a unit, and the assigning of its PM, inspector and QA reviewer | `services/access.py`, `services/assignment.py` | [unit-assignment.md](docs/design-docs/unit-assignment.md) |
 | Notify | Email outbox written with the change it reports; `Notifier` with SMTP, log and memory implementations | `src/reno_agents/notify/`, `emailaddr.py` | [RELIABILITY.md](docs/RELIABILITY.md) |
 | Web app | FastAPI + Jinja2 + HTMX screens for every role; route modules are discovered, not registered; PO and QA PDFs, QA evidence zip; `reno-web`, `reno-admin` | `src/reno_agents/web/` | [web-app.md](docs/product-specs/web-app.md), [FRONTEND.md](docs/FRONTEND.md) |
 | Accounts and reference data | Users, roles, scrypt passwords, lockout; versioned inventory and labor uploads that replace the CSVs without a restart | `services/users.py`, `passwords.py`, `services/reference_admin.py` | [SECURITY.md](docs/SECURITY.md) |
@@ -36,6 +37,7 @@ Every agent step follows one shape: the service gathers records → builds a tex
 - **Agents do judgment, code does arithmetic** — no model-produced number is used for money or schedule maths.
 - **Only services change a unit's stage**, through `services/units.apply_event` (row lock + audit row); agents and routes never do.
 - **A web request never calls a model**: routes call services for quick database work and enqueue a job for anything else.
+- **One visibility rule** (`services/access.py`): every page, list, file and download asks it; a unit the user may not see answers 404.
 - **SQLite writes serialise** (`db/base.py`): a transaction takes the write lock when it opens, so a read-check-write guard can't be overtaken. Long-lived sessions (worker, CLI, page reads, login, upload store, migrations) are *lazy*: they take it at the first write or `SELECT … FOR UPDATE`, never across a model call.
 - **Cost is bounded per unit**: media per phase, batches per run, live issues and request sizes are capped (design §4–§5).
 - **Records beat model output**: QA costs, issue lists and recorded swaps come from records; the QA agent supplies only verdicts and photo judgements, reconciled by id.

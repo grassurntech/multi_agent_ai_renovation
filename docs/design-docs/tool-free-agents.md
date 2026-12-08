@@ -1,6 +1,6 @@
 # Tool-free agents, reconciled by code
 
-**Status:** Accepted · **Date:** 2026-12-01 · **Last updated:** 2026-12-03 · **Phase:** 2, 3
+**Status:** Accepted · **Date:** 2026-12-01 · **Last updated:** 2026-12-08 · **Phase:** 2, 3
 
 ## Decision
 Each of the four agents is an ADK `LlmAgent` that makes **one structured-output call with no tools**. A service module gathers what the agent needs from the database and inventory, calls it, validates the answer with Pydantic (one retry with the error appended), then **reconciles it against the database** before anything is stored.
@@ -13,7 +13,7 @@ Each of the four agents is an ADK `LlmAgent` that makes **one structured-output 
 ## What reconciliation means per agent
 | Agent | Model supplies | Code enforces |
 |-------|----------------|---------------|
-| Assessor | Issues with media citations | Evidence must be in the batch; video timestamps within the clip; issues with no valid evidence dropped; room forced to the media's tag |
+| Assessor | Issues with media citations, an optional box per citation, and a mark on what the unit's note covers | Evidence must be in the batch; video timestamps within the clip; issues with no valid evidence dropped; room forced to the media's tag; a bad or unplaceable box is dropped and the evidence kept; ignored rooms, categories and marked findings are left out visibly, never a safety or system-level one; the mark counts only when the unit has a note |
 | Planner | Group, task code, quantity per issue | Unknown issue ids dropped; tier floored by severity; unknown group → procurement needed; unit mismatch / missing labor flagged; every issue gets a line |
 | Coordinator | A highlights paragraph only | All figures rendered by code; unknown watch-list codes dropped; highlight sentences with links, addresses or figures not in the facts dropped; fixed text if the model fails |
 | QA | A verdict per line, a judgement per issue | Verdicts keyed to approved lines only (missing → not verifiable); counted only from a call that carried after media able to show the row (its room, or no room); across batches the more cautious verifiable answer wins; swaps only from the PM's record; outcome from `qa_outcome` |
