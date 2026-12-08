@@ -236,20 +236,28 @@ def daily_run(
     return summary
 
 
-def portfolio_facts(s: Session, today: date, settings: Settings) -> dict[str, Any]:
+def portfolio_facts(
+    s: Session, today: date, settings: Settings, units: Sequence[Unit] | None = None
+) -> dict[str, Any]:
     """The summary's figures for ``today`` without writing anything or calling a model.
 
     The same computation ``daily_run`` feeds the summary with (``_facts``): units by stage, the
     in-progress budget, at-risk units, yesterday's completions and pending decisions. The web
     dashboard shows it live. Reads only; money is rendered as cent strings.
+
+    With ``units``, every figure, pending decisions included, counts only those units; without,
+    all of them.
     """
-    units = sorted(s.scalars(select(Unit)), key=lambda u: (u.code, u.id))
+    only = None if units is None else [u.id for u in units]
+    units = sorted(
+        s.scalars(select(Unit)) if units is None else units, key=lambda u: (u.code, u.id)
+    )
     days = [
         _evaluate(s, u, today=today, settings=settings)
         for u in units
         if u.stage == Stage.IN_PROGRESS
     ]
-    return _facts(s, units, days, today)
+    return _facts(s, units, days, today, only)
 
 
 def _escalation_key(day: _UnitDay, e: Escalation) -> str:
@@ -413,7 +421,11 @@ def _record_sent(s: Session, unit_id: str, e: Escalation, now: datetime) -> None
 
 
 def _facts(
-    s: Session, units: Sequence[Unit], days: Sequence[_UnitDay], today: date
+    s: Session,
+    units: Sequence[Unit],
+    days: Sequence[_UnitDay],
+    today: date,
+    only: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Everything the summary states, computed in code. Money is rendered as cent strings."""
     stages = Counter(u.stage for u in units)
@@ -431,9 +443,9 @@ def _facts(
         "at_risk_units": [{"code": d.code, "reasons": d.reasons} for d in days if d.reasons],
         "completed_yesterday": [_code(u.code) for u in units if u.completed_on == yesterday],
         "decisions_pending": {
-            "approvals": _count(s, Approval, Approval.decision == "pending"),
-            "draft_pos": _count(s, PurchaseOrder, PurchaseOrder.status == "draft"),
-            "qa_reviews": _count(s, QaReport, QaReport.decision == "pending"),
+            "approvals": _count(s, Approval, Approval.decision == "pending", only),
+            "draft_pos": _count(s, PurchaseOrder, PurchaseOrder.status == "draft", only),
+            "qa_reviews": _count(s, QaReport, QaReport.decision == "pending", only),
         },
     }
 
@@ -616,8 +628,12 @@ def _latest_baseline(s: Session, unit_id: str) -> Baseline | None:
     return max(rows, key=lambda b: b.version, default=None)
 
 
-def _count(s: Session, model: Any, condition: Any) -> int:
-    return int(s.scalar(select(func.count()).select_from(model).where(condition)) or 0)
+def _count(s: Session, model: Any, condition: Any, only: Sequence[str] | None = None) -> int:
+    """Rows matching ``condition``; with ``only``, those of these units."""
+    query = select(func.count()).select_from(model).where(condition)
+    if only is not None:
+        query = query.where(model.unit_id.in_(only))
+    return int(s.scalar(query) or 0)
 
 
 def _code(code: str) -> str:

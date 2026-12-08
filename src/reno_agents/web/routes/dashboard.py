@@ -1,10 +1,11 @@
 """The portfolio dashboard: ``GET /``.
 
-Counts by stage, the in-progress budget and the pending decisions come from the daily run's own
-figures (``daily.portfolio_facts``), so the page and the morning email never disagree. The latest
-daily summary, a team-wide report, is read and shown for admins only, as escaped preformatted
-text. Units are filtered by stage, PM and at-risk,
-sorted in Python by code (TD-008) and paged 50 at a time.
+It covers the units the user may open (every unit for an admin). Counts by stage, the in-progress
+budget and the pending decisions come from the daily run's own figures
+(``daily.portfolio_facts``), computed over those units, so an admin's page and the morning email
+never disagree. The latest daily summary, a team-wide report, is read and shown for admins only,
+as escaped preformatted text. Units are filtered by stage, PM and at-risk, sorted in Python by
+code (TD-008) and paged 50 at a time.
 """
 
 from dataclasses import dataclass
@@ -15,8 +16,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.db.models import DailySummary, Unit, User
+from reno_agents.db.models import DailySummary, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.access import visible_units
 from reno_agents.services.daily import portfolio_facts
 from reno_agents.services.planning import clean_text
 from reno_agents.timeutil import local_today
@@ -59,10 +61,10 @@ def dashboard(
     if stage and stage not in {st.value for st in Stage}:
         raise ValueError("Unknown stage filter")
     settings = request.app.state.settings
-    facts = portfolio_facts(s, local_today(settings), settings)
+    units = visible_units(s, user)
+    facts = portfolio_facts(s, local_today(settings), settings, units)
     risks = {u["code"]: list(u["reasons"]) for u in facts["at_risk_units"]}
 
-    units = sorted(s.scalars(select(Unit)), key=lambda u: (u.code, u.id))
     shown = [
         u
         for u in units
@@ -120,6 +122,9 @@ def dashboard(
             if summary
             else None,
             "rows": rows,
+            "empty_text": "No units match."
+            if units or has_role(user, "admin")
+            else "No units are assigned to you yet.",
             "pager": make_pager("/", filters, page, len(shown)),
             "filters": {"stage": stage, "pm": pm, "at_risk": at_risk},
             "stages": [(st.value, stage_title(st.value)) for st in Stage],

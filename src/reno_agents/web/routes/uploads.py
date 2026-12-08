@@ -35,6 +35,7 @@ from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.intake import ROOMS, ingest_path
 from reno_agents.media.store import MediaStore
+from reno_agents.services.access import workable
 from reno_agents.web.deps import DB, require_roles, require_worker, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.routes.issues import ignore_context
@@ -104,7 +105,9 @@ def upload_page(
     unit = unit_for(unit_id, user, s) if unit_id else None
     if unit is not None:
         require_worker(unit, user)
-    units = list(s.scalars(select(Unit).order_by(Unit.code).limit(LIST_LIMIT)))
+    units = list(
+        s.scalars(select(Unit).where(workable(user)).order_by(Unit.code).limit(LIST_LIMIT))
+    )
     settings = request.app.state.settings
     return render(
         request,

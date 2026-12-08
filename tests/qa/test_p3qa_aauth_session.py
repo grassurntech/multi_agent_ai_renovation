@@ -103,9 +103,10 @@ def test_default_dev_secret_cannot_forge_a_session(tmp_path: Path) -> None:
         assert env.settings.app_env == "dev"
         pm = env.user("pm")
         with env.client() as client:
-            sign_in(env, client, "field_inspector")
-            # A field inspector learns the PM's id from an ordinary page they may open...
+            # A field inspector learns the PM's id from an ordinary page they may open (the
+            # dashboard of a unit they share)...
             seed.add_unit(env.factory, "U-1", pm_user_id=pm.id)
+            sign_in(env, client, "field_inspector")
             assert pm.id in client.get("/").text
         # ...then forges the PM's session with the published default key (epoch is a small int).
         with env.client() as attacker:

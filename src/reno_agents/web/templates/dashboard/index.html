@@ -105,7 +105,7 @@
     </table>
   </div>
   {% else %}
-  <p class="muted">No units match.</p>
+  <p class="muted">{{ empty_text }}</p>
   {% endif %}
   {% include "units/_pager.html" %}
 </section>
