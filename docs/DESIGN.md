@@ -19,12 +19,12 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 
 | Group | Tokens |
 |---|---|
-| Brand | `--teal-dark #2D5C5A`, `--teal-mid #5B9490`, `--teal-light #7BB5B1`, `--black #0A0A0A`, `--pure-black #000000`, `--white #FFFFFF`, `--off-white #F5F7F7` |
+| Brand | `--teal-deep #1C3B3A` (button edges), `--teal-dark #2D5C5A`, `--teal-mid #5B9490`, `--teal-light #7BB5B1`, `--black #0A0A0A`, `--pure-black #000000`, `--white #FFFFFF`, `--off-white #F5F7F7` |
 | Neutrals | `--gray-50 #F9FAFB`, `--gray-100 #F3F4F6`, `--gray-200 #E5E7EB`, `--gray-400 #9CA3AF`, `--gray-500 #6B7280`, `--gray-600 #4B5563`, `--gray-700 #374151` |
 | Status | `--danger`/`--danger-bg`, `--warn`/`--warn-bg`, `--ok`/`--ok-bg` (text meets 4.5:1 on its tint) |
 | Type | Headings Montserrat 300/500/600 with `-0.025em` tracking; body is the system UI stack. H1 32/300, H2 24/300, H3 18/500, body 15 px, small 13 px |
 | Shape | `--radius 8px`, `--radius-tag 4px`, `--radius-pill 9999px` |
-| Depth, motion | No shadow at rest, `--shadow-md` on hover; `--motion 0.2s cubic-bezier(0.4, 0, 0.2, 1)`; `prefers-reduced-motion` turns transitions off |
+| Depth, motion | No shadow at rest, `--shadow-md` on hover (unit page buttons are the exception, below); `--motion 0.2s cubic-bezier(0.4, 0, 0.2, 1)`; `prefers-reduced-motion` turns transitions off |
 | Layout | Container at most 1280 px, gutters 16 / 24 / 48 px (below 768, below 1024, above) |
 
 **Colour rules.** Never use the old emerald `#10B981` (a test checks). Teal text on white only at
@@ -35,6 +35,9 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
   because white on `#5B9490` is 3.4:1),
   `.btn-ghost` (outline), `.btn-ghost-dark` (on the black header); `.btn-sm`, `.btn-block`.
 - **Section jump links:** `.jump-nav`, outlined pill buttons with a 44 px tap height.
+- **Raised buttons (unit page, owner decision):** inside `.unit-page`, header actions are teal with a
+  solid bottom edge and shadow (the one waiting on the user is black on a teal edge), section links
+  are white on a teal edge and squared off, and both press flat on click. Tags and badges stay flat.
 - **Needs a price:** an included line without a required estimate gets a `--danger` outline in CSS
   (`:has()`, no script); the total box links to each one, which is the accessible cue.
 - **Card:** `.card`, gray-50 with 24 px padding; `.card-link` adds the hover lift.

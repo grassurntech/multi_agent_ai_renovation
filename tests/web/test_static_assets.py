@@ -99,3 +99,26 @@ def test_issue_box_js_draws_without_inline_use_or_html_injection() -> None:
         assert banned not in js, banned
     page = (TEMPLATES / "issues" / "page.html").read_text(encoding="utf-8")
     assert "static_url('issue-box.js')" in page and "defer" in page
+
+
+def _rule(css: str, selector: str) -> str:
+    found = re.search(rf"(?m)^{re.escape(selector)} \{{([^}}]*)\}}", css)
+    assert found, f"no rule for {selector}"
+    return found.group(1)
+
+
+def test_unit_page_buttons_have_depth_and_a_pressed_state() -> None:
+    css = (STATIC / "units.css").read_text(encoding="utf-8")
+    # A solid bottom edge at rest (0 offset blur) is what reads as a button, not a tag.
+    for selector in (".unit-page .unit-links .btn", ".unit-page .jump-nav a"):
+        assert re.search(r"0 [34]px 0 var\(--teal-", _rule(css, selector)), selector
+        pressed = _rule(css, selector + ":active")
+        assert "translateY(" in pressed and "0 1px 0 var(--teal-" in pressed, selector
+    # Section links are squared off: the pill shape is what tags and badges use.
+    assert "border-radius: var(--radius);" in _rule(css, ".unit-page .jump-nav a")
+
+
+def test_raised_buttons_stay_on_the_unit_page() -> None:
+    shared = (STATIC / "app.css").read_text(encoding="utf-8")
+    assert "unit-page" not in shared
+    assert "border-radius: var(--radius-pill);" in _rule(shared, ".jump-nav a")
