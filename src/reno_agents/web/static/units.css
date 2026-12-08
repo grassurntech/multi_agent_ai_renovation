@@ -94,6 +94,7 @@
 @media (min-width: 640px) {
   .stat-grid { grid-template-columns: repeat(3, 1fr); }
   .filters { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .filters.filters-admin { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
 }
 @media (min-width: 900px) {
   .stat-grid { grid-template-columns: repeat(9, 1fr); }

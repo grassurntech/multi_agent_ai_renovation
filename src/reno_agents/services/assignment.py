@@ -11,6 +11,7 @@ from typing import Literal
 from sqlalchemy.orm import Session
 
 from reno_agents.db.models import Unit, User
+from reno_agents.domain.enums import Stage
 from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.services.access import ADMIN, INSPECTOR, PM, REVIEWER, holds, is_pm
 from reno_agents.services.activity import PEOPLE_CHANGED, log_activity
@@ -83,6 +84,19 @@ def set_people(
         )
     s.flush()
     return list(new)
+
+
+def missing_people(unit: Unit, users: Mapping[str, User]) -> list[Slot]:
+    """The slots that are empty or whose person no longer counts. A unit that is ready to lease
+    needs nobody. ``users`` holds the people by id, so a list of units loads them once."""
+    if unit.stage == Stage.READY_TO_LEASE:
+        return []
+    missing: list[Slot] = []
+    for slot, info in SLOTS.items():
+        user_id = getattr(unit, info.column)
+        if user_id is None or not holds(users.get(user_id), info.role):
+            missing.append(slot)
+    return missing
 
 
 def _require_assigner(unit: Unit, actor: User | None, slots: set[Slot]) -> None:

@@ -7,14 +7,16 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
+from assign_support import assign, put
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from seed_units import add_baseline, add_line, add_unit
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings
-from reno_agents.db.models import DailySummary, User
+from reno_agents.db.models import DailySummary, Unit, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.assignment import missing_people
 from reno_agents.services.daily import portfolio_facts
 from reno_agents.timeutil import local_today
 
@@ -288,3 +290,106 @@ def test_others_do_not_see_new_unit_button(
 ) -> None:
     login_as(role)
     assert 'href="/units/new"' not in client.get("/").text
+
+
+# --- units that need people (admins) --------------------------------------------------------------
+
+_NEEDS_TAG = '<span class="tag warn">Needs people</span>'
+
+
+def _staffed(
+    factory: sessionmaker[Session], make_user: Callable[..., User], code: str, **kwargs: str
+) -> tuple[str, dict[str, User]]:
+    """A unit with all three slots filled by people of its own."""
+    unit_id = add_unit(factory, code, **kwargs)
+    people = {
+        "pm": make_user("pm"),
+        "inspector": make_user("field_inspector"),
+        "qa": make_user("qa_reviewer"),
+    }
+    put(factory, unit_id, **people)
+    return unit_id, people
+
+
+@pytest.mark.parametrize(
+    ("empty", "expected"),
+    [((), []), (("qa",), ["qa"]), (("pm", "inspector", "qa"), ["pm", "inspector", "qa"])],
+)
+def test_missing_people_names_the_empty_slots(
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+    empty: tuple[str, ...],
+    expected: list[str],
+) -> None:
+    unit_id, people = _staffed(factory, make_user, "N-1")
+    put(factory, unit_id, **dict.fromkeys(empty))
+    users = {u.id: u for u in people.values()}
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        assert missing_people(unit, users) == expected
+
+
+def test_a_person_who_no_longer_counts_is_missing_and_a_ready_unit_needs_nobody(
+    factory: sessionmaker[Session], make_user: Callable[..., User]
+) -> None:
+    unit_id, people = _staffed(factory, make_user, "N-1")
+    people["inspector"].active = False
+    people["qa"].roles = ["pm"]
+    users = {u.id: u for u in people.values()}
+    ready = add_unit(factory, "N-2", stage="ready_to_lease")
+    with factory() as s:
+        unit, done = s.get(Unit, unit_id), s.get(Unit, ready)
+        assert unit is not None and done is not None
+        assert missing_people(unit, users) == ["inspector", "qa"]
+        assert missing_people(done, users) == []
+
+
+def test_an_admin_can_list_only_the_units_that_need_people(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+) -> None:
+    _staffed(factory, make_user, "N-1")
+    short, _ = _staffed(factory, make_user, "N-2")
+    put(factory, short, qa=None)
+    _, people = _staffed(factory, make_user, "N-3")
+    with factory() as s:
+        gone = s.get(User, people["inspector"].id)
+        assert gone is not None
+        gone.active = False
+        s.commit()
+    add_unit(factory, "N-4", stage="ready_to_lease")  # nobody, and nobody needed
+
+    login_as("admin")
+    everything = client.get("/").text
+    assert 'name="needs"' in everything
+    assert everything.count(_NEEDS_TAG) == 2
+    filtered = client.get("/?needs=1").text
+    assert listed_codes(filtered) == ["N-2", "N-3"]
+    assert re.search(r'name="needs" value="1" checked', filtered)
+
+
+@pytest.mark.parametrize("role", ["pm", "field_inspector", "qa_reviewer", "asset_manager"])
+def test_the_needs_people_filter_is_for_admins_only(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], role: str
+) -> None:
+    user = login_as(role)
+    unit_id = add_unit(factory, "N-1")
+    assign(factory, unit_id, user)
+    plain, asked = client.get("/").text, client.get("/?needs=1").text
+    assert listed_codes(plain) == listed_codes(asked) == ["N-1"]
+    for page in (plain, asked):
+        assert 'name="needs"' not in page and "Needs people" not in page
+
+
+def test_the_pager_keeps_the_needs_people_filter(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    for i in range(60):
+        add_unit(factory, f"N-{i:03d}")
+    login_as("admin")
+    first = client.get("/?needs=1").text
+    assert re.search(r'href="/\?[^"]*needs=1[^"]*page=2', first.replace("&amp;", "&"))
+    assert len(listed_codes(client.get("/?needs=1&page=2").text)) == 10

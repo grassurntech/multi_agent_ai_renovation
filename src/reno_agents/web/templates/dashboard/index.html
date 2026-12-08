@@ -43,7 +43,7 @@
   </section>
 </div>
 
-{% if show_summary %}
+{% if admin %}
 <section class="card" aria-labelledby="h-summary">
   <h2 id="h-summary">Latest daily summary{% if summary %} <span class="muted">· {{ summary.run_date }}</span>{% endif %}</h2>
   {% if summary %}
@@ -56,7 +56,7 @@
 
 <section aria-labelledby="h-units" class="units-list">
   <h2 id="h-units">Units</h2>
-  <form class="filters" method="get" action="/">
+  <form class="filters{% if admin %} filters-admin{% endif %}" method="get" action="/">
     <div class="field">
       <label for="f-stage">Stage</label>
       <select id="f-stage" name="stage">
@@ -79,6 +79,11 @@
     <div class="field field-check">
       <label for="f-risk"><input id="f-risk" type="checkbox" name="at_risk" value="1"{% if filters.at_risk %} checked{% endif %}> At risk only</label>
     </div>
+    {% if admin %}
+    <div class="field field-check">
+      <label for="f-needs"><input id="f-needs" type="checkbox" name="needs" value="1"{% if filters.needs %} checked{% endif %}> Needs people</label>
+    </div>
+    {% endif %}
     <div class="filter-actions">
       <button class="btn btn-primary btn-sm" type="submit">Filter</button>
       <a class="btn btn-ghost btn-sm" href="/">Clear</a>
@@ -96,7 +101,7 @@
         <tr data-unit-code="{{ row.code }}">
           <td data-label="Code"><a href="/units/{{ row.id }}">{{ row.code }}</a></td>
           <td data-label="Label">{{ row.label }}</td>
-          <td data-label="Stage"><span class="badge stage-{{ row.stage }}">{{ row.stage_label }}</span></td>
+          <td data-label="Stage"><span class="badge stage-{{ row.stage }}">{{ row.stage_label }}</span>{% if row.needs_people %} <span class="tag warn">Needs people</span>{% endif %}</td>
           <td data-label="PM">{{ row.pm_name or "—" }}</td>
           <td data-label="Risks">{% for risk in row.risks %}<span class="tag warn">{{ risk }}</span> {% else %}—{% endfor %}</td>
         </tr>
