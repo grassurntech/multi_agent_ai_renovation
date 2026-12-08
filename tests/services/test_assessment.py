@@ -2001,6 +2001,7 @@ def test_the_instruction_tells_the_model_to_report_everything_and_only_mark() ->
     instruction = str(build_assessor_agent("claude-x").instruction)
     assert "matches_note" in instruction and NOTE_LINE.rstrip(":") in instruction
     assert "never leave an issue out" in instruction
+    assert "before the first MEDIA label" in instruction  # the same words in a photo don't count
     assert "{" not in instruction and "}" not in instruction
 
 
@@ -2012,6 +2013,8 @@ def test_set_ignore_list_stores_the_note_on_one_line_and_can_clear_it(
     )
     assert unit.ignore_note == "Floors stay"
     set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[])
+    assert unit.ignore_note == "Floors stay"  # no note given: it is left as it is
+    set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[], note="")
     assert unit.ignore_note == ""
     with pytest.raises(ValueError, match="500"):
         set_ignore_list(session, unit.id, actor_id=pm.id, categories=[], rooms=[], note="x" * 501)

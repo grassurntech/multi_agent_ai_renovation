@@ -3,6 +3,7 @@
 {% block head %}
 <link rel="stylesheet" href="{{ static_url('uploads.css') }}">
 {% if unit and not closed %}<script src="{{ static_url('upload.js') }}" defer></script>{% endif %}
+{% if unit and not closed and ignore.editable %}<script src="{{ static_url('ignore-guard.js') }}" defer></script>{% endif %}
 {% endblock %}
 {% block content %}
 <h1>Upload photos and videos</h1>

@@ -21,9 +21,11 @@
     </fieldset>
     <div class="field">
       <label for="ignore-note">Anything else not being renovated?</label>
+      <input type="hidden" name="note_shown" value="1">
       <textarea id="ignore-note" name="note" rows="3" maxlength="{{ ignore.note_max }}">{{ ignore.note }}</textarea>
       <p class="hint">In your own words, for example "the kitchen cabinets are staying". The assessor reads it and marks what it covers.</p>
     </div>
+    <p class="alert alert-warn" role="alert" data-unsaved hidden>Save the list first, or the assessor won't see your changes.</p>
     <button class="btn btn-ghost btn-sm" type="submit">Save the list</button>
   </form>
 </details>

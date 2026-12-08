@@ -252,6 +252,8 @@ arrow. They opened before, but nothing said so.
   run is allowed in, when the unit has at least one "before" file and nothing is waiting to go up.
   That includes coming back to the page later (builder's call: saving the ignore list reloads the
   page, and the button must not vanish).
+- Neither page starts a run while the "Not being renovated" form has unsaved changes: it opens
+  the form and says to save first (`ignore-guard.js`).
 - Failed files keep their Retry. Without JavaScript the Upload button is always there and the
   result page offers "Assess the unit".
 

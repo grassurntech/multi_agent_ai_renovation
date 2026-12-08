@@ -263,13 +263,13 @@ def set_ignore_list(
     actor_id: str,
     categories: Sequence[str],
     rooms: Sequence[str],
-    note: str = "",
+    note: str | None = None,
 ) -> None:
     """Set what is not being renovated in this unit; the next run applies it.
 
     Categories and rooms only from the fixed lists. ``note`` is a person's own words, kept on
-    one line; empty clears it. ``IssueEditBlocked`` once the unit is past the stages an Assessor
-    run is allowed in.
+    one line; empty clears it and None leaves it as it is. ``IssueEditBlocked`` once the unit is
+    past the stages an Assessor run is allowed in.
     """
     unit = lock_unit(s, unit_id)
     if unit.stage not in IGNORE_STAGES:
@@ -284,7 +284,7 @@ def set_ignore_list(
     for value in rooms:
         if value not in ROOMS:
             raise ValueError(f"unknown room {value[:40]!r}")
-    text = _one_line(note)
+    text = unit.ignore_note if note is None else _one_line(note)
     if len(text) > MAX_IGNORE_NOTE_CHARS:
         raise ValueError(f"the note is longer than {MAX_IGNORE_NOTE_CHARS} characters")
     unit.ignore_categories = sorted(set(categories))

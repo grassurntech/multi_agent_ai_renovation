@@ -460,11 +460,20 @@ def ignore(
     category: list[str] = Form(default=[], max_length=50),
     room: list[str] = Form(default=[], max_length=50),
     note: str = Form(default="", max_length=4 * MAX_IGNORE_NOTE_CHARS),  # line breaks, spaces
+    # An empty field reads as an absent one, so the form says that it showed the box.
+    note_shown: str = Form(default="", max_length=2),
     s: Session = DB,
 ) -> Response:
     """Set what is not being renovated. Applied by the next assessor run."""
     try:
-        set_ignore_list(s, unit.id, actor_id=user.id, categories=category, rooms=room, note=note)
+        set_ignore_list(
+            s,
+            unit.id,
+            actor_id=user.id,
+            categories=category,
+            rooms=room,
+            note=note if note or note_shown else None,
+        )
     except IssueEditBlocked as exc:
         raise _blocked(exc) from exc
     log_activity(
@@ -472,8 +481,10 @@ def ignore(
         unit.id,
         actor_id=user.id,
         action="ignore_list_changed",
+        # The audit line sorts keys and is clipped: the note's key sorts last, so a long or
+        # misleading note never hides which rooms were ticked.
         detail={"categories": unit.ignore_categories, "rooms": unit.ignore_rooms}
-        | ({"note": unit.ignore_note} if unit.ignore_note else {}),
+        | ({"written_note": unit.ignore_note} if unit.ignore_note else {}),
     )
     back = return_path(request)
     return RedirectResponse(back if back != "/" else f"/units/{unit.id}/issues", status_code=303)

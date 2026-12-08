@@ -758,8 +758,9 @@ def test_ignore_form_saves_the_written_note_and_shows_it_escaped(
         assert 'maxlength="500"' in page
     with factory() as s:
         logged = s.scalars(select(Activity).where(Activity.action == "ignore_list_changed")).one()
-        assert logged.detail["note"] == _note_of(factory, assessed)
-    assert _ignore_post(client, assessed, {"note": ""}).status_code == 303
+        assert logged.detail["written_note"] == _note_of(factory, assessed)
+    emptied = {"note": "", "note_shown": "1"}  # as the form sends an emptied box
+    assert _ignore_post(client, assessed, emptied).status_code == 303
     assert _note_of(factory, assessed) == ""
 
 
@@ -1044,3 +1045,22 @@ def test_htmx_remove_updates_left_out_on_the_page(
         assert resp.text.strip().startswith('<div id="left-out" hx-swap-oob="true">')
         assert f"Left out ({n})" in resp.text and name in resp.text
         assert "issue-card" not in resp.text
+
+
+@pytest.mark.parametrize(("stage", "guarded"), [("draft", True), ("planned", False)])
+def test_pages_with_the_ignore_form_guard_unsaved_changes(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    stage: str,
+    guarded: bool,
+) -> None:
+    """A run costs money: it must not start while the list has changes nobody saved."""
+    unit_id = _make_unit(factory, stage)
+    login_as("pm")
+    for url in (URL.format(unit=unit_id), f"/upload?unit_id={unit_id}"):
+        page = client.get(url).text
+        assert ("ignore-guard.js" in page) is guarded, url
+        warning = re.search(r"<p[^>]*data-unsaved[^>]*>", page)
+        assert (warning is not None) is guarded, url
+        assert warning is None or " hidden" in warning.group(0)
