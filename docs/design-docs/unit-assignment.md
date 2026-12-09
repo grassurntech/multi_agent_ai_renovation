@@ -1,6 +1,6 @@
 # Unit assignment: people see their own units
 
-Status: Accepted, built (in review) · Last updated: 2026-12-08 · Plan: [2026-12-08-unit-assignment.md](../exec-plans/active/2026-12-08-unit-assignment.md)
+Status: Accepted, shipped (PR #16) · Last updated: 2026-12-08 · Plan: [2026-12-08-unit-assignment.md](../exec-plans/completed/2026-12-08-unit-assignment.md)
 
 ## Intent
 
