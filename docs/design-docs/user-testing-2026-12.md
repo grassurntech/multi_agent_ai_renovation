@@ -1,7 +1,7 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed (2026-12-09), awaiting approval; batch 4 not yet designed
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), not yet built; batch 4 not yet designed
 **Last updated:** 2026-12-09
 
 ## Why
