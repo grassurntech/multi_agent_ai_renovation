@@ -1,5 +1,7 @@
 # User Testing Batch 2: Issue Review Implementation Plan
 
+> **Outcome (2026-12-08):** shipped in PR #17 (merged). All ten tasks built test-first. Review and Rule 2 changed the result: a merged issue keeps the wording and box of its most severe finding, and removing an issue updates "Left out" in place. Not done: the check of one real unit through the actual Assessor.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reviewers see a yellow box on each photo around what the Assessor flagged. They can keep

@@ -1,5 +1,7 @@
 # Testing follow-ups (2026-12-08)
 
+> **Outcome (2026-12-08):** shipped in PR #17 (merged), with batch 2. Rule 2 added: no run starts while the ignore form has unsaved changes.
+
 **Goal:** the owner's second round of notes on batch 2.
 **Spec:** [user-testing-2026-12.md](../../design-docs/user-testing-2026-12.md) § 5. Same branch as batch 2.
 
@@ -25,4 +27,4 @@
 - The owner's running app: new code against the old database.
 
 ## Open
-- Which units each non-admin role sees: waiting on the owner.
+- None. Which units each role sees was settled by the unit assignment plan.

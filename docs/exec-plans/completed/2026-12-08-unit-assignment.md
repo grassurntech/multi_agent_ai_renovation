@@ -1,5 +1,7 @@
 # Unit Assignment Implementation Plan
 
+> **Outcome (2026-12-08):** shipped in PR #16 (merged). Rule 2 and review changed the result: only a person's approve or reject keeps an asset manager on a unit, namesakes show their email, and job links show only to those who may follow them.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** each unit has a PM, a field inspector and a QA reviewer, and people see and act on only their own units.

@@ -9,11 +9,11 @@ How execution plans work.
 
 ## Active plans
 - [2026-12-01-phase-3-web-app.md](exec-plans/active/2026-12-01-phase-3-web-app.md) — Phase 3 of 3: web app (auth, screens, uploads), email outbox + scheduler, PDFs, admin CSV uploads, GCS storage, Docker/Nixpacks/Cloud Run guide; fixes every Phase 3 tech-debt row. Tasks 1–13 built; deploy, end-to-end over HTTP and close-out open.
-- [2026-12-07-user-testing-batch-2.md](exec-plans/active/2026-12-07-user-testing-batch-2.md) — User testing round 1, batch 2: yellow issue boxes, ignore list, removal reasons, photos on hand-added issues. Built; in review.
-- [2026-12-08-testing-follow-ups.md](exec-plans/active/2026-12-08-testing-follow-ups.md) — Owner's testing notes on batch 2: arrows, upload buttons, a note for the Assessor, admin-only daily summary. Built; in review.
-- [2026-12-08-unit-assignment.md](exec-plans/active/2026-12-08-unit-assignment.md) — A PM, inspector and QA reviewer per unit; people see and act on only their own units. Built; in review.
 
 ## Completed plans
 - [2026-11-27-phase-1-domain-core.md](exec-plans/completed/2026-11-27-phase-1-domain-core.md) — Phase 1 of 3: rules and maths core (no AI/DB/web). Shipped in PR #2.
 - [2026-11-27-phase-2-agents.md](exec-plans/completed/2026-11-27-phase-2-agents.md) — Phase 2 of 3: DB, media intake + video frames, four tool-free ADK agents with per-agent models, job worker. Shipped in PR #6.
 - [2026-12-04-user-testing-batch-1.md](exec-plans/completed/2026-12-04-user-testing-batch-1.md) — User testing round 1, batch 1: quick fixes, evidence page, plan choices saved. Shipped in PR #14.
+- [2026-12-07-user-testing-batch-2.md](exec-plans/completed/2026-12-07-user-testing-batch-2.md) — User testing round 1, batch 2: yellow issue boxes, ignore list, removal reasons, photos on hand-added issues. Shipped in PR #17.
+- [2026-12-08-testing-follow-ups.md](exec-plans/completed/2026-12-08-testing-follow-ups.md) — Owner's testing notes on batch 2: arrows, upload buttons, a note for the Assessor, admin-only daily summary. Shipped in PR #17.
+- [2026-12-08-unit-assignment.md](exec-plans/completed/2026-12-08-unit-assignment.md) — A PM, inspector and QA reviewer per unit; people see and act on only their own units. Shipped in PR #16.
