@@ -38,7 +38,9 @@ def _unit(env: Env, code: str = "BLK-1", stage: str = "draft") -> str:
         unit = Unit(code=code, label="Blocking", stage=stage)
         s.add(unit)
         s.commit()
-        return unit.id
+        made = unit.id
+    env.seat()
+    return made
 
 
 def _write_during(

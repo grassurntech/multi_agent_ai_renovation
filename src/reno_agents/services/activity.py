@@ -27,6 +27,10 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+# A change of a unit's PM, inspector or reviewer: detail is slot, from_id, to_id.
+PEOPLE_CHANGED = "people_changed"
+
+
 def log_activity(
     s: Session,
     unit_id: str,

@@ -27,7 +27,8 @@
 - **Sessions.** Signed cookie (HttpOnly, SameSite=Lax, Secure in prod), 12 h; a password change, deactivation or logout ends all of a user's sessions. Prod refuses a placeholder or short `RENO_SECRET_KEY`. Dev replaces a blank or placeholder key with a random one per process, and `reno-web` listens on loopback unless `RENO_WEB_HOST` or prod says otherwise.
 - **Requests.** Every state change is a POST with the session's CSRF token; every response carries a CSP, `nosniff` and a referrer policy.
 - **Authorisation.** Checked in the route and again in the service (`set_expected_delivery`, `create_user`, `set_password` and `reference_history` rely on the route alone). Ids are looked up through their unit (404 outside it). Roles don't imply each other, and the last active admin can't be removed.
-- **Separation of duties.** An asset manager never decides their own request; only the unit's PM signs POs and records costs; the QA reviewer can't be the unit's PM, whoever completed the work, or anyone who acted as PM on the unit.
+- **Which units.** One rule (`services/access.py`) behind every page, list, file and download: admins see all units; a PM, inspector or QA reviewer those that name them while they are active and hold the role; an asset manager those with a pending approval or one they decided themselves; leasing the finished-work photos of ready units. Anything else answers 404, after the role check. Acting also needs the matching place on the unit ([unit-assignment.md](design-docs/unit-assignment.md)).
+- **Separation of duties.** An asset manager never decides their own request; only the unit's PM signs POs and records costs; the QA reviewer can't be the unit's PM, whoever completed the work, or anyone who acted as PM on the unit. The unit's inspector may also be its reviewer (accepted).
 - **Leasing** sees only after photos of units that are ready to lease.
 
 ## Known risks
@@ -35,4 +36,6 @@
 - The daily highlights, and the QA report summary, can still carry text steered by an upload (TD-020, TD-023).
 - No HSTS; the no-JS upload forms put the CSRF token in the URL; photos stay in a browser cache for an hour after sign-out (TD-024).
 - A field label or instruction inside a photo can still sway a model's judgement; code bounds what it can change, not whether the judgement is right.
+- A unit's PM sees the email of inspectors who share a name. Names that only look alike get no email, and may carry text-direction characters (TD-033).
+- A person taken off a unit can still see media their browser cached, for up to an hour; a request already running completes. Issue and upload services rely on the route for the assignment check (TD-034).
 - Not verified on real services: PostgreSQL locking, ffmpeg stripping outside CI, real SMTP, GCS and models.

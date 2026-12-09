@@ -165,6 +165,7 @@ def drive_unit(r: Rig, code: str, errors: list[BaseException]) -> str | None:
         people = _users(r, code.lower())
         with r.web() as s:
             unit = create_unit(s, code=code, label=code, pm_user_id=people["pm"])
+            unit.qa_user_id = people["qa_reviewer"]
             unit_id = unit.id
             s.commit()
         with r.web() as s:

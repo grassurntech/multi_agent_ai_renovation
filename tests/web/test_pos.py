@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,6 +24,12 @@ from reno_agents.config import Settings
 from reno_agents.db.models import Activity, PoLine, PurchaseOrder, ScopeLine, Task, Unit, User
 
 pytestmark = pytest.mark.usefixtures("pin_today")
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -118,10 +125,11 @@ def test_only_unit_pm_signs_po_403(
     approved: tuple[PlannedUnit, list[str]],
 ) -> None:
     planned, po_ids = approved
-    with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)  # a PM, but not this unit's
-        resp = post_form(other, f"/units/{planned.unit_id}/pos/{po_ids[0]}/sign", {})
-    assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):  # neither is this unit's PM
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(other, f"/units/{planned.unit_id}/pos/{po_ids[0]}/sign", {})
+        assert resp.status_code == status, roles
     assert _po(factory, po_ids[0]).status == "draft"
     assert _stage(factory, planned.unit_id) == "approved"
 
@@ -250,10 +258,11 @@ def test_only_the_unit_pm_sets_the_delivery_date_403(
     planned, po_ids = approved
     base = f"/units/{planned.unit_id}/pos/{po_ids[0]}"
     assert post_form(client, f"{base}/sign", {}).status_code == 303
-    with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)
-        resp = post_form(other, f"{base}/delivery", {"expected_delivery": TODAY.isoformat()})
-    assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(other, f"{base}/delivery", {"expected_delivery": TODAY.isoformat()})
+        assert resp.status_code == status, roles
     assert _po(factory, po_ids[0]).expected_delivery is None
 
 

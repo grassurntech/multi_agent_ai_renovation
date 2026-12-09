@@ -55,12 +55,8 @@ def _draft_with_media(world: World, user: User | None) -> Mapping[str, str]:
 
 
 def _failed_job(world: World, user: User | None) -> Mapping[str, str]:
-    """A failed job on the world unit; a PM is made the unit's PM, so the PM row is allowed."""
+    """A failed job on the world unit."""
     with world.factory() as s:
-        unit = s.get(Unit, world.unit_id)
-        assert unit is not None
-        if user is not None and "pm" in user.roles:
-            unit.pm_user_id = user.id
         job = s.scalars(select(Job).where(Job.unit_id == world.unit_id)).first()
         if job is None:
             job = Job(kind="assess_unit", unit_id=world.unit_id, status="failed", payload={})

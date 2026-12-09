@@ -71,6 +71,8 @@ def _reviewer(session: Session, email: str, extra: tuple[str, ...] = ()) -> User
 
 
 def _decide(session: Session, built, ref, report, reviewer: User):  # type: ignore[no-untyped-def]
+    built.unit.qa_user_id = reviewer.id  # the assigned reviewer, so any refusal is another rule
+    session.flush()
     return decide_qa(
         session, built.unit.id, report_id=report.id, reviewer_id=reviewer.id, passed=True,
         note=None, today=date(2026, 11, 20), settings=built.settings, ref=ref,
@@ -93,7 +95,7 @@ def test_the_unit_pm_cannot_review_even_with_the_reviewer_role(
     assert pm is not None
     pm.roles = ["pm", "qa_reviewer"]
     session.flush()
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="cannot review"):
         _decide(session, built, ref, report, pm)
 
 
@@ -135,7 +137,7 @@ def test_whoever_acted_as_pm_cannot_review_even_when_the_unit_names_no_pm(
         session.add(Approval(unit_id=built.unit.id, kind="change_request", total=Decimal("1"),
                              decision="approved", requested_by=other.id))  # fmt: skip
     session.flush()
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="cannot review"):
         _decide(session, built, ref, report, other)
 
 

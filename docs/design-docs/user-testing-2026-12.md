@@ -1,8 +1,8 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 designed (2026-12-07), awaiting approval; batches 3–4 not yet designed
-**Last updated:** 2026-12-07
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups built (2026-12-08), in review; batches 3–4 not yet designed
+**Last updated:** 2026-12-08
 
 ## Why
 
@@ -272,7 +272,8 @@ arrow. They opened before, but nothing said so.
   The people who may write it may already remove any issue by hand.
 - Rejected: telling the model not to report those things at all. A wrong call would leave no trace.
 
-**Daily summary on the dashboard:** admins only. The daily email's recipients don't change.
+**Daily summary on the dashboard:** admins only. (The email's recipients changed later, with
+[unit assignment](unit-assignment.md).)
 
 **Migration (0004):**
 - `issue_evidence`: four nullable float box columns;

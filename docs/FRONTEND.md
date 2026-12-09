@@ -29,8 +29,10 @@
 - **Autosaving forms** send back what the page last saw (the plan's `stage_seen`, `lines_seen`,
   `choices_seen`). The server writes only against those, and each save returns the next
   `choices_seen` as an out-of-band htmx swap.
-- **Page scripts** (`static/upload.js`, `static/plan.js`) are enhancements: the page works without
-  them. There is no JavaScript test runner, so check their behaviour in a browser (TD-032).
+- **Page scripts** (`static/upload.js`, `static/plan.js`, `static/issue-box.js`,
+  `static/ignore-guard.js`) are enhancements: the page works without them, except that drawing a box
+  needs `issue-box.js`. There is no JavaScript test runner; two Node harnesses in `tests/web/js/`
+  cover the upload buttons and the ignore guard, so check the rest in a browser (TD-032).
 - **CSRF.** Every POST sends the session token, in one of three ways:
   - the `X-CSRF-Token` header. `base.html` adds it to every htmx request with `hx-headers`, and
     renders the token in `<meta name="csrf-token">` for scripts such as `upload.js`;
@@ -53,7 +55,8 @@
     plain `UserView` copy, so an error page still renders after a rollback. Logout bumps the
     epoch, which signs the user out everywhere.
   - `require_roles(...)`: `admin` doesn't imply the other roles.
-  - `unit_for`: the unit, or 404.
+  - `unit_for`: the unit if the user may see it, else 404. Acting needs the matching place on it
+    (`require_worker` and `services/access.py`); pages offer only what would be accepted.
   - `owned(s, Model, id, unit_id)`: any unit-scoped id must belong to the unit, else 404.
 - **Errors** (`web/errors.py`). Raise the service exception and let the handler map it:
   - `PermissionError` → 403;
@@ -81,5 +84,6 @@
   test fails. Each role signs in alone and must get the row's `ok` status if allowed, else 403.
   Anonymous users are redirected to `/login?next=`. Add rows in `tests/web/access_rows_<area>.py`
   as `ROWS: list[Row]` (types from `tests/web/access_matrix.py`, example `access_rows_auth.py`),
-  with `params` to create the objects a path needs.
+  with `params` to create the objects a path needs. A route that names a unit or its files must also
+  answer 404 to someone with the role who is not on the unit.
 - Test basenames must be unique across `tests/`, because test folders have no `__init__.py`.

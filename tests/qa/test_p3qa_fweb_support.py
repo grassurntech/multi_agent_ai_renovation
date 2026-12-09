@@ -6,6 +6,7 @@ puts ``tests/qa`` on ``sys.path``). It holds no tests of its own.
 """
 
 import re
+import sys
 from collections.abc import Callable, Iterator
 from itertools import count
 from pathlib import Path
@@ -25,6 +26,10 @@ from reno_agents.media.store import LocalMediaStore
 from reno_agents.services.users import create_user
 from reno_agents.web.app import create_app
 from reno_agents.web.security import SECURITY_HEADERS
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "web"))
+
+from assign_support import assign_free, put  # noqa: E402, F401  (``put`` re-exported)
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "data" / "sample"
@@ -103,7 +108,8 @@ def qa_make_user(qa_factory: sessionmaker[Session]) -> Callable[..., User]:
                 password=password,
             )
             s.commit()
-            return user
+        assign_free(qa_factory, user)  # on the units that exist now (their empty slots)
+        return user
 
     return make
 

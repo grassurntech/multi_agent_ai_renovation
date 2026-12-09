@@ -22,10 +22,12 @@ from typing import Any
 
 import pytest
 from access_matrix import ANY_USER, PUBLIC, Row, World, collect_rows
+from assign_support import assign, unassign_all
 from conftest import ROLES, csrf, login
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from seed_units import add_frame, add_media
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.routing import Mount
 
@@ -80,8 +82,15 @@ def world(factory: sessionmaker[Session]) -> World:
         return World(factory=factory, unit_id=unit.id)
 
 
-def _call(client: TestClient, row: Row, world: World, user: User | None) -> Any:
+def _call(
+    client: TestClient, row: Row, world: World, user: User | None, *, assigned: bool = True
+) -> Any:
     values = dict(row.params(world, user)) if row.params else {}
+    # The harness, never a row's ``params``, decides whether the caller is on the unit.
+    if not assigned:
+        unassign_all(world.factory, world.unit_id)
+    elif user is not None:
+        assign(world.factory, world.unit_id, user)
     path = row.path.format(**values)
     if row.method == "GET":
         return client.get(path)
@@ -149,3 +158,58 @@ def test_unsafe_routes_refuse_a_missing_csrf_token(
         values = dict(row.params(world, user)) if row.params else {}
         resp = client.request(row.method, row.path.format(**values), data=dict(row.data))
     assert resp.status_code == 403
+
+
+# Every route that names a unit, directly or through one of its jobs. A new one joins this list by
+# having a row, which ``test_every_route_has_a_row`` insists on.
+UNIT_ROWS = [r for r in ALL_ROWS if "{unit_id}" in r.path or "{job_id}" in r.path]
+
+
+# One case per role: a row's setup runs once per world.
+NOT_ON_IT = [
+    (row, role)
+    for row in UNIT_ROWS
+    if isinstance(row.allowed, frozenset)
+    for role in sorted(row.allowed - {"admin", "leasing"})
+]
+
+
+@pytest.mark.parametrize(
+    ("row", "role"), NOT_ON_IT, ids=[f"{r.method} {r.path} {role}" for r, role in NOT_ON_IT]
+)
+def test_someone_not_on_the_unit_gets_not_found(
+    app: FastAPI, world: World, make_user: Callable[..., User], row: Row, role: str
+) -> None:
+    """The right role is not enough: a direct address of another's unit looks like no unit."""
+    with TestClient(app, follow_redirects=False) as client:
+        user = make_user(role)
+        assert login(client, user.email) == 303
+        resp = _call(client, row, world, user, assigned=False)
+    assert resp.status_code == 404, (resp.status_code, resp.text[:200])
+
+
+# The rows above name media that doesn't exist, so they get 404 whoever asks. These use real files.
+MEDIA_ROWS = [r for r in UNIT_ROWS if "{media_id}" in r.path and r.method == "GET"]
+WORKING_ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer")
+
+
+@pytest.mark.parametrize("role", WORKING_ROLES)
+@pytest.mark.parametrize("row", MEDIA_ROWS, ids=[r.path for r in MEDIA_ROWS])
+def test_a_real_file_is_there_only_for_someone_on_the_unit(
+    app: FastAPI, world: World, make_user: Callable[..., User], row: Row, role: str
+) -> None:
+    store = app.state.store
+    photo = add_media(world.factory, store, world.unit_id)
+    video = add_media(world.factory, store, world.unit_id, kind="video")
+    frame = add_frame(world.factory, store, video, world.unit_id)
+    path = row.path.format(
+        unit_id=world.unit_id,
+        media_id=video if "{frame_id}" in row.path else photo,
+        frame_id=frame,
+    )
+    with TestClient(app, follow_redirects=False) as client:
+        user = make_user(role)
+        assert login(client, user.email) == 303
+        assert client.get(path).status_code == 404
+        assign(world.factory, world.unit_id, user)
+        assert client.get(path).status_code == 200  # so the 404 above was about who asked

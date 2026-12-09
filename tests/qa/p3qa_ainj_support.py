@@ -32,6 +32,8 @@ WEB_TESTS = REPO / "tests" / "web"
 if str(WEB_TESTS) not in sys.path:
     sys.path.insert(0, str(WEB_TESTS))
 
+from assign_support import assign, assign_free  # noqa: E402, F401  (re-exported)
+
 SAMPLE = REPO / "data" / "sample"
 PASSWORD = "correct horse battery"  # test-only
 CANARY = "CANARY-7f3a"
@@ -118,11 +120,16 @@ def make_user(factory: sessionmaker[Session]) -> Callable[..., User]:
 
 
 @pytest.fixture
-def login_as(client: TestClient, make_user: Callable[..., User]) -> Callable[..., User]:
+def login_as(
+    client: TestClient, make_user: Callable[..., User], factory: sessionmaker[Session]
+) -> Callable[..., User]:
+    """Whoever signs in is also put on the units that exist then (their empty slots)."""
+
     def do(*roles: str, display_name: str | None = None) -> User:
         user = make_user(*roles, display_name=display_name)
         data = {"email": user.email, "password": PASSWORD, "csrf_token": csrf_of(client)}
         assert client.post("/login", data=data).status_code == 303
+        assign_free(factory, user)
         return user
 
     return do

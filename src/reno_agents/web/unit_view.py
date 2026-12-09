@@ -10,8 +10,8 @@ is: the templates escape it, and nothing here marks anything safe.
 Sorting is done in Python (TD-008: SQLite orders Decimal columns as text).
 """
 
-from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -43,7 +43,11 @@ from reno_agents.db.models import (
 )
 from reno_agents.jobs.queue import UNFINISHED
 from reno_agents.media.intake import ROOMS
+from reno_agents.services.access import ADMIN, holds, is_pm
+from reno_agents.services.activity import PEOPLE_CHANGED
+from reno_agents.services.assignment import SLOTS, Slot
 from reno_agents.services.daily import unit_projection
+from reno_agents.services.qa_review import barred_reviewers
 from reno_agents.timeutil import local_today
 
 PHASES: tuple[tuple[str, str], ...] = (
@@ -153,6 +157,72 @@ def unit_header(s: Session, unit: Unit) -> UnitHeader:
         approved_on=date_text(unit.approved_on),
         completed_on=date_text(unit.completed_on),
     )
+
+
+# --- the unit's people ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    slot: Slot
+    title: str
+    current_id: str  # "" when the slot is empty
+    current_name: str | None
+    empty_text: str  # what a reader sees for an empty slot
+    note: str | None  # why the person there no longer counts
+    editable: bool
+    choices: list[tuple[str, str]]  # (user id, name)
+
+
+def people_context(s: Session, unit: Unit, viewer: User) -> list[PersonRow]:
+    """The People box: an admin is offered every slot, the unit's PM only the inspector."""
+    editable: set[Slot] = set()
+    if holds(viewer, ADMIN):
+        editable = set(SLOTS)
+    elif is_pm(unit, viewer):
+        editable = {"inspector"}
+    users = {u.id: u for u in s.scalars(select(User))}
+    barred = barred_reviewers(s, unit) if "qa" in editable else set()
+    rows = []
+    for slot, info in SLOTS.items():
+        current_id: str | None = getattr(unit, info.column)
+        current = users.get(current_id) if current_id else None
+        choices: list[tuple[str, str]] = []
+        if slot in editable:
+            offered = [
+                u for u in users.values()
+                if holds(u, info.role) and not (slot == "qa" and u.id in barred)
+            ]  # fmt: skip
+            # Whoever is there stays in the list, so saving another slot never drops them.
+            if current is not None and current not in offered:
+                offered.append(current)
+            offered.sort(key=lambda u: (u.display_name.casefold(), u.id))
+            names = Counter(u.display_name.casefold() for u in offered)
+            choices = [
+                # Two people with one name could not be told apart: add the address.
+                (u.id, f"{u.display_name} ({u.email})")
+                if names[u.display_name.casefold()] > 1
+                else (u.id, u.display_name)
+                for u in offered
+            ]
+        note = None
+        if current is not None and not current.active:
+            note = "no longer active"
+        elif current is not None and not holds(current, info.role):
+            note = "no longer holds the role"
+        rows.append(
+            PersonRow(
+                slot=slot,
+                title=info.title,
+                current_id=current_id or "",
+                current_name=current.display_name if current else None,
+                empty_text="Not assigned (an admin chooses)" if slot == "qa" else "Not assigned",
+                note=note,
+                editable=slot in editable,
+                choices=choices,
+            )
+        )
+    return rows
 
 
 # --- media ----------------------------------------------------------------------------------------
@@ -617,6 +687,16 @@ def detail_text(detail: Any) -> str | None:
     return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
 
 
+def _people_text(detail: Any, names: Mapping[str, str]) -> str | None:
+    """``Field inspector: Not assigned → Name``: names, never ids."""
+    if not isinstance(detail, dict) or detail.get("slot") not in SLOTS:
+        return None
+    before, after = (
+        names.get(str(detail.get(key)), "Not assigned") for key in ("from_id", "to_id")
+    )
+    return f"{SLOTS[detail['slot']].title}: {before} → {after}"
+
+
 def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[str, Any]:
     # Newest first, and no more than the page shows: a long-lived unit has many rows.
     events = list(
@@ -635,7 +715,13 @@ def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
             .limit(AUDIT_LIMIT)
         )
     )
-    names = user_names(s, [e.actor_user_id for e in events] + [a.actor_user_id for a in acts])
+    people = [a.detail for a in acts if a.action == PEOPLE_CHANGED and isinstance(a.detail, dict)]
+    names = user_names(
+        s,
+        [e.actor_user_id for e in events]
+        + [a.actor_user_id for a in acts]
+        + [d.get(key) for d in people for key in ("from_id", "to_id")],
+    )
     merged: list[tuple[datetime, str, AuditEntry]] = []
     for e in events:
         merged.append(
@@ -659,8 +745,10 @@ def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
                 AuditEntry(
                     stamp(a.at, settings),
                     "action",
-                    a.action,
-                    detail_text(a.detail),
+                    "People changed" if a.action == PEOPLE_CHANGED else a.action,
+                    _people_text(a.detail, names)
+                    if a.action == PEOPLE_CHANGED
+                    else detail_text(a.detail),
                     names.get(a.actor_user_id) if a.actor_user_id else None,
                 ),
             )

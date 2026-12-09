@@ -11,6 +11,7 @@ from decimal import Decimal
 
 import pytest
 import test_p3rc_fweb_support  # noqa: F401  # first: it puts tests/web on sys.path
+from assign_support import put
 from qa_support import seed_qa
 from sqlalchemy import select
 from test_p3rc_fweb_support import (  # noqa: F401  (fixtures are used by name)
@@ -142,8 +143,10 @@ def test_someone_who_ran_the_unit_as_pm_cannot_decide_its_qa(env: Env, act: str)
     assert resp.status_code == 403, (act, resp.status_code, resp.text[:200])
     assert _stage(env, unit_id) == "qa_review"
     assert env.bad == []
-    # and an independent reviewer still can
-    assert _decide(env.browser(env.user("qa_reviewer")), unit_id, report_id).status_code == 303
+    # and an independent reviewer, once the unit names them, still can
+    independent = env.user("qa_reviewer")
+    put(env.factory, unit_id, qa=independent)
+    assert _decide(env.browser(independent), unit_id, report_id).status_code == 303
 
 
 @pytest.mark.parametrize(

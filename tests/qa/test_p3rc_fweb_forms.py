@@ -35,7 +35,9 @@ def _assessed_issue(env: Env) -> tuple[str, str]:
         )  # fmt: skip
         s.add(issue)
         s.commit()
-        return unit.id, issue.id
+        made = unit.id, issue.id
+    env.seat()
+    return made
 
 
 @pytest.mark.xfail(
@@ -161,6 +163,7 @@ def test_a_hostile_unit_code_that_is_accepted_stays_safe_in_the_bundle_and_pdf_n
             continue
         unit_id = resp.headers["location"].rsplit("/", 1)[-1]
         world = seed_qa(env.factory, unit_id, pm_user_id=None)
+        env.seat()
         for suffix in ("pdf", "bundle.zip"):
             r = qa.get(f"/units/{unit_id}/qa/{world.report_id}/{suffix}")
             assert r.status_code == 200, (code, suffix, r.status_code)

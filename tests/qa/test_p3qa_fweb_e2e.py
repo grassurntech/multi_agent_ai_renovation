@@ -360,6 +360,11 @@ def test_unit_lifecycle_over_http(
             unit = s.get(Unit, unit_id)
             pm_user = s.scalars(select(User).where(User.email == "pm@example.com")).one()
             assert unit is not None and unit.pm_user_id == pm_user.id
+            # The inspector and the reviewer are put on the unit (the People box does this).
+            for column, email in (("inspector_user_id", "fi"), ("qa_user_id", "qa")):
+                person = s.scalars(select(User).where(User.email == f"{email}@example.com")).one()
+                setattr(unit, column, person.id)
+            s.commit()
 
         # 3. The field inspector uploads before media, then asks for the assessor (enqueue only).
         resp = fi.upload(

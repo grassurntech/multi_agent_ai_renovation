@@ -317,8 +317,15 @@ def test_pm_inbox_lists_signable_pos_only(
 ) -> None:
     with TestClient(app, follow_redirects=False) as pm:
         user = login_as("pm", on=pm)
-        no_pm = make_planned_unit(factory, web_settings, pm_user_id=None, code="U-NOPM")
-        submit_through_service(factory, web_settings, no_pm, pm_id=user.id)  # any PM may submit
+        mine = make_planned_unit(factory, web_settings, pm_user_id=user.id, code="U-MINE")
+        submit_through_service(factory, web_settings, mine, pm_id=user.id)
+        no_pm = make_planned_unit(factory, web_settings, pm_user_id=user.id, code="U-NOPM")
+        submit_through_service(factory, web_settings, no_pm, pm_id=user.id)
+        with factory() as s:
+            emptied = s.get(Unit, no_pm.unit_id)
+            assert emptied is not None
+            emptied.pm_user_id = None
+            s.commit()
         done = make_planned_unit(factory, web_settings, pm_user_id=user.id, code="U-DONE")
         submit_through_service(factory, web_settings, done, pm_id=user.id)
         with factory() as s:
@@ -327,5 +334,6 @@ def test_pm_inbox_lists_signable_pos_only(
             unit.stage = "ready_to_lease"
             s.commit()
         html = pm.get("/approvals").text
-    assert f"/units/{no_pm.unit_id}/pos/" in html  # a PM-less unit any PM may sign
+    assert f"/units/{mine.unit_id}/pos/" in html
+    assert f"/units/{no_pm.unit_id}/pos/" not in html  # nobody can sign it until a PM is named
     assert f"/units/{done.unit_id}/pos/" not in html  # nothing to sign any more

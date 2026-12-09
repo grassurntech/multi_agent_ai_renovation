@@ -14,9 +14,16 @@ from starlette.responses import Response
 
 from reno_agents.db.models import Unit, User
 from reno_agents.domain.enums import Stage
-from reno_agents.web.deps import DB, has_role, is_unit_pm, require_roles, unit_for
+from reno_agents.services.access import is_pm, is_worker
+from reno_agents.web.deps import DB, has_role, require_roles, unit_for
 from reno_agents.web.templating import render
-from reno_agents.web.unit_view import SECTION_BY_NAME, SECTIONS, build_sections, unit_header
+from reno_agents.web.unit_view import (
+    SECTION_BY_NAME,
+    SECTIONS,
+    build_sections,
+    people_context,
+    unit_header,
+)
 
 router = APIRouter()
 
@@ -34,7 +41,9 @@ def unit_page(
     settings = request.app.state.settings
     context = build_sections(s, unit, settings, show_errors=has_role(user, "admin"))
     context.update({"unit": unit_header(s, unit), "sections": SECTIONS})
-    context["plan_is_mine"] = unit.stage == Stage.PLANNED and is_unit_pm(unit, user)
+    context["people"] = people_context(s, unit, user)
+    context["plan_is_mine"] = unit.stage == Stage.PLANNED and is_pm(unit, user)
+    context["can_work"] = is_worker(unit, user)  # Issues and Upload photos
     return render(request, "units/page.html", context)
 
 

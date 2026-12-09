@@ -459,7 +459,12 @@ def test_dashboard_pm_filter(
         s.commit()
     assert login(qa_client, pm.email).status_code == 303
     assert set(_codes(qa_client.get(f"/?pm={pm.id}").text)) == {"P-0001"}
+    assert set(_codes(qa_client.get("/?pm=none").text)) == set()  # not theirs to see
+    assert set(_codes(qa_client.get(f"/?pm={other.id}").text)) == set()
+    admin = qa_make_user("admin")
+    assert login(qa_client, admin.email).status_code == 303
     assert set(_codes(qa_client.get("/?pm=none").text)) == {"P-0003"}
+    assert set(_codes(qa_client.get(f"/?pm={other.id}").text)) == {"P-0002"}
 
 
 # --- uploads: item count and size limits --------------------------------------------------------

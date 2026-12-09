@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from assign_support import assign, seated
 from conftest import LoginAs, login
 from fastapi.testclient import TestClient
 from seed_units import (
@@ -33,6 +34,7 @@ from reno_agents.db.models import (
 )
 from reno_agents.domain.enums import Stage
 from reno_agents.media.store import MediaStore
+from reno_agents.services.assignment import set_people
 from reno_agents.timeutil import local_today
 
 SECTIONS = (
@@ -47,6 +49,12 @@ SECTIONS = (
     "audit",
     "jobs",
 )
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def section_ids(html: str) -> list[str]:
@@ -464,21 +472,23 @@ def test_plan_button_is_primary_for_any_pm_while_the_unit_has_none(
 
 
 @pytest.mark.parametrize(
-    ("role", "stage"),
-    [("asset_manager", "planned"), ("pm", "planned"), ("pm", "approved")],
+    ("roles", "stage"),
+    [(("asset_manager",), "planned"), (("pm", "admin"), "planned"), (("pm",), "approved")],
 )
 def test_plan_button_is_secondary_for_everyone_else(
     client: TestClient,
     login_as: LoginAs,
     factory: sessionmaker[Session],
     make_user: Callable[..., User],
-    role: str,
+    roles: tuple[str, ...],
     stage: str,
 ) -> None:
     owner = make_user("pm")
-    viewer = login_as(role)
+    viewer = login_as(*roles)
     pm_id = viewer.id if stage == "approved" else owner.id
     unit_id = add_unit(factory, "HB-3", stage=stage, pm_user_id=pm_id)
+    if "asset_manager" in roles:
+        assign(factory, unit_id, viewer)
     head = _head(client.get(f"/units/{unit_id}").text)
     assert f'class="btn btn-ghost btn-sm" href="/units/{unit_id}/plan"' in head
 
@@ -525,3 +535,17 @@ def test_the_unit_page_scopes_its_raised_buttons(
     html = client.get(f"/units/{unit_id}").text
     start = html.index('<div class="unit-page">')
     assert start < html.index('<header class="unit-head">') < html.index('<nav class="jump-nav"')
+
+
+def test_audit_log_names_the_people_in_a_change_never_their_ids(
+    client: TestClient, make_user: Callable[..., User], factory: sessionmaker[Session]
+) -> None:
+    admin, inspector = make_user("admin"), make_user("field_inspector")
+    unit_id = add_unit(factory, "U-PPL-1")
+    with factory() as s:
+        set_people(s, unit_id, actor_id=admin.id, changes={"inspector": (None, inspector.id)})
+        s.commit()
+    assert login(client, admin.email) == 303
+    page = client.get(f"/units/{unit_id}/_audit").text
+    assert f"Field inspector: Not assigned → {inspector.display_name}" in page
+    assert inspector.id not in page and "people_changed" not in page

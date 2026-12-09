@@ -259,6 +259,7 @@ def _people(factory: sessionmaker[Session]) -> None:
             [
                 User(email="am@example.com", display_name="am", roles=["asset_manager"]),
                 User(email="pm@example.com", display_name="pm", roles=["pm"]),
+                User(email="admin@example.com", display_name="admin", roles=["admin"]),
             ]
         )
         s.commit()
@@ -295,7 +296,7 @@ def test_two_schedulers_on_one_tick_still_summarise_and_mail_once(
     with factory() as s:
         assert s.scalar(select(func.count()).select_from(DailySummary)) == 1
         rows = list(s.scalars(select(Outbox)))
-    assert sorted(r.to[0] for r in rows) == ["am@example.com", "pm@example.com"]
+    assert sorted(r.to[0] for r in rows) == ["admin@example.com"]  # admins only
 
 
 def test_dst_fall_back_repeated_hour_runs_once(factory: sessionmaker[Session]) -> None:

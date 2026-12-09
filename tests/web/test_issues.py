@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -26,6 +27,12 @@ from reno_agents.db.models import (
 from reno_agents.domain.enums import Stage
 
 URL = "/units/{unit}/issues"
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 def _make_unit(factory: sessionmaker[Session], stage: str, code: str = "U-ISS-1") -> str:

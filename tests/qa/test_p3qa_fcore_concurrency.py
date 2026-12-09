@@ -94,10 +94,12 @@ def qa_unit(factory: sessionmaker[Session]) -> dict[str, str]:
     with factory() as s:
         pm = User(email="pm@example.com", display_name="PM", roles=["pm"])
         r1 = User(email="qa1@example.com", display_name="QA 1", roles=["qa_reviewer"])
-        r2 = User(email="qa2@example.com", display_name="QA 2", roles=["qa_reviewer"])
-        s.add_all([pm, r1, r2])
+        s.add_all([pm, r1])
         s.flush()
-        unit = Unit(code="U-RACE", label="Race", stage=Stage.QA_REVIEW.value, pm_user_id=pm.id)
+        unit = Unit(
+            code="U-RACE", label="Race", stage=Stage.QA_REVIEW.value, pm_user_id=pm.id,
+            qa_user_id=r1.id,
+        )  # fmt: skip
         unit.completed_on = TODAY
         s.add(unit)
         s.flush()
@@ -120,10 +122,11 @@ def qa_unit(factory: sessionmaker[Session]) -> dict[str, str]:
         )  # fmt: skip
         s.add(report)
         s.commit()
-        return {"unit": unit.id, "report": report.id, "r1": r1.id, "r2": r2.id}
+        # a unit has one reviewer: ``r2`` is the same person's second tab
+        return {"unit": unit.id, "report": report.id, "r1": r1.id, "r2": r1.id}
 
 
-def test_two_reviewers_deciding_at_once_one_wins(
+def test_two_decisions_at_once_one_wins(
     factory: sessionmaker[Session], qa_unit: dict[str, str]
 ) -> None:
     settings = Settings(
@@ -151,7 +154,7 @@ def test_two_reviewers_deciding_at_once_one_wins(
         assert unit is not None and report is not None
         stage, decision = unit.stage, report.decision
     assert errors[0] is None, errors
-    # Exactly one decision; the second reviewer is told the report changed (QaChanged / 409).
+    # Exactly one decision; the second tab is told the report changed (QaChanged / 409).
     assert events == [Event.QA_PASSED.value], (events, stage, decision, errors)
     assert (stage, decision) == (Stage.READY_TO_LEASE.value, "passed")
     assert isinstance(errors[1], InvalidTransition), errors[1]

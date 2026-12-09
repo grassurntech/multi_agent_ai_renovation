@@ -172,7 +172,7 @@ def new_change(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     if (stale := _guard(request, unit)) is not None:
         return stale
@@ -196,7 +196,7 @@ def create_change(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     if (stale := _guard(request, unit)) is not None:
         return stale

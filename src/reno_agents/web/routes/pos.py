@@ -17,10 +17,11 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.config import Settings
 from reno_agents.db.models import PoLine, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.access import is_pm
 from reno_agents.services.activity import log_activity
 from reno_agents.services.coordination import set_expected_delivery, sign_po
 from reno_agents.timeutil import local_today
-from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
+from reno_agents.web.deps import DB, owned, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.forms import parse_date
 from reno_agents.web.pdf import PoPdfLine, po_number, po_pdf
@@ -73,8 +74,8 @@ def po_lines(s: Session, po: PurchaseOrder) -> list[PoPdfLine]:
     ]
 
 
-def _po_of(s: Session, unit_id: str, po_id: str) -> tuple[Unit, PurchaseOrder]:
-    unit = unit_for(unit_id, s)
+def _po_of(s: Session, user: User, unit_id: str, po_id: str) -> tuple[Unit, PurchaseOrder]:
+    unit = unit_for(unit_id, user, s)
     return unit, owned(s, PurchaseOrder, po_id, unit.id)
 
 
@@ -90,9 +91,9 @@ def po_page(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     settings: Settings = request.app.state.settings
-    is_pm = has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
+    unit_pm = is_pm(unit, user)
     live = Stage(unit.stage) in LIVE_STAGES
     context = {
         "unit": {"id": unit.id, "code": unit.code, "label": unit.label},
@@ -117,8 +118,8 @@ def po_page(
             for ln in po_lines(s, po)
         ],
         "currency": settings.currency,
-        "can_sign": is_pm and live and po.status == "draft",
-        "can_set_delivery": is_pm and live and po.status == "issued",
+        "can_sign": unit_pm and live and po.status == "draft",
+        "can_set_delivery": unit_pm and live and po.status == "issued",
     }
     return render(request, "pos/po.html", context)
 
@@ -131,7 +132,7 @@ def po_pdf_file(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     settings: Settings = request.app.state.settings
     data = po_pdf(po, po_lines(s, po), unit, settings)
     name = po_number(po).replace(" ", "-").lower()
@@ -151,7 +152,7 @@ def sign(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     require_unit_pm(unit, user)
     if po.status != "draft":
         return error_response(request, 409, SIGNED_ALREADY)
@@ -170,7 +171,7 @@ def delivery(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit, po = _po_of(s, unit_id, po_id)
+    unit, po = _po_of(s, user, unit_id, po_id)
     require_unit_pm(unit, user)
     if Stage(unit.stage) not in LIVE_STAGES:  # set_expected_delivery checks neither stage nor actor
         return error_response(request, 409, STAGE_CHANGED)

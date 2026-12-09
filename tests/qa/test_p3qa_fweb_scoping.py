@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from test_p3qa_fweb_support import (  # noqa: F401  (fixtures are used by name)
     login,
     post,
+    put,
     qa_app,
     qa_client,
     qa_factory,
@@ -148,6 +149,7 @@ def test_pm_who_is_also_qa_reviewer_cannot_decide_own_unit(
 ) -> None:
     both = qa_make_user("pm", "qa_reviewer")
     world = qa_support.make_qa_unit(qa_factory, code="U-QA-C", pm_user_id=both.id)
+    put(qa_factory, world.unit_id, qa=both)
     assert login(qa_client, both.email).status_code == 303
     page = qa_client.get(f"/units/{world.unit_id}/qa")
     assert page.status_code == 200
@@ -185,7 +187,7 @@ def test_pm_of_another_unit_cannot_rerun_qa(
     other = qa_make_user("pm")
     world = qa_support.make_qa_unit(qa_factory, code="U-QA-E", pm_user_id=owner.id)
     assert login(qa_client, other.email).status_code == 303
-    assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 403
+    assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 404
     assert login(qa_client, owner.email).status_code == 303
     assert post(qa_client, f"/units/{world.unit_id}/qa/rerun").status_code == 303
 
@@ -239,7 +241,7 @@ def test_task_and_line_of_other_unit_are_404(
         assert s.scalars(select(CostEntry)).all() == []
 
 
-def test_pm_of_another_unit_gets_403_on_tracking_posts(
+def test_pm_of_another_unit_gets_404_on_tracking_posts(
     qa_client: TestClient,
     qa_make_user: MakeUser,
     two_live_units: tuple[User, dict[str, str], dict[str, str]],
@@ -254,7 +256,7 @@ def test_pm_of_another_unit_gets_403_on_tracking_posts(
         (f"/units/{unit}/complete", {}),
         (f"/units/{unit}/changes", {}),
     ]:
-        assert post(qa_client, path, data).status_code == 403, path
+        assert post(qa_client, path, data).status_code == 404, path
 
 
 @pytest.mark.parametrize("amount", ["", "-5", "abc", "1,000", "1e3", "0", "10.001"])

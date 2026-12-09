@@ -1,7 +1,7 @@
 # AI Reno Agents — Design
 
 **Date:** 2026-11-27
-**Status:** Accepted (2026-11-27)
+**Status:** Accepted (2026-11-27) · **Last updated:** 2026-12-08
 **Framework:** Google Agent Development Kit (ADK), Python
 
 ---
@@ -36,14 +36,17 @@ The repository is **public and open source**. Two audiences:
 |---|---|
 | **Field inspector** | Walks the unit, uploads photos/videos, triggers the Assessor. Uploads completion media. |
 | **Renovation PM** | Owns the unit. Reviews Planner tiers, selects scope, signs off POs, updates task progress and actual costs, receives escalations. Is the "human coordinator". |
-| **Asset manager** | Approves plans above the budget threshold. Receives the daily exec summary. |
+| **Asset manager** | Approves plans above the budget threshold. |
 | **QA reviewer** | Reviews and signs off the QA report. **Must not be the PM of that unit**, or anyone who acted as its PM or marked its work complete. |
 | **Leasing** | Sees units that are QA-passed and "Ready to lease". Read-only. |
-| **Admin** | Manages users, roles, settings, inventory and labor-rate uploads. |
+| **Admin** | Manages users, roles, settings, inventory and labor-rate uploads. Sees every unit, assigns its people and receives the daily exec summary. |
 
 One user may hold several roles, but the app enforces: a user cannot QA-sign-off a unit where they
 are the assigned PM or have acted as it (PM stage events, signed POs, change requests, costs, task
 or item updates).
+
+Each unit has one PM, one field inspector and one QA reviewer. Everyone but an admin sees, and acts
+on, only the units that are theirs: [unit-assignment.md](unit-assignment.md).
 
 ---
 
@@ -196,12 +199,12 @@ QA independent.
   - Recomputes each active unit's projected finish and projected spend (code).
   - Writes a **portfolio exec summary**: one email covering all active units — counts by stage,
     budget approved vs. spent vs. projected, units at risk, units completed, what needs a decision
-    today. Sent to asset managers and PMs. Also shown on the dashboard.
+    today. Sent to admins, who also see it on the dashboard.
 - **Escalations** (sent immediately, not just in the daily summary):
   - projected finish slips **more than 7 days** past the approved plan, or
   - projected spend exceeds approved budget by **more than 10%**, or
   - a task is "blocked" for more than a setting (default 2 days).
-  Escalations go to the unit's PM by email. They also appear in the next daily summary. The same
+  Escalations go to the unit's PM by email (to the admins if it has none). They also appear in the next daily summary. The same
   escalation is not re-sent unless it gets worse (dedup): slip and overspend are re-sent when they
   grow (cleared when an approved change request re-baselines the plan); a blocked task alerts once
   per blocking episode, and a task blocked again later is a new escalation.
@@ -274,7 +277,8 @@ cabinetry, every substitution group having at least 3 approved items — plus ma
   (no JavaScript build step), SQLAlchemy with **SQLite by default** (PostgreSQL via config),
   the worker's own schedule for the daily run, ffmpeg for video frames.
 - **Screens:**
-  - **Portfolio dashboard:** all units, filter by stage / PM / at-risk; key numbers.
+  - **Portfolio dashboard:** the user's own units (all of them for an admin), filter by stage / PM /
+    at-risk; key numbers.
   - **Unit page:** media gallery (photos + video player with evidence jumps), issues, plan tiers,
     approvals, roadmap, POs, budget vs. actual, timeline, audit log.
   - **Upload (mobile-first):** pick unit, pick phase, tag rooms, multi-file upload of photos and

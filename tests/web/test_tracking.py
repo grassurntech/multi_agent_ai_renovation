@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from assign_support import assign, seated
 from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
 from plan_support import post_form
@@ -31,6 +32,12 @@ from reno_agents.web.routes.tracking import tracking_overview
 
 pytestmark = pytest.mark.usefixtures("pin_tracking_today")
 _ = pin_tracking_today  # the fixture lives in tracking_support; importing registers it
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -89,7 +96,7 @@ def test_tracking_page_is_read_only_for_someone_who_is_not_the_unit_pm(
 ) -> None:
     owner = make_user("pm")
     planned = in_progress_unit(factory, web_settings, pm_id=owner.id)
-    for roles in (("pm",), ("asset_manager",), ("qa_reviewer",)):
+    for roles in (("pm", "admin"), ("asset_manager",), ("qa_reviewer",)):
         c = TestClient(client.app, follow_redirects=False)
         with c:
             login_as(*roles, on=c)
@@ -148,11 +155,18 @@ def test_task_status_by_non_pm_403(
     task = task_ids(factory, planned.unit_id)[0]
     path = f"/units/{planned.unit_id}/tasks/{task}/status"
     form = {"status": "in_progress", "remaining_hours": "1"}
-    for roles in (("field_inspector",), ("asset_manager",), ("qa_reviewer",), ("admin",), ("pm",)):
+    for roles, status in (
+        (("field_inspector",), 403),
+        (("asset_manager",), 403),
+        (("qa_reviewer",), 403),
+        (("admin",), 403),
+        (("pm", "admin"), 403),
+        (("pm",), 404),  # another PM's unit looks like no unit
+    ):
         c = TestClient(client.app, follow_redirects=False)
         with c:
             login_as(*roles, on=c)
-            assert post_form(c, path, form).status_code == 403, roles  # another PM is 403 too
+            assert post_form(c, path, form).status_code == status, roles
     assert _task(factory, task).status == "not_started"
 
 
@@ -309,13 +323,15 @@ def test_cost_by_a_pm_who_does_not_own_the_unit_is_403(
 ) -> None:
     owner = make_user("pm")
     planned = in_progress_unit(factory, web_settings, pm_id=owner.id)
-    login_as("pm")
-    resp = post_form(
-        client,
-        f"/units/{planned.unit_id}/lines/{planned.lines['paint']}/cost",
-        {"kind": "labor", "amount": "10", "invoice_ref": ""},
-    )
-    assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):
+        with TestClient(client.app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(
+                other,
+                f"/units/{planned.unit_id}/lines/{planned.lines['paint']}/cost",
+                {"kind": "labor", "amount": "10", "invoice_ref": ""},
+            )
+        assert resp.status_code == status, roles
     assert _costs(factory, planned.lines["paint"]) == []
 
 
@@ -712,8 +728,11 @@ def test_complete_by_a_non_pm_is_403(
     owner = make_user("pm")
     planned = in_progress_unit(factory, web_settings, pm_id=owner.id)
     add_after_media(factory, planned.unit_id, "Kitchen", "Living")
-    login_as("pm")  # a PM, but not this unit's
-    assert post_form(client, f"/units/{planned.unit_id}/complete", {}).status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):  # neither is this unit's PM
+        with TestClient(client.app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(other, f"/units/{planned.unit_id}/complete", {})
+        assert resp.status_code == status, roles
     assert _unit_stage(factory, planned.unit_id) == "in_progress"
     assert _qa_jobs(factory, planned.unit_id) == 0
 
@@ -1020,6 +1039,7 @@ def test_overview_flags_overspend_and_hides_a_missing_invoice_section(
 ) -> None:
     owner = login_as("asset_manager")  # reads the page; no invoice form
     unit_id = _overview_unit(factory, owner.id, cost="1600.00")
+    assign(factory, unit_id, owner)  # made after they signed in
     html = client.get(f"/units/{unit_id}/tracking").text
     strip = html.split('class="trk-overview"', 1)[1].split("</dl>", 1)[0]
     assert 'class="tag danger">-100.00' in strip

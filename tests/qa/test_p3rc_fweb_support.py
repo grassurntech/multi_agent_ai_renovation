@@ -75,6 +75,8 @@ def _import_web_helpers() -> None:
 
 _import_web_helpers()
 
+from assign_support import assign_free  # noqa: E402
+
 
 def jpeg(seed: int = 0, size: tuple[int, int] = (64, 48)) -> bytes:
     """A small valid JPEG; each ``seed`` gives different bytes."""
@@ -203,6 +205,7 @@ class Env:
     app: FastAPI
     bad: list[str] = field(default_factory=list)
     browsers: list[Browser] = field(default_factory=list)
+    people: list[User] = field(default_factory=list)
     _seq: int = 0
 
     def user(self, *roles: str, email: str | None = None, password: str | None = PASSWORD) -> User:
@@ -226,7 +229,15 @@ class Env:
             email = user if isinstance(user, str) else user.email
             resp = b.login(email)
             assert resp.status_code == 303, resp.text[:300]
+        if isinstance(user, User):  # on the units that exist now (their empty slots)
+            self.people.append(user)
+            assign_free(self.factory, user)
         return b
+
+    def seat(self) -> None:
+        """Put everyone who has signed in on any unit made since (their empty slots)."""
+        for person in self.people:
+            assign_free(self.factory, person)
 
     def signed_in(self, *roles: str) -> tuple[Browser, User]:
         user = self.user(*roles)

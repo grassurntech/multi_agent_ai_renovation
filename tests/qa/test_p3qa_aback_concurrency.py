@@ -176,7 +176,10 @@ def _qa_world(factory: sessionmaker[Session]) -> tuple[str, str, str, str]:
         reviewer = User(email="qa@example.com", display_name="qa", roles=["qa_reviewer"])
         s.add_all([pm, reviewer])
         s.flush()
-        unit = Unit(code="U-RACE-3", label="race", stage=Stage.QA_REVIEW.value, pm_user_id=pm.id)
+        unit = Unit(
+            code="U-RACE-3", label="race", stage=Stage.QA_REVIEW.value, pm_user_id=pm.id,
+            qa_user_id=reviewer.id,
+        )  # fmt: skip
         s.add(unit)
         s.flush()
         line = ScopeLine(

@@ -336,7 +336,7 @@ def submit_scope(
     swaps must be the line's primary or a fallback and still approved on ``today``, every
     included procurement-needed line needs an estimate (``MissingEstimate``), and estimates are
     only for procurement-needed lines.
-    ``actor_id`` must be an active PM, and the unit's own PM when it has one (``PermissionError``).
+    ``actor_id`` must be the unit's own PM, active and still a PM (``PermissionError``).
     A scope QA could never check is refused: ``ValueError("scope is empty")`` when no line is
     included, ``ValueError("scope total must be greater than 0")`` for a $0 total (TD-017). So is
     a scope whose roadmap cannot be scheduled from ``today`` (TD-014).
@@ -435,7 +435,7 @@ def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
     """
     unit = lock_unit(s, unit_id)
     actor = _active_user_with_role(s, actor_id, PM_ROLE)
-    if actor is None or (unit.pm_user_id is not None and unit.pm_user_id != actor.id):
+    if actor is None or unit.pm_user_id != actor.id:
         raise PermissionError("only the unit's PM can submit its scope")
     _require_event(unit, Event.SCOPE_SUBMITTED)
 

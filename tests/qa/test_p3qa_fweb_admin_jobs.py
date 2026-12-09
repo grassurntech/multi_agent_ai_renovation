@@ -319,9 +319,9 @@ def test_job_retry_roles_and_second_tap(
     daily_id = _failed_job(qa_factory, None, "daily_run")
     with TestClient(qa_app, follow_redirects=False) as c:
         assert login(c, other.email).status_code == 303
-        assert post(c, f"/jobs/{job_id}/retry").status_code == 403
+        assert post(c, f"/jobs/{job_id}/retry").status_code == 404  # not their unit
         assert post(c, f"/jobs/{daily_id}/retry").status_code == 403
-        assert "/internal/path" not in c.get(f"/units/{unit_id}/_jobs").text
+        assert c.get(f"/units/{unit_id}/_jobs").status_code == 404
         assert login(c, pm.email).status_code == 303
         assert "/internal/path" not in c.get(f"/units/{unit_id}/_jobs").text
         assert post(c, f"/jobs/{job_id}/retry").status_code == 303

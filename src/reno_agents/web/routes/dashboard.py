@@ -1,10 +1,11 @@
 """The portfolio dashboard: ``GET /``.
 
-Counts by stage, the in-progress budget and the pending decisions come from the daily run's own
-figures (``daily.portfolio_facts``), so the page and the morning email never disagree. The latest
-daily summary, a team-wide report, is read and shown for admins only, as escaped preformatted
-text. Units are filtered by stage, PM and at-risk,
-sorted in Python by code (TD-008) and paged 50 at a time.
+It covers the units the user may open (every unit for an admin). Counts by stage, the in-progress
+budget and the pending decisions come from the daily run's own figures
+(``daily.portfolio_facts``), computed over those units, so an admin's page and the morning email
+never disagree. The latest daily summary, a team-wide report, is read and shown for admins only,
+as escaped preformatted text. Units are filtered by stage, PM and at-risk, sorted in Python by
+code (TD-008) and paged 50 at a time. Admins can also filter for units that need people.
 """
 
 from dataclasses import dataclass
@@ -15,8 +16,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.db.models import DailySummary, Unit, User
+from reno_agents.db.models import DailySummary, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.access import visible_units
+from reno_agents.services.assignment import missing_people
 from reno_agents.services.daily import portfolio_facts
 from reno_agents.services.planning import clean_text
 from reno_agents.timeutil import local_today
@@ -42,6 +45,7 @@ class UnitRow:
     stage_label: str
     pm_name: str | None
     risks: list[str]
+    needs_people: bool
 
 
 @router.get("/")
@@ -50,6 +54,7 @@ def dashboard(
     stage: str = Query(default="", max_length=40),
     pm: str = Query(default="", max_length=64),
     at_risk: bool = False,
+    needs: bool = False,
     page: int = Query(default=1, ge=1, le=MAX_PAGE),
     user: User = Depends(require_roles(*UNIT_ROLES, "leasing")),
     s: Session = DB,
@@ -59,10 +64,16 @@ def dashboard(
     if stage and stage not in {st.value for st in Stage}:
         raise ValueError("Unknown stage filter")
     settings = request.app.state.settings
-    facts = portfolio_facts(s, local_today(settings), settings)
+    units = visible_units(s, user)
+    facts = portfolio_facts(s, local_today(settings), settings, units)
     risks = {u["code"]: list(u["reasons"]) for u in facts["at_risk_units"]}
+    admin = has_role(user, "admin")
+    short: set[str] = set()  # ids of the units that need people: an admin's job to fill
+    if admin:
+        users = {u.id: u for u in s.scalars(select(User))}
+        short = {u.id for u in units if missing_people(u, users)}
+    needs = needs and admin
 
-    units = sorted(s.scalars(select(Unit)), key=lambda u: (u.code, u.id))
     shown = [
         u
         for u in units
@@ -72,6 +83,7 @@ def dashboard(
             not at_risk
             or (u.stage == Stage.IN_PROGRESS and (clean_text(u.code) or "(no code)") in risks)
         )
+        and (not needs or u.id in short)
     ]
     chunk = page_slice(shown, page)
     names = user_names(s, {u.pm_user_id for u in units})
@@ -86,6 +98,7 @@ def dashboard(
             risks=risks.get(clean_text(u.code) or "(no code)", [])
             if u.stage == "in_progress"
             else [],
+            needs_people=u.id in short,
         )
         for u in chunk
     ]
@@ -95,15 +108,18 @@ def dashboard(
 
     counts = facts["units_by_stage"]
     budget = facts["in_progress_budget"]
-    show_summary = has_role(user, "admin")
     summary = None
-    if show_summary:
+    if admin:
         summary = s.scalars(
             select(DailySummary).order_by(DailySummary.run_date.desc()).limit(1)
         ).first()
-    filters = {
-        k: v for k, v in (("stage", stage), ("pm", pm), ("at_risk", "1" if at_risk else "")) if v
-    }
+    wanted = (
+        ("stage", stage),
+        ("pm", pm),
+        ("at_risk", "1" if at_risk else ""),
+        ("needs", "1" if needs else ""),
+    )
+    filters = {k: v for k, v in wanted if v}
     return render(
         request,
         "dashboard/index.html",
@@ -115,13 +131,16 @@ def dashboard(
             "pending": facts["decisions_pending"],
             "completed_yesterday": facts["completed_yesterday"],
             "at_risk_count": len(facts["at_risk_units"]),
-            "show_summary": show_summary,
+            "admin": admin,
             "summary": {"run_date": summary.run_date.isoformat(), "body": summary.body}
             if summary
             else None,
             "rows": rows,
+            "empty_text": "No units match."
+            if units or admin
+            else "No units are assigned to you yet.",
             "pager": make_pager("/", filters, page, len(shown)),
-            "filters": {"stage": stage, "pm": pm, "at_risk": at_risk},
+            "filters": {"stage": stage, "pm": pm, "at_risk": at_risk, "needs": needs},
             "stages": [(st.value, stage_title(st.value)) for st in Stage],
             "pm_options": pm_options,
             "unassigned": UNASSIGNED,

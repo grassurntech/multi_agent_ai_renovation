@@ -23,6 +23,7 @@ from p3qa_ainj_support import (  # noqa: F401  (fixtures are used by name)
     _fresh_reference_cache,
     app,
     assert_no_raw_markup,
+    assign,
     client,
     csrf_of,
     factory,
@@ -222,7 +223,9 @@ def test_hostile_text_never_renders_as_markup_on_any_page(
     ]
     checked = 0
     for roles in (("admin",), ("pm",), ("asset_manager",), ("qa_reviewer",)):
-        login_as(*roles)
+        user = login_as(*roles)
+        for unit_id in (qa_unit, live_unit):
+            assign(factory, unit_id, user)  # so the pages render, not "Not found"
         for page in [p.format(u=u) for p in unit_pages for u in (qa_unit, live_unit)]:
             for headers in ({}, {"HX-Request": "true"}):
                 resp = client.get(page, headers=headers)

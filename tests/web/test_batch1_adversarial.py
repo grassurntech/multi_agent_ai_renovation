@@ -6,6 +6,7 @@ Each test states the behaviour a safe app would have. A failing test is a findin
 import re
 
 import pytest
+from assign_support import assign, seated
 from conftest import LoginAs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -26,6 +27,12 @@ from reno_agents.db.models import Approval, Media, PurchaseOrder, ScopeLine, Uni
 pytestmark = pytest.mark.usefixtures("pin_today")
 
 CANARY = '"><script>CANARY-7f3a</script>'
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -86,23 +93,21 @@ def test_stale_tab_submit_does_not_overwrite_newer_saved_choices(
     )
 
 
-def test_second_pm_stale_submit_on_unassigned_unit(
+def test_the_former_pms_open_page_cannot_submit_after_a_hand_over(
     app: FastAPI,
     client: TestClient,
     login_as: LoginAs,
     factory: sessionmaker[Session],
-    web_settings: Settings,
+    planned: PlannedUnit,
 ) -> None:
-    login_as("pm")
-    planned = make_planned_unit(factory, web_settings, pm_user_id=None)
     a_form = full_form(client, planned)
     with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)
+        assign(factory, planned.unit_id, login_as("pm", on=other))
         b_form = {**full_form(other, planned), "include": [planned.lines["trim"]]}
         assert "Choices saved" in _total(other, planned, b_form).text
     resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", a_form)
-    print("submit", resp.status_code, _stage(factory, planned.unit_id))
-    assert resp.status_code == 409
+    assert resp.status_code == 404
+    assert _stage(factory, planned.unit_id) == "planned"
 
 
 def test_stale_swap_submit_reverts_other_tabs_swap(
@@ -232,8 +237,9 @@ def test_draft_tokens_of_one_unit_are_useless_on_another(
     factory: sessionmaker[Session],
     web_settings: Settings,
     planned: PlannedUnit,
+    pm: User,
 ) -> None:
-    other = make_planned_unit(factory, web_settings, pm_user_id=None, code="U-OTHER")
+    other = make_planned_unit(factory, web_settings, pm_user_id=pm.id, code="U-OTHER")
     form = full_form(client, planned)
     before = _lines(factory, other)
     resp = post_form(client, f"/units/{other.unit_id}/plan/_total", {**form, "include": []})
@@ -250,10 +256,11 @@ def test_draft_by_deactivated_or_foreign_pm_is_refused(
 ) -> None:
     form = {**full_form(client, planned), "include": []}
     before = _lines(factory, planned)
-    with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)
-        resp = post_form(other, f"/units/{planned.unit_id}/plan/_total", form)
-        assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(other, f"/units/{planned.unit_id}/plan/_total", form)
+        assert resp.status_code == status, roles
     assert _lines(factory, planned) == before
 
 

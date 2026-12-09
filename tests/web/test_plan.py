@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 import pytest
+from assign_support import seated
 from conftest import LoginAs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,6 +30,12 @@ from reno_agents.web import templating
 STATIC = templating.STATIC_DIR
 
 pytestmark = pytest.mark.usefixtures("pin_today")
+
+
+@pytest.fixture
+def login_as(login_as: LoginAs, factory: sessionmaker[Session]) -> LoginAs:
+    """Whoever signs in here is on the units that exist at that moment."""
+    return seated(login_as, factory)
 
 
 @pytest.fixture
@@ -132,14 +139,15 @@ def test_asset_manager_sees_the_plan_read_only(
         assert "601.00" in resp.text
 
 
-def test_another_pm_sees_the_plan_without_the_form(
+def test_another_pm_gets_not_found_and_an_admin_pm_gets_no_form(
     app: FastAPI, login_as: LoginAs, planned: PlannedUnit
 ) -> None:
-    with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)
-        resp = other.get(f"/units/{planned.unit_id}/plan")
-        assert resp.status_code == 200
-        assert "stage_seen" not in resp.text
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 200)):
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = other.get(f"/units/{planned.unit_id}/plan")
+        assert resp.status_code == status, roles
+        assert "stage_seen" not in resp.text, roles
 
 
 # --- the live total ---------------------------------------------------------------------------
@@ -326,21 +334,25 @@ def test_draft_with_an_unknown_line_id_saves_nothing_and_does_not_echo_it(
     assert _stored(factory, planned) == before
 
 
-@pytest.mark.parametrize("who", ["asset_manager", "pm"])
-def test_draft_by_someone_else_is_403(
+@pytest.mark.parametrize(
+    ("roles", "status"),
+    [(("asset_manager",), 403), (("pm",), 404), (("pm", "admin"), 403)],
+)
+def test_draft_by_someone_else_is_refused(
     app: FastAPI,
     login_as: LoginAs,
     client: TestClient,
     factory: sessionmaker[Session],
     planned: PlannedUnit,
-    who: str,
+    roles: tuple[str, ...],
+    status: int,
 ) -> None:
     form = {**full_form(client, planned), "include": [planned.lines["trim"]]}
     before = _stored(factory, planned)
     with TestClient(app, follow_redirects=False) as other:
-        login_as(who, on=other)
+        login_as(*roles, on=other)
         resp = _autosave(other, planned, form)
-    assert resp.status_code == 403
+    assert resp.status_code == status
     assert _stored(factory, planned) == before
 
 
@@ -566,7 +578,7 @@ def test_submit_without_the_stale_check_fields_is_422(
     assert post_form(client, f"/units/{planned.unit_id}/plan/submit", form).status_code == 422
 
 
-def test_only_the_units_pm_submits_403(
+def test_only_the_units_pm_submits(
     app: FastAPI,
     login_as: LoginAs,
     factory: sessionmaker[Session],
@@ -574,10 +586,11 @@ def test_only_the_units_pm_submits_403(
     client: TestClient,
 ) -> None:
     form = full_form(client, planned)
-    with TestClient(app, follow_redirects=False) as other:
-        login_as("pm", on=other)
-        resp = post_form(other, f"/units/{planned.unit_id}/plan/submit", form)
-    assert resp.status_code == 403
+    for roles, status in ((("pm",), 404), (("pm", "admin"), 403)):
+        with TestClient(app, follow_redirects=False) as other:
+            login_as(*roles, on=other)
+            resp = post_form(other, f"/units/{planned.unit_id}/plan/submit", form)
+        assert resp.status_code == status, roles
     assert _stage(factory, planned.unit_id) == "planned"
 
 

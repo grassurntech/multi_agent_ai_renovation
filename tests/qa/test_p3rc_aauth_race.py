@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from test_p3qa_aauth_race import _plan_support
-from test_p3qa_aauth_support import Env, _load, csrf, settings_for
+from test_p3qa_aauth_support import Env, _load, csrf, put, settings_for
 from test_p3qa_fweb_flows import _planned_unit, _submit
 from test_p3qa_fweb_races import _in_progress
 from test_p3qa_fweb_support import PASSWORD as FWEB_PASSWORD
@@ -443,8 +443,9 @@ def test_qa_decide_rerun_and_double_decide_unsynchronised(fenv: Env) -> None:
     pm = fenv.user("pm")
     for i in range(ROUNDS):
         world = qa_support.make_qa_unit(fenv.factory, code=f"RC-QA-{i}", pm_user_id=pm.id)
-        r1, r2 = fenv.user("qa_reviewer"), fenv.user("qa_reviewer")
-        (c1, t1), (c2, t2), (c3, t3) = (client_for(fenv, u.email) for u in (r1, r2, pm))
+        reviewer = fenv.user("qa_reviewer")  # two tabs of the one assigned reviewer
+        put(fenv.factory, world.unit_id, qa=reviewer)
+        (c1, t1), (c2, t2), (c3, t3) = (client_for(fenv, u.email) for u in (reviewer, reviewer, pm))
         path = f"/units/{world.unit_id}/qa"
         st = burst([
             post_to(c1, t1, f"{path}/decide", report_id=world.report_id, decision="pass",
@@ -485,6 +486,7 @@ def _upload_world(fenv: Env) -> tuple[Any, TestClient, str, TestClient, str, byt
     seed = _load("seed_units")
     world = qa_support.make_qa_unit(fenv.factory, code="RC-UP-1")
     qa_user, uploader = fenv.user("qa_reviewer"), fenv.user("field_inspector")
+    put(fenv.factory, world.unit_id, qa=qa_user, inspector=uploader)
     cq, tq = client_for(fenv, qa_user.email)
     cu, tu = client_for(fenv, uploader.email)
     return (world, cq, tq, cu, tu, seed.jpeg_bytes((64, 48), (200, 30, 30)),

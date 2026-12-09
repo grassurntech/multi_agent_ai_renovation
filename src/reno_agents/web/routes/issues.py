@@ -24,6 +24,7 @@ from reno_agents.domain.lifecycle import GuardFailed, transition
 from reno_agents.jobs.queue import UNFINISHED, enqueue
 from reno_agents.media.boxes import Box, svg_rect
 from reno_agents.media.intake import ROOMS
+from reno_agents.services.access import is_pm
 from reno_agents.services.activity import log_activity
 from reno_agents.services.assessment import (
     CATEGORIES,
@@ -39,9 +40,17 @@ from reno_agents.services.assessment import (
     remove_issue,
     set_ignore_list,
 )
-from reno_agents.web.deps import DB, owned, require_roles, return_path, unit_for
+from reno_agents.web.deps import (
+    DB,
+    owned,
+    require_roles,
+    require_worker,
+    return_path,
+    unit_for,
+)
 from reno_agents.web.routes.jobs import status_partial
 from reno_agents.web.routes.media import frames_by_time, picture_url, stored_box
+from reno_agents.web.routes.plan import require_unit_pm
 from reno_agents.web.templating import evidence_url, is_htmx, render
 from reno_agents.web.unit_view import stamp, user_names
 
@@ -273,10 +282,11 @@ def issues_page(
     unit: Unit = Depends(unit_for),
     s: Session = DB,
 ) -> Response:
+    require_worker(unit, user)
     context = _context(s, unit, _live_issues(s, unit.id))
     context["error"] = None
     context["photos"] = _photos(s, unit.id)
-    context["can_plan"] = "pm" in user.roles
+    context["can_plan"] = is_pm(unit, user)
     context["can_assess"] = Stage(unit.stage) in (Stage.DRAFT, Stage.ASSESSED)
     context["can_plan_now"] = Stage(unit.stage) in (Stage.ASSESSED, Stage.PLANNED)
     context["ignore"] = ignore_context(unit)
@@ -325,6 +335,7 @@ def edit(
     seen: str = Form(default="", max_length=64),
     s: Session = DB,
 ) -> Response:
+    require_worker(unit, user)
     unit_id = unit.id
     issue = owned(s, Issue, issue_id, unit_id)
     if seen and seen != edit_token(issue):
@@ -363,6 +374,7 @@ def remove(
     note: str = Form(default="", max_length=NOTE_FIELD_MAX),
     s: Session = DB,
 ) -> Response:
+    require_worker(unit, user)
     unit_id = unit.id
     issue = owned(s, Issue, issue_id, unit_id)
     try:
@@ -417,6 +429,7 @@ def add(
     box_y2: str = Form(default="", max_length=40),
     s: Session = DB,
 ) -> Response:
+    require_worker(unit, user)
     if not room.strip():
         raise ValueError("Choose a room")
     sev = _parse_severity(severity)
@@ -465,6 +478,7 @@ def ignore(
     s: Session = DB,
 ) -> Response:
     """Set what is not being renovated. Applied by the next assessor run."""
+    require_worker(unit, user)
     try:
         set_ignore_list(
             s,
@@ -523,6 +537,7 @@ def assess(
     """Queue the assessor (also "re-run assessor"). Allowed in ``draft`` and ``assessed``.
 
     ``then=issues`` (the upload page) opens the issues page instead of going back."""
+    require_worker(unit, user)
     transition(Stage(unit.stage), Event.ASSESSOR_RUN)  # InvalidTransition → 409
     before = list(s.scalars(select(Media).where(Media.unit_id == unit.id, Media.phase == "before")))
     if not before:
@@ -542,6 +557,7 @@ def plan(
     s: Session = DB,
 ) -> Response:
     """Queue the planner. Allowed in ``assessed`` and ``planned``."""
+    require_unit_pm(unit, user)
     transition(Stage(unit.stage), Event.PLANNER_RUN)  # InvalidTransition → 409
     _enqueue_once(s, "plan_unit", unit, user)
     return _after_enqueue(request, s, unit, user)

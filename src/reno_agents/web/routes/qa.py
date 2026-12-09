@@ -22,11 +22,17 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.config import Settings
 from reno_agents.db.models import QaReport, Unit, User
 from reno_agents.domain.enums import Stage
-from reno_agents.services.qa_review import acted_as_pm, decide_qa, request_qa_rerun
+from reno_agents.services.access import is_pm, is_reviewer
+from reno_agents.services.qa_review import (
+    acted_as_pm,
+    barred_reviewers,
+    decide_qa,
+    request_qa_rerun,
+)
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
 from reno_agents.web.bundle import qa_bundle_zip
-from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
+from reno_agents.web.deps import DB, owned, require_roles, unit_for
 from reno_agents.web.pdf import qa_report_pdf
 from reno_agents.web.qa_view import (
     EARLIER_LIMIT,
@@ -77,9 +83,9 @@ def qa_page(
     latest = reports[-1] if reports else None
     earlier = list(reversed(reports[:-1]))[:EARLIER_LIMIT]
     in_review = unit.stage == Stage.QA_REVIEW.value
-    is_reviewer = has_role(user, "qa_reviewer")
+    assigned = is_reviewer(unit, user)
     pending = latest is not None and latest.decision == "pending"
-    reviewer_here = in_review and pending and is_reviewer and unit.pm_user_id != user.id
+    reviewer_here = in_review and pending and assigned and unit.pm_user_id != user.id
     completed_by_you = reviewer_here and _completed_by(s, unit.id, user.id)
     context = {
         "unit": _unit_ref(unit),
@@ -87,10 +93,9 @@ def qa_page(
         "earlier": [report_summary(r, settings) for r in earlier],
         "earlier_total": max(len(reports) - 1, 0),
         # The form is only offered to someone the service would accept as the reviewer.
-        "can_decide": reviewer_here and not completed_by_you,
+        "can_decide": reviewer_here and user.id not in barred_reviewers(s, unit),
         "completed_by_you": completed_by_you,
-        "can_rerun": in_review
-        and (is_reviewer or (has_role(user, "pm") and unit.pm_user_id == user.id)),
+        "can_rerun": in_review and (assigned or is_pm(unit, user)),
     }
     return render(request, "qa/page.html", context)
 
@@ -105,7 +110,7 @@ def decide(
     user: User = Depends(require_roles("qa_reviewer")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     if decision not in ("pass", "fail"):
         raise ValueError("choose pass or fail")
     settings: Settings = request.app.state.settings
@@ -129,13 +134,13 @@ def rerun(
     user: User = Depends(require_roles("qa_reviewer", "pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     request_qa_rerun(s, unit.id, actor_id=user.id)  # enqueues the job; the worker runs the model
     return RedirectResponse(f"/units/{unit.id}/qa", status_code=303)
 
 
-def _report_of(s: Session, unit_id: str, report_id: str) -> tuple[Unit, QaReport]:
-    unit = unit_for(unit_id, s)
+def _report_of(s: Session, user: User, unit_id: str, report_id: str) -> tuple[Unit, QaReport]:
+    unit = unit_for(unit_id, user, s)
     return unit, owned(s, QaReport, report_id, unit.id)
 
 
@@ -147,7 +152,7 @@ def report_pdf(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, report = _report_of(s, unit_id, report_id)
+    unit, report = _report_of(s, user, unit_id, report_id)
     settings: Settings = request.app.state.settings
     data = qa_report_pdf(report_view(s, unit, report, settings).pdf_report, unit, settings)
     return Response(
@@ -165,7 +170,7 @@ def bundle(
     user: User = Depends(require_roles(*VIEWERS)),
     s: Session = DB,
 ) -> Response:
-    unit, report = _report_of(s, unit_id, report_id)
+    unit, report = _report_of(s, user, unit_id, report_id)
     settings: Settings = request.app.state.settings
     pdf = qa_report_pdf(report_view(s, unit, report, settings).pdf_report, unit, settings)
     scope, purchase_orders, media = bundle_rows(s, unit, report)

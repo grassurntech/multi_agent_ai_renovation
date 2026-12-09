@@ -7,14 +7,16 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
+from assign_support import assign, put
 from conftest import LoginAs
 from fastapi.testclient import TestClient
 from seed_units import add_baseline, add_line, add_unit
 from sqlalchemy.orm import Session, sessionmaker
 
 from reno_agents.config import Settings
-from reno_agents.db.models import DailySummary, User
+from reno_agents.db.models import DailySummary, Unit, User
 from reno_agents.domain.enums import Stage
+from reno_agents.services.assignment import missing_people
 from reno_agents.services.daily import portfolio_facts
 from reno_agents.timeutil import local_today
 
@@ -55,7 +57,7 @@ def test_dashboard_filters_and_counts(
     )
     add_line(factory, calm, total="900.00", status="approved")
 
-    login_as("asset_manager")
+    login_as("admin")
     everything = client.get("/")
     assert everything.status_code == 200
     assert listed_codes(everything.text) == ["B-100", "B-101", "B-102", "B-103", "B-104", "B-105"]
@@ -85,7 +87,7 @@ def test_dashboard_in_progress_budget_numbers(
         factory, unit, budget="1500.00", finish=local_today(web_settings) + timedelta(days=20)
     )
     add_line(factory, unit, total="1500.00", status="approved")
-    login_as("pm")
+    login_as("admin")
     page = client.get("/").text
     assert 'data-budget="approved">1,500.00<' in page
     assert 'data-budget="spent">0.00<' in page
@@ -181,7 +183,7 @@ def test_dashboard_100_units_renders_under_300ms(
                     )
                 )
         s.commit()
-    login_as("pm")
+    login_as("admin")
     client.get("/")  # warm: imports, template compile
     started = time.perf_counter()
     resp = client.get("/")
@@ -197,7 +199,7 @@ def test_dashboard_pages_by_50_and_sorts_by_code(
     # Created in reverse so a missing sort shows.
     for i in reversed(range(120)):
         add_unit(factory, f"S-{i:03d}")
-    login_as("pm")
+    login_as("admin")
     first = listed_codes(client.get("/").text)
     second = listed_codes(client.get("/?page=2").text)
     third = listed_codes(client.get("/?page=3").text)
@@ -218,7 +220,7 @@ def test_dashboard_hostile_label_and_code_are_escaped(
     client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
 ) -> None:
     add_unit(factory, "X-1", label="<img src=x onerror=alert(1)>")
-    login_as("pm")
+    login_as("admin")
     page = client.get("/").text
     assert "<img src=x" not in page
     assert "&lt;img src=x onerror=alert(1)&gt;" in page
@@ -272,7 +274,7 @@ def test_at_risk_filter_lists_only_in_progress_units(
     add_line(factory, risky, total="2000.00", status="approved")
     # Same code once control characters are stripped: it must not ride along.
     add_unit(factory, "DUP\x07", stage="draft")
-    login_as("pm")
+    login_as("admin")
     assert listed_codes(client.get("/?at_risk=1").text) == ["DUP"]
 
 
@@ -288,3 +290,106 @@ def test_others_do_not_see_new_unit_button(
 ) -> None:
     login_as(role)
     assert 'href="/units/new"' not in client.get("/").text
+
+
+# --- units that need people (admins) --------------------------------------------------------------
+
+_NEEDS_TAG = '<span class="tag warn">Needs people</span>'
+
+
+def _staffed(
+    factory: sessionmaker[Session], make_user: Callable[..., User], code: str, **kwargs: str
+) -> tuple[str, dict[str, User]]:
+    """A unit with all three slots filled by people of its own."""
+    unit_id = add_unit(factory, code, **kwargs)
+    people = {
+        "pm": make_user("pm"),
+        "inspector": make_user("field_inspector"),
+        "qa": make_user("qa_reviewer"),
+    }
+    put(factory, unit_id, **people)
+    return unit_id, people
+
+
+@pytest.mark.parametrize(
+    ("empty", "expected"),
+    [((), []), (("qa",), ["qa"]), (("pm", "inspector", "qa"), ["pm", "inspector", "qa"])],
+)
+def test_missing_people_names_the_empty_slots(
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+    empty: tuple[str, ...],
+    expected: list[str],
+) -> None:
+    unit_id, people = _staffed(factory, make_user, "N-1")
+    put(factory, unit_id, **dict.fromkeys(empty))
+    users = {u.id: u for u in people.values()}
+    with factory() as s:
+        unit = s.get(Unit, unit_id)
+        assert unit is not None
+        assert missing_people(unit, users) == expected
+
+
+def test_a_person_who_no_longer_counts_is_missing_and_a_ready_unit_needs_nobody(
+    factory: sessionmaker[Session], make_user: Callable[..., User]
+) -> None:
+    unit_id, people = _staffed(factory, make_user, "N-1")
+    people["inspector"].active = False
+    people["qa"].roles = ["pm"]
+    users = {u.id: u for u in people.values()}
+    ready = add_unit(factory, "N-2", stage="ready_to_lease")
+    with factory() as s:
+        unit, done = s.get(Unit, unit_id), s.get(Unit, ready)
+        assert unit is not None and done is not None
+        assert missing_people(unit, users) == ["inspector", "qa"]
+        assert missing_people(done, users) == []
+
+
+def test_an_admin_can_list_only_the_units_that_need_people(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    make_user: Callable[..., User],
+) -> None:
+    _staffed(factory, make_user, "N-1")
+    short, _ = _staffed(factory, make_user, "N-2")
+    put(factory, short, qa=None)
+    _, people = _staffed(factory, make_user, "N-3")
+    with factory() as s:
+        gone = s.get(User, people["inspector"].id)
+        assert gone is not None
+        gone.active = False
+        s.commit()
+    add_unit(factory, "N-4", stage="ready_to_lease")  # nobody, and nobody needed
+
+    login_as("admin")
+    everything = client.get("/").text
+    assert 'name="needs"' in everything
+    assert everything.count(_NEEDS_TAG) == 2
+    filtered = client.get("/?needs=1").text
+    assert listed_codes(filtered) == ["N-2", "N-3"]
+    assert re.search(r'name="needs" value="1" checked', filtered)
+
+
+@pytest.mark.parametrize("role", ["pm", "field_inspector", "qa_reviewer", "asset_manager"])
+def test_the_needs_people_filter_is_for_admins_only(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], role: str
+) -> None:
+    user = login_as(role)
+    unit_id = add_unit(factory, "N-1")
+    assign(factory, unit_id, user)
+    plain, asked = client.get("/").text, client.get("/?needs=1").text
+    assert listed_codes(plain) == listed_codes(asked) == ["N-1"]
+    for page in (plain, asked):
+        assert 'name="needs"' not in page and "Needs people" not in page
+
+
+def test_the_pager_keeps_the_needs_people_filter(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    for i in range(60):
+        add_unit(factory, f"N-{i:03d}")
+    login_as("admin")
+    first = client.get("/?needs=1").text
+    assert re.search(r'href="/\?[^"]*needs=1[^"]*page=2', first.replace("&amp;", "&"))
+    assert len(listed_codes(client.get("/?needs=1&page=2").text)) == 10

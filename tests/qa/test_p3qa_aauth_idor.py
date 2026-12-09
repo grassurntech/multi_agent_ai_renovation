@@ -258,7 +258,7 @@ def test_qa_decide_with_another_units_report_is_refused(env: Env) -> None:
         assert ok.status_code == 303
 
 
-def test_job_retry_of_another_pms_unit_is_403(env: Env) -> None:
+def test_job_retry_of_another_pms_unit_is_404(env: Env) -> None:
     """A PM (not admin) retries a failed job of a unit owned by another PM."""
     with env.client() as client:
         owner = env.user("pm")
@@ -269,7 +269,7 @@ def test_job_retry_of_another_pms_unit_is_403(env: Env) -> None:
         token = csrf(client)
         before = snapshot(env.engine)
         resp = client.post(f"/jobs/{b.job_id}/retry", data={"csrf_token": token})
-        assert resp.status_code == 403
+        assert resp.status_code == 404
         _no_leak(resp.content)
         assert snapshot(env.engine) == before
 

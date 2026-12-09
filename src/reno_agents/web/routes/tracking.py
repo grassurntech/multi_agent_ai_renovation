@@ -42,6 +42,7 @@ from reno_agents.domain.enums import Stage
 from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
+from reno_agents.services.access import is_pm
 from reno_agents.services.coordination import (
     COST_KINDS,
     MAX_REMAINING_HOURS,
@@ -146,10 +147,6 @@ def parse_hours(raw: str, *, field: str = "hours left") -> Decimal:
     if hours > MAX_REMAINING_HOURS:
         raise ValueError(f"{field} can't be more than {MAX_REMAINING_HOURS}")
     return hours
-
-
-def is_unit_pm(unit: Unit, user: User) -> bool:
-    return has_role(user, "pm") and (unit.pm_user_id is None or unit.pm_user_id == user.id)
 
 
 def group_items(ref: Reference, line: ScopeLine, today: date) -> list[InventoryItem]:
@@ -339,7 +336,7 @@ def page_context(
             Approval.decision == "pending",
         )
     ).first()
-    editor = is_unit_pm(unit, user)
+    editor = is_pm(unit, user)
     return {
         "unit": {
             "id": unit.id,
@@ -386,7 +383,7 @@ def tracking_page(
     user: User = Depends(require_roles(*VIEW_ROLES)),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     settings: Settings = request.app.state.settings
     return render(request, "tracking/page.html", page_context(s, unit, user, settings, notice))
 
@@ -404,7 +401,7 @@ def task_status(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     lock_unit(s, unit)  # first, so the task read below is the one the last request left
     task = owned(s, Task, task_id, unit.id)
@@ -456,7 +453,7 @@ def line_cost(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     cost = parse_money(amount, field="amount")
     lock_unit(s, unit)  # before the line is read, so its status is current
@@ -490,7 +487,7 @@ def invoice(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     lock_unit(s, unit)  # the service's "already recorded" check is read-then-write
     invoice_total = parse_money(total, field="invoice total")
@@ -530,7 +527,7 @@ def installed(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     settings: Settings = request.app.state.settings
@@ -561,7 +558,7 @@ def link(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     line = owned(s, ScopeLine, line_id, unit.id)
     require_unit_pm(unit, user)
     settings: Settings = request.app.state.settings
@@ -587,7 +584,7 @@ def start(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     start_work(s, unit.id, pm_id=user.id)
     return done(unit.id, "started")
@@ -600,7 +597,7 @@ def complete(
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, s)
+    unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
     unit = lock_unit(s, unit)
     if unit.stage != Stage.IN_PROGRESS.value:  # a second click, or a stale tab: no second job

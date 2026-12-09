@@ -11,6 +11,7 @@ a temporary media store. No real service, credential or model is touched. Plante
 
 import importlib.util
 import re
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -41,6 +42,10 @@ from reno_agents.db.models import (
 from reno_agents.media.store import LocalMediaStore
 from reno_agents.services.users import create_user
 from reno_agents.web.app import create_app
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "web"))
+
+from assign_support import assign, assign_free, put  # noqa: E402, F401  (re-exported)
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "data" / "sample"
@@ -156,8 +161,10 @@ def login(client: TestClient, email: str, password: str = PASSWORD, next_url: st
 
 
 def sign_in(env: Env, client: TestClient, *roles: str) -> User:
+    """The new user is also put on the units that exist now (their empty slots)."""
     u = env.user(*roles)
     assert login(client, u.email).status_code == 303
+    assign_free(env.factory, u)
     return u
 
 

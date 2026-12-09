@@ -68,6 +68,9 @@ class Unit(Base):
     ignore_rooms: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
     # The same, in a person's words (migration 0005). Sent to the Assessor as one line of data.
     ignore_note: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    # Who inspects and who reviews (migration 0006); changed through ``services.assignment``.
+    inspector_user_id: Mapped[str | None] = _fk_opt("users.id")
+    qa_user_id: Mapped[str | None] = _fk_opt("users.id")
 
 
 class StageEvent(Base):

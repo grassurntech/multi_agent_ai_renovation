@@ -14,6 +14,7 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.db.models import Job, Unit, User
 from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.jobs.queue import UNFINISHED, enqueue
+from reno_agents.services.access import can_see, is_worker
 from reno_agents.services.activity import log_activity
 from reno_agents.web.deps import DB, has_role, require_roles, return_path, unit_for
 from reno_agents.web.templating import is_htmx, render
@@ -33,6 +34,7 @@ KIND_LABELS = {
 SHOWN_PER_UNIT = 5
 LIST_LIMIT = 200
 UNIT_LINKS = {"assess_unit": "/units/{id}/issues", "plan_unit": "/units/{id}/plan"}
+PLAN_VIEWERS = ("pm", "asset_manager", "admin")
 
 
 def _is_admin(user: User) -> bool:
@@ -43,6 +45,15 @@ def _can_retry(user: User, unit: Unit | None) -> bool:
     if _is_admin(user):
         return True
     return unit is not None and has_role(user, "pm") and unit.pm_user_id == user.id
+
+
+def _links(unit: Unit, user: User) -> dict[str, str]:
+    """The "see the result" links ``user`` may follow, by job kind."""
+    may_open = {
+        "assess_unit": is_worker(unit, user),
+        "plan_unit": any(has_role(user, role) for role in PLAN_VIEWERS),
+    }
+    return {k: v.format(id=unit.id) for k, v in UNIT_LINKS.items() if may_open[k]}
 
 
 def status_partial(request: Request, s: Session, unit: Unit, user: User) -> Response:
@@ -69,7 +80,7 @@ def status_partial(request: Request, s: Session, unit: Unit, user: User) -> Resp
             "is_admin": _is_admin(user),
             "can_retry": _can_retry(user, unit),
             "labels": KIND_LABELS,
-            "links": {k: v.format(id=unit.id) for k, v in UNIT_LINKS.items()},
+            "links": _links(unit, user),
         },
     )
 
@@ -150,6 +161,8 @@ def retry(
     if job is None:
         raise HTTPException(status_code=404, detail="Not found")
     unit = s.get(Unit, job.unit_id) if job.unit_id else None
+    if unit is not None and not can_see(s, user, unit.id):
+        raise HTTPException(status_code=404, detail="Not found")
     if not _can_retry(user, unit):
         raise PermissionError("not this unit's PM")
     if job.status != "failed":

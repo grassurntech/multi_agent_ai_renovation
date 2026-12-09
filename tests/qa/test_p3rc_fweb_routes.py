@@ -33,6 +33,7 @@ def _load_rows() -> list[Any]:
 
 ALL_ROWS = _load_rows()
 from access_matrix import ANY_USER, PUBLIC, Row, World  # noqa: E402  # isort: skip
+from assign_support import assign, put  # noqa: E402  # isort: skip
 
 IDENTITIES = [*ROLES, None]
 
@@ -74,7 +75,10 @@ def test_route_by_role_on_a_file_database(env: Env, row: Row, role: str | None) 
         world = World(factory=env.factory, unit_id=unit.id)
     user = env.user(role) if role else None
     browser = env.browser(user)
+    put(env.factory, world.unit_id, pm=None, inspector=None, qa=None)  # ``params`` names one
     values = dict(row.params(world, user)) if row.params else {}
+    if user is not None:
+        assign(env.factory, world.unit_id, user)  # after ``params``, which may reset the PM
     path = row.path.format(**values)
 
     writes: list[str] = []
@@ -164,7 +168,10 @@ def test_every_get_survives_hostile_query_strings(env: Env, row: Row) -> None:
         world = World(factory=env.factory, unit_id=unit.id)
     user = env.user(role)
     browser = env.browser(user)
+    put(env.factory, world.unit_id, pm=None, inspector=None, qa=None)  # ``params`` names one
     values = dict(row.params(world, user)) if row.params else {}
+    if user is not None:
+        assign(env.factory, world.unit_id, user)  # after ``params``, which may reset the PM
     path = row.path.format(**values)
     for query in HOSTILE_QUERIES:
         resp = browser.get(path + query)
