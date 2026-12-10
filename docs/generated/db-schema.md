@@ -29,6 +29,7 @@
 | `note` | `String()` | yes |  |
 | `decided_at` | `UtcDateTime(timezone=True)` | yes |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `budget` | `DecimalType(length=40)` | yes |  |
 
 ## `baselines`
 
@@ -297,6 +298,14 @@ Unique: (kind) where (active)
 | `status` | `String()` | no |  |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 | `room` | `String()` | yes |  |
+| `supply_install` | `Boolean()` | no |  |
+| `si_price` | `DecimalType(length=40)` | yes |  |
+| `labor_rate` | `DecimalType(length=40)` | yes |  |
+| `labor_rate_overridden` | `Boolean()` | no |  |
+| `source` | `String()` | no |  |
+| `planner_original` | `JSON()` | yes |  |
+| `edited_by` | `String(length=36)` | yes | `users.id` |
+| `edited_at` | `UtcDateTime(timezone=True)` | yes |  |
 
 ## `stage_events`
 
@@ -349,6 +358,7 @@ Unique: (kind) where (active)
 | `ignore_note` | `String()` | no |  |
 | `inspector_user_id` | `String(length=36)` | yes | `users.id` |
 | `qa_user_id` | `String(length=36)` | yes | `users.id` |
+| `budget` | `DecimalType(length=40)` | yes |  |
 
 Unique: (code)
 
