@@ -545,7 +545,8 @@ def link_procurement_line(
     ``estimate_changed`` flag is set when the new materials differ from it (the activity row
     holds the difference).
 
-    - On a ``planned`` unit the line must be proposed; it is only repriced.
+    - On a ``planned`` unit the line must be proposed; it is only repriced, at the company
+      labor rate in force now unless someone typed the line's own.
     - On an ``approved`` or ``in_progress`` unit the line must be approved. It also gets a draft
       PO, and its unfinished tasks wait for the item's lead time from ``today``. The planned dates
       are not re-scheduled; the daily run's projection shows the effect. A price rise that would
@@ -590,7 +591,10 @@ def link_procurement_line(
             f"{line.qty_unit}"
         )
     labor = ref.labor.get(line.task_code) if line.task_code else None
-    cost = line_cost_at_rate(line.measured_qty, item, effective_labor_rate(line, ref))
+    rate = effective_labor_rate(line, ref)
+    if stage is Stage.PLANNED and labor is not None and not line.labor_rate_overridden:
+        rate = labor.rate  # nothing is approved yet: a rate nobody typed is the one in force
+    cost = line_cost_at_rate(line.measured_qty, item, rate)
     if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
         # Only materials change. The approved labor is what the scope was approved at: a labor
         # upload since then (or a dropped task code) must not move an approved price (TD-014).
@@ -608,6 +612,7 @@ def link_procurement_line(
     # Everything is valid: write.
     if stage is Stage.PLANNED:
         line.edited_by, line.edited_at = actor_id, utcnow()  # a Planner re-run keeps the link
+        line.labor_rate = rate
     line.primary_sku = item.sku
     line.substitution_group = item.substitution_group
     line.fallback_skus = []

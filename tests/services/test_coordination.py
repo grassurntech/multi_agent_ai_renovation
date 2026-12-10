@@ -1565,6 +1565,34 @@ def test_link_procurement_line_before_submission_only_reprices(
     assert po.supplier == "ApplianceHub"
 
 
+@pytest.mark.parametrize(
+    "typed, expected", [(False, "company rate"), (True, "the line's own rate")]
+)
+def test_link_before_submission_takes_the_rate_in_force_unless_one_was_typed(
+    session: Session,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+    typed: bool,
+    expected: str,
+) -> None:
+    odd = planned["odd"]
+    odd.task_code = "L-APPL-INSTALL"
+    odd.labor_rate, odd.labor_rate_overridden = Decimal("12"), typed  # stored when planned
+    session.flush()
+    company = ref.labor["L-APPL-INSTALL"].rate
+    assert company != Decimal("12")
+
+    link_procurement_line(
+        session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+    )
+
+    rate = Decimal("12") if typed else company
+    assert (odd.labor_rate, odd.labor_rate_overridden) == (rate, typed), expected
+    assert odd.labor == (rate * odd.measured_qty).quantize(Decimal("0.01"))
+
+
 def test_link_procurement_line_refused_while_awaiting_approval(
     session: Session,
     unit: Unit,
