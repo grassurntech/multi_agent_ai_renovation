@@ -556,9 +556,9 @@ def test_only_a_plan_page_that_can_submit_loads_the_script_that_holds_submit(
 
 
 def test_the_script_holds_submit_while_a_save_is_on_its_way(client: TestClient) -> None:
-    """Behaviour is checked in a browser; this pins what the script keys on."""
+    """What it holds is driven in test_plan_hold_js.py; this pins that it is what's served."""
     js = client.get("/static/plan.js").text
-    assert '"htmx-request"' in js and "preventDefault()" in js and "form.submit()" in js
+    assert '"htmx-request"' in js and '"htmx:confirm"' in js and "preventDefault()" in js
 
 
 def test_submit_after_the_planner_replaced_the_lines_is_409(
