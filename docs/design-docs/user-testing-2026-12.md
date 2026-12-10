@@ -23,7 +23,7 @@ into batches, records the order, and holds each batch's design once it's agreed.
 Batch 4 reopens v1 non-goals ([system design](reno-agents-system.md) §10). Those non-goals are
 contractor scheduling or a contractor portal, and managing leasing. It also needs data the app
 doesn't collect, such as rent before and after for "value generated". It gets its own design
-session before any build.
+session before any build. Its design is [Delivery and oversight](delivery-and-oversight.md).
 
 ## Batch 1 design
 
