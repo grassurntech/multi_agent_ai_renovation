@@ -12,7 +12,7 @@ from reno_agents.db.models import User
 from reno_agents.services.access import is_worker
 from reno_agents.services.planning import set_budget
 from reno_agents.web.deps import DB, require_roles, unit_for
-from reno_agents.web.forms import parse_amount
+from reno_agents.web.forms import AMOUNT_HELP, parse_amount
 from reno_agents.web.routes.plan import form_data, render_plan
 from reno_agents.web.routes.uploads import render_upload
 
@@ -39,6 +39,8 @@ def unit_budget(
     try:
         if not isinstance(typed, str):
             raise ValueError("Send the budget field. Leave it empty to remove the budget.")
+        if len(typed) > _TYPED_MAX:  # not cut short: the cut value is not what was typed
+            raise ValueError(AMOUNT_HELP)
         set_budget(s, unit.id, parse_amount(budget), actor_id=user.id)
     except ValueError as exc:
         if isinstance(exc, UnicodeError):

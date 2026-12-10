@@ -607,7 +607,7 @@ def link_procurement_line(
         _require_within_change_limit(s, unit.id, line, cost.total, settings)
     estimate = line.pm_estimate
     difference = to_money(cost.materials - estimate) if estimate is not None else None
-    old_total = line.total
+    old_total, old_labor, old_rate = line.total, line.labor, line.labor_rate
 
     # Everything is valid: write.
     if stage is Stage.PLANNED:
@@ -642,6 +642,10 @@ def link_procurement_line(
             "pm_estimate": estimate,
             "materials": cost.materials,
             "difference": difference,
+            # [old, new]: before approval, linking can also move the labor to today's rate.
+            "labor_rate": [old_rate, line.labor_rate],
+            "labor": [old_labor, cost.labor],
+            "total": [old_total, cost.total],
         },
     )
     return line

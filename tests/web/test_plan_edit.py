@@ -557,3 +557,14 @@ def test_a_submitted_scope_shows_the_figures_it_was_submitted_with(
 
     shown = re.search(r"Scope total</span>\s*<strong>USD ([0-9,.]+)</strong>", html)
     assert shown and shown.group(1) == f"{Decimal('3172') - left_out:,.2f}"
+
+
+def test_the_browser_is_told_not_to_restore_old_ticks_after_a_reload(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    """A stale page is reloaded; some browsers put the old form values back unless told not to."""
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    boxes = re.findall(r'<input type="checkbox"[^>]*name="include"[^>]*>', html)
+    forms = re.findall(r'<form (?:class="plan-form"|id="edit-|id="add-line")[^>]*>', html)
+    assert boxes and len(forms) > 2
+    assert all('autocomplete="off"' in tag for tag in [*boxes, *forms])
