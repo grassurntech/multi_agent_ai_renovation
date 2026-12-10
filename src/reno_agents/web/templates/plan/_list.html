@@ -1,0 +1,54 @@
+{# The plan as a table: a row per line under group headings, with the line's edit panel in a row
+   beneath it. Context: groups (LineGroup), editable (the PM's include checkboxes), panels,
+   tier_labels. #}
+<div class="table-wrap">
+  <table class="data-table plan-table">
+    <thead>
+      <tr>
+        <th scope="col">Included</th>
+        <th scope="col">Tier</th>
+        <th scope="col">Room</th>
+        <th scope="col">Description</th>
+        <th scope="col">Quantity</th>
+        <th scope="col">Supply</th>
+        <th scope="col" class="num">Rate or price</th>
+        <th scope="col" class="num">Total</th>
+        <th scope="col">Flags</th>
+      </tr>
+    </thead>
+    {% for group in groups %}
+    <tbody>
+      <tr class="plan-group">
+        <th scope="rowgroup" colspan="9">{{ group.label }} {% with gid = group.key %}{% include "plan/_group_sum.html" %}{% endwith %}</th>
+      </tr>
+      {% for line in group.lines %}
+      {% set panel = panels.get(line.id) %}
+      <tr id="line-{{ line.id }}" class="plan-row{% if not line.included %} is-out{% endif %}{% if line.needs_price %} needs-price{% endif %}">
+        <td>
+          {% if editable %}
+          <label class="row-check"><input type="checkbox" autocomplete="off" id="inc-{{ line.id }}" name="include" value="{{ line.id }}"{% if line.included %} checked{% endif %}><span class="visually-hidden">Include {{ line.description }} in scope</span></label>
+          {% else %}
+          {{ "Yes" if line.included else "No" }}
+          {% endif %}
+        </td>
+        <td>{{ tier_labels.get(line.tier, line.tier) }}</td>
+        <td>{{ line.room }}</td>
+        <td class="plan-row-desc">{{ line.description }}</td>
+        <td>{{ line.quantity }}</td>
+        <td>{{ "Supply and install" if line.supply_install else "Install only" }}{% if line.item and not line.supply_install %}<br><span class="muted small">{{ line.item }}</span>{% endif %}</td>
+        <td class="num">{{ line.rate_text }}</td>
+        <td class="num">{{ line.total }}</td>
+        <td>
+          {% if line.needs_price %}<span class="tag warn">Needs a price</span>{% endif %}
+          {% if line.procurement_needed %}<span class="tag warn">Procurement needed</span>{% endif %}
+          {% for flag in line.flags %}<span class="tag warn">{{ flag }}</span>{% endfor %}
+        </td>
+      </tr>
+      {% if panel %}
+      <tr class="plan-row-edit"><td colspan="9">{% include "plan/_edit_panel.html" %}</td></tr>
+      {% endif %}
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+  </table>
+</div>

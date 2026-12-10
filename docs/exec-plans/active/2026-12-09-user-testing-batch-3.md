@@ -26,6 +26,8 @@ decide it. The plan page gains a list view, grouping and sorting, and a budget b
 **Tech Stack:** Python 3.11, FastAPI, Jinja2, htmx 2 (vendored), SQLAlchemy, Alembic, pytest,
 ruff, mypy, uv.
 
+**Status (2026-12-10):** PR 1 (Tasks 1–9) shipped in PR #19. PR 2 (Tasks 10–13) in build.
+
 **Spec:** [docs/design-docs/user-testing-2026-12.md](../../design-docs/user-testing-2026-12.md) § Batch 3 design
 
 ## Global Constraints
@@ -114,18 +116,18 @@ ruff, mypy, uv.
   - Money columns use the existing money `DecimalType`. `labor_rate` uses the quantity-style
     6-decimal type.
 
-- [ ] **Step 1: Write the failing test.**
+- [x] **Step 1: Write the failing test.**
   - `test_0007_upgrade_adds_columns_with_defaults`: an existing scope line reads
     `source == "planner"`, `supply_install is False`, `labor_rate_overridden is False`, and
     `planner_original is None`. An existing unit reads `budget is None`.
   - `test_0007_downgrade_drops_columns`.
-- [ ] **Step 2: Run it and see it fail.** Run: `uv run pytest tests/db/test_migration_0007.py -v`.
+- [x] **Step 2: Run it and see it fail.** Run: `uv run pytest tests/db/test_migration_0007.py -v`.
   Expected: FAIL (no revision 0007).
-- [ ] **Step 3: Write the migration** (`down_revision = "0006"`), with server defaults for the
+- [x] **Step 3: Write the migration** (`down_revision = "0006"`), with server defaults for the
   NOT NULL columns, and add the model fields.
-- [ ] **Step 4: Run the test and the migration suite.** Run:
+- [x] **Step 4: Run the test and the migration suite.** Run:
   `uv run pytest tests/db -v`. Expected: PASS.
-- [ ] **Step 5: Regenerate the schema doc, then commit:**
+- [x] **Step 5: Regenerate the schema doc, then commit:**
   `feat: migration 0007 for plan editing and the unit budget`.
 
 ### Task 2: Pricing core
@@ -158,7 +160,7 @@ ruff, mypy, uv.
     `description`, `room`, `tier`, `task_code`, `measured_qty`, `qty_unit`, `supply_install`,
     `primary_sku`, `labor_rate`, `si_price`, `pm_estimate`, `included`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `test_line_cost_at_rate_zero_rate_counts_as_entered`: rate `Decimal("0")` gives labor 0.00.
   - `test_approval_limit_only_tightens`:
     - `approval_limit(15000, 12000) == 12000`;
@@ -173,12 +175,12 @@ ruff, mypy, uv.
   - `test_reconcile_sets_source_original_and_rate`: lines from `run_planning` have
     `source == "planner"`, `labor_rate` equal to the company rate (or None), and
     `planner_original == snapshot(line)`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.** `_priced_line` and `_placeholder` set `source`, `labor_rate` and
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.** `_priced_line` and `_placeholder` set `source`, `labor_rate` and
   `planner_original`. Every planning pricing path calls `price_line` (or `line_cost_at_rate`
   with `effective_labor_rate`), not `_labor`.
-- [ ] **Step 4: Run** `uv run pytest tests/calc tests/services/test_planning.py -v`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: price lines from their own labor rate or a supply-and-install
+- [x] **Step 4: Run** `uv run pytest tests/calc tests/services/test_planning.py -v`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: price lines from their own labor rate or a supply-and-install
   price`.
 
 ### Task 3: Line editing services
@@ -259,7 +261,7 @@ ruff, mypy, uv.
     `PermissionError`. It logs `scope_line_deleted` with the line's snapshot.
   - **Missing price or rate.** These aren't errors here: a draft may be incomplete.
 
-- [ ] **Step 1: Write the failing tests** (`tests/services/test_scope_edit.py`):
+- [x] **Step 1: Write the failing tests** (`tests/services/test_scope_edit.py`):
   - `test_pm_edits_every_field_and_history_records_old_new`;
   - `test_am_edits_pending_scope_and_approval_total_follows`;
   - `test_am_who_requested_cannot_edit`, `test_am_cannot_edit_after_decision` (approved or
@@ -277,10 +279,10 @@ ruff, mypy, uv.
     `test_add_line_cap_100`;
   - `test_delete_planner_line_refused` and `test_delete_manual_line_logs_snapshot`;
   - `test_description_over_300_refused` and `test_qty_zero_refused`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement `scope_edit.py`.**
-- [ ] **Step 4: Run** `uv run pytest tests/services/test_scope_edit.py -v`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: edit, add and delete scope lines with a traced history`.
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement `scope_edit.py`.**
+- [x] **Step 4: Run** `uv run pytest tests/services/test_scope_edit.py -v`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: edit, add and delete scope lines with a traced history`.
 
 ### Task 4: Submit rules and the unit budget
 
@@ -317,7 +319,7 @@ ruff, mypy, uv.
   - **Valid values.** A budget is > 0 and ≤ `MAX_SCOPE_TOTAL`, or None.
   - **Logging.** Each change logs `unit_budget_changed` with `{"old": ..., "new": ...}`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_submit_refuses_si_line_without_price`;
   - `test_submit_refuses_missing_labor_rate`, and `test_submit_accepts_rate_typed_as_zero`;
   - `test_budget_tightens_auto_approval`: budget 10,000 and total 12,000 go to the asset
@@ -332,10 +334,10 @@ ruff, mypy, uv.
   - `test_draft_include_change_marks_touched_and_logs_once`.
   - Update the existing tests that submit lines with no labor rate: give their fixtures a task
     code with a rate, or an explicit rate.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/services tests/qa tests/e2e -q`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: a unit budget that only tightens approval, and submit needs
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/services tests/qa tests/e2e -q`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: a unit budget that only tightens approval, and submit needs
   every price`.
 
 ### Task 5: Re-running the Planner keeps touched lines
@@ -355,17 +357,17 @@ ruff, mypy, uv.
     model call is made, and the stage event still applies.
   - A kept line whose issue is now removed gets `FLAG_ISSUE_REMOVED`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_rerun_keeps_touched_and_siblings_replans_rest`: issue A has one edited line and one
     untouched; issue B is untouched. Both of A's lines survive unchanged, B's are replaced, and
     the fake Planner receives only B.
   - `test_rerun_keeps_manual_lines`.
   - `test_rerun_with_everything_kept_makes_no_model_call`.
   - `test_kept_line_of_removed_issue_flagged`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/services/test_planning.py -v`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: re-running the Planner keeps lines people touched`.
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/services/test_planning.py -v`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: re-running the Planner keeps lines people touched`.
 
 ### Task 6: Downstream (change requests, QA, tracking, purchase orders)
 
@@ -389,7 +391,7 @@ ruff, mypy, uv.
 - **Tracking.** A supply-and-install line shows no installed-item form. Its costs of either kind
   count against its total, as today.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_change_request_si_line_priced_and_no_po`;
   - `test_change_request_custom_rate`;
   - `test_change_request_over_budget_goes_to_am_every_time`: the unit is already over budget,
@@ -398,10 +400,10 @@ ruff, mypy, uv.
   - `test_si_line_never_on_a_po`: on approval, the purchase orders list no supply-and-install
     line.
   - `test_tracking_si_line_has_no_installed_form`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/services tests/web/test_tracking.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: supply-and-install lines and the budget through change
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/services tests/web/test_tracking.py -q`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: supply-and-install lines and the budget through change
   requests, QA and tracking`.
 
 ### Task 7: The edit panel on the plan page
@@ -455,7 +457,7 @@ ruff, mypy, uv.
   - `asset_manager` may add, edit and delete in `awaiting_am_approval`;
   - every other role gets 403.
 
-- [ ] **Step 1: Write the failing tests** (`tests/web/test_plan_edit.py`):
+- [x] **Step 1: Write the failing tests** (`tests/web/test_plan_edit.py`):
   - `test_pm_edits_line_and_total_updates`;
   - `test_htmx_edit_returns_line_and_oob_total_and_choices_seen`;
   - `test_old_tab_checkbox_after_panel_save_is_stale` (Review Focus 1);
@@ -465,11 +467,11 @@ ruff, mypy, uv.
   - `test_crafted_delete_of_planner_line_409_or_403` and `test_edit_other_units_line_404`;
   - `test_no_js_edit_redirects_to_line_anchor`;
   - `test_total_box_lists_missing_rate_and_si_price`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS, including
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS, including
   `test_access_matrix.py`.
-- [ ] **Step 5: Commit:** `feat: edit, add and delete plan lines from the plan page`.
+- [x] **Step 5: Commit:** `feat: edit, add and delete plan lines from the plan page`.
 
 ### Task 8: The budget form, approval banners and the change-request form
 
@@ -503,23 +505,23 @@ ruff, mypy, uv.
   - `asset_manager` may in `awaiting_am_approval`;
   - every other role gets 403.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_pm_sets_budget_on_upload_page`;
   - `test_budget_dollar_commas_parsed` and `test_budget_garbage_is_422` (Review Focus 3);
   - `test_budget_raise_after_submit_shows_locked_message`;
   - `test_inbox_shows_over_budget_by`;
   - `test_change_request_form_supply_install`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: the unit budget on the upload and plan pages, and over-budget
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: the unit budget on the upload and plan pages, and over-budget
   approvals`.
 
 ### Task 9: PR 1 checks and handover
 
-- [ ] **Step 1: Run every check** in Global Constraints. Expected: all pass, apart from the known
+- [x] **Step 1: Run every check** in Global Constraints. Expected: all pass, apart from the known
   `.env` config failures.
-- [ ] **Step 2: Walk it in the browser** with the sample data:
+- [x] **Step 2: Walk it in the browser** with the sample data:
   - set a budget;
   - assess and plan;
   - edit a line to supply and install;
@@ -529,9 +531,9 @@ ruff, mypy, uv.
   - submit over budget;
   - as the asset manager, edit and approve;
   - confirm the purchase orders have no supply-and-install line.
-- [ ] **Step 3: Run the two QA agents in parallel** (CLAUDE.md Rule 2). Fix every Critical and
+- [x] **Step 3: Run the two QA agents in parallel** (CLAUDE.md Rule 2). Fix every Critical and
   High finding, then re-run the affected agent.
-- [ ] **Step 4: Ask the owner** before pushing `user-testing-batch-3` and opening PR 1. After it
+- [x] **Step 4: Ask the owner** before pushing `user-testing-batch-3` and opening PR 1. After it
   merges, do the Rule 1 docs sync:
   - `web-app.md`;
   - `SECURITY.md` (who edits, and the budget rule);

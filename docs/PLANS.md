@@ -8,7 +8,7 @@ How execution plans work.
 - Debt discovered along the way goes to `exec-plans/tech-debt-tracker.md`.
 
 ## Active plans
-- [2026-12-09-user-testing-batch-3.md](exec-plans/active/2026-12-09-user-testing-batch-3.md) — User testing batch 3, the plan page: line editing, supply and install, labor rates, unit budget (PR 1); list view, grouping, budget bar (PR 2). Not started.
+- [2026-12-09-user-testing-batch-3.md](exec-plans/active/2026-12-09-user-testing-batch-3.md) — User testing batch 3, the plan page: line editing, supply and install, labor rates, unit budget (PR 1); list view, grouping, budget bar (PR 2). PR 1 shipped in PR #19; PR 2 in build.
 - [2026-12-01-phase-3-web-app.md](exec-plans/active/2026-12-01-phase-3-web-app.md) — Phase 3 of 3: web app (auth, screens, uploads), email outbox + scheduler, PDFs, admin CSV uploads, GCS storage, Docker/Nixpacks/Cloud Run guide; fixes every Phase 3 tech-debt row. Tasks 1–13 built; deploy, end-to-end over HTTP and close-out open.
 
 ## Completed plans

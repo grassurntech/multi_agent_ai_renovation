@@ -3,6 +3,7 @@
    as out of date. #}
 {% include "plan/_line.html" %}
 {% with oob = true %}{% for col in columns %}{% include "plan/_tier_sub.html" %}{% endfor %}{% endwith %}
+{% with oob = true %}{% include "plan/_budget_bar.html" %}{% endwith %}
 <div id="plan-total" hx-swap-oob="innerHTML">
 {% include "plan/_total.html" %}
 </div>

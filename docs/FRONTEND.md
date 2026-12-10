@@ -29,10 +29,17 @@
 - **Autosaving forms** send back what the page last saw (the plan's `stage_seen`, `lines_seen`,
   `choices_seen`). The server writes only against those, and each save returns the next
   `choices_seen` as an out-of-band htmx swap.
+- **Saving one part of a page** (a plan line's card):
+  - hand back a new page token only if the page sent a current one; otherwise answer
+    `HX-Refresh`, or the page's other, older values become saveable;
+  - never let an error replace an element that holds a form field. `web/errors.py` retargets the
+    app's own errors into the card (`HX-Retarget`), and `plan.js` stops any other;
+  - put `autocomplete="off"` on forms a forced reload must not refill with old values.
 - **Page scripts** (`static/upload.js`, `static/plan.js`, `static/issue-box.js`,
   `static/ignore-guard.js`) are enhancements: the page works without them, except that drawing a box
-  needs `issue-box.js`. There is no JavaScript test runner; two Node harnesses in `tests/web/js/`
-  cover the upload buttons and the ignore guard, so check the rest in a browser (TD-032).
+  needs `issue-box.js`. There is no JavaScript test runner; Node harnesses in `tests/web/js/`
+  cover the upload buttons, the ignore guard and what `plan.js` holds back while a tick saves, so
+  check the rest in a browser (TD-032).
 - **CSRF.** Every POST sends the session token, in one of three ways:
   - the `X-CSRF-Token` header. `base.html` adds it to every htmx request with `hx-headers`, and
     renders the token in `<meta name="csrf-token">` for scripts such as `upload.js`;
@@ -71,7 +78,8 @@
   whole stack, so 413s and 500s carry them too. HTMX swaps the error fragments in
   (`responseHandling` in `base.html`).
 - **Forms.** Parse amounts with `forms.parse_money` and dates with `forms.parse_date`. Both are
-  strict and give a plain message.
+  strict and give a plain message. The plan and budget amounts, and a change request's price and
+  labor rate, use `forms.parse_amount`, which also accepts `$`, commas and spaces.
 
 ## Testing
 - `tests/web/conftest.py` gives:

@@ -106,6 +106,75 @@
 .plan-add { margin-top: var(--space-5); max-width: 420px; }
 .plan-budget { margin-bottom: var(--space-5); max-width: 420px; }
 
+/* The budget bar: the included total by tier, with marks at the budget and the company limit. */
+.budget { margin-bottom: var(--space-5); }
+.budget-bar { display: block; width: 100%; height: 24px; }
+.bar-track { fill: var(--gray-100); }
+.budget-bar .bar-high { fill: var(--teal-deep); }
+.budget-bar .bar-medium { fill: var(--teal-mid); }
+.budget-bar .bar-low { fill: var(--teal-light); }
+.budget.is-over .budget-bar .bar-high { fill: var(--danger); }
+.budget.is-over .budget-bar .bar-medium { fill: var(--danger); opacity: 0.75; }
+.budget.is-over .budget-bar .bar-low { fill: var(--danger); opacity: 0.5; }
+.bar-mark { stroke: var(--black); stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.bar-mark-budget { stroke-dasharray: 4 2; }
+.budget-text { margin: var(--space-2) 0 var(--space-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.budget-key { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; }
+.key::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: var(--space-1); }
+.key.bar-high::before { background: var(--teal-deep); }
+.key.bar-medium::before { background: var(--teal-mid); }
+.key.bar-low::before { background: var(--teal-light); }
+.budget.is-over .key.bar-high::before { background: var(--danger); }
+.budget.is-over .key.bar-medium::before { background: var(--danger); opacity: 0.75; }
+.budget.is-over .key.bar-low::before { background: var(--danger); opacity: 0.5; }
+.key-budget::before { width: 0; border-left: 3px dashed var(--black); }
+.key-limit::before { width: 0; border-left: 3px solid var(--black); }
+.budget-over { color: var(--danger); }
+
+/* Choosing the view */
+.plan-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-5);
+  font-size: var(--text-small);
+}
+.control-set { display: flex; gap: var(--space-4); border: 0; margin: 0; padding: 0; }
+.control-set legend { padding: 0; font-weight: 600; }
+.control-set label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.control-set input { width: 18px; height: 18px; accent-color: var(--teal-dark); }
+.control-sort { display: flex; flex-direction: column; font-weight: 600; }
+.control-sort select { min-height: 44px; }
+
+.group-title { font-size: var(--text-small); font-weight: 600; margin: var(--space-4) 0 var(--space-2); }
+.group-sum { color: var(--gray-600); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* The list view. It keeps its columns on a phone and scrolls inside .table-wrap. */
+.plan-table { min-width: 900px; }
+.plan-table th, .plan-table td { overflow-wrap: normal; }
+.plan-table td.num, .plan-table th.num { white-space: nowrap; }
+.plan-row-desc { min-width: 200px; overflow-wrap: anywhere; }
+/* A group heading is a title, not a column label. */
+.plan-table .plan-group th {
+  background: var(--gray-50);
+  color: var(--black);
+  font-size: var(--text-body);
+  text-transform: none;
+  letter-spacing: normal;
+}
+/* The edit panel's row belongs to the line above it. */
+.plan-table .plan-row td { border-bottom: 0; }
+.plan-row.is-out td { color: var(--gray-600); background: var(--off-white); }
+.plan-row.needs-price:not(:has(input[name="include"]:not(:checked))) td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+.row-check { display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
+.row-check input { width: 22px; height: 22px; accent-color: var(--teal-dark); }
+.plan-table .plan-row-edit td { padding-top: 0; }
+/* The table is wider than a phone and scrolls sideways; the panel stays as wide as the screen. */
+.plan-row-edit .line-edit { margin-top: 0; max-width: min(420px, calc(100vw - 64px)); }
+
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
 .plan-summary {
   display: flex;

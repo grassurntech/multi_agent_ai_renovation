@@ -556,9 +556,9 @@ def test_only_a_plan_page_that_can_submit_loads_the_script_that_holds_submit(
 
 
 def test_the_script_holds_submit_while_a_save_is_on_its_way(client: TestClient) -> None:
-    """Behaviour is checked in a browser; this pins what the script keys on."""
+    """What it holds is driven in test_plan_hold_js.py; this pins that it is what's served."""
     js = client.get("/static/plan.js").text
-    assert '"htmx-request"' in js and "preventDefault()" in js and "form.submit()" in js
+    assert "form.htmx-request" in js and '"htmx:confirm"' in js and "preventDefault()" in js
 
 
 def test_submit_after_the_planner_replaced_the_lines_is_409(
@@ -812,3 +812,183 @@ def test_plan_css_outlines_an_included_line_with_an_empty_estimate() -> None:
     )
     assert selector in css
     assert 'content: "Needs a price"' in css
+
+
+# --- the list view, grouping and sorting -------------------------------------------------------
+
+
+def _plan_html(client: TestClient, planned: PlannedUnit, query: str = "") -> str:
+    resp = client.get(f"/units/{planned.unit_id}/plan{query}")
+    assert resp.status_code == 200, resp.text[:300]
+    return resp.text
+
+
+def _panel_form_tags(html: str) -> list[str]:
+    tags = re.findall(r'<form id="edit-[^"]+"[^>]*>', html)
+    assert tags
+    return tags
+
+
+def test_list_view_renders_rows_and_group_headers(client: TestClient, planned: PlannedUnit) -> None:
+    html = _plan_html(client, planned, "?view=list&group=room")
+
+    assert '<table class="data-table plan-table">' in html and 'class="tier-grid"' not in html
+    for line_id in planned.lines.values():
+        assert f'<tr id="line-{line_id}"' in html
+        assert f'id="edit-{line_id}-description"' in html  # its edit panel, in the row below
+    headings = re.findall(r'<th scope="rowgroup"[^>]*>\s*([^<]+?)\s*<span', html)
+    assert "Kitchen" in headings
+    assert re.search(r'id="group-sum-kitchen">\d+ lines? · [\d,]+\.\d\d<', html)
+    for column in ("Included", "Tier", "Room", "Description", "Quantity", "Supply", "Total"):
+        assert f">{column}</th>" in html, column
+
+
+def test_controls_work_without_js_via_query(client: TestClient, planned: PlannedUnit) -> None:
+    url = f"/units/{planned.unit_id}/plan"
+    fresh = client.get(url)
+    assert "plan_view" not in fresh.headers.get("set-cookie", "")
+    assert re.search(rf'<form class="plan-controls" method="get" action="{url}"', fresh.text)
+    assert re.search(r'name="view" value="tiers" checked', fresh.text)
+
+    chosen = client.get(f"{url}?view=list&group=room&sort=total")
+
+    cookie = chosen.headers["set-cookie"].lower()
+    assert "plan_view=list.room.total" in cookie
+    for part in ("path=/units", "samesite=lax", "httponly", "max-age=31536000"):
+        assert part in cookie, part
+    assert re.search(r'name="view" value="list" checked', chosen.text)
+    assert re.search(r'name="group" value="room" checked', chosen.text)
+    assert re.search(r'<option value="total" selected', chosen.text)
+    # remembered: the bare address shows the same view
+    again = _plan_html(client, planned)
+    assert '<table class="data-table plan-table">' in again
+    # nonsense in the address changes nothing and breaks nothing
+    junk = _plan_html(client, planned, "?view=%3Cscript%3E&group=&sort=zzz")
+    assert (
+        '<table class="data-table plan-table">' in junk
+        and "<script>" not in junk.split("</head>")[1]
+    )
+
+
+def test_list_view_include_checkbox_still_autosaves(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    html = _plan_html(client, planned, "?view=list&group=tier")
+    assert 'hx-trigger="change target:[name=include]"' in html
+    assert 'name="view" value="list"' in html
+    form = full_form(client, planned)
+    trim = planned.lines["trim"]
+    ticked = [i for i in form["include"] if i != trim]  # type: ignore[attr-defined]
+
+    resp = _autosave(client, planned, {**form, "include": ticked, "view": "list", "group": "tier"})
+
+    assert resp.status_code == 200, resp.text[:300]
+    assert "Choices saved" in resp.text
+    with factory() as s:
+        assert s.get(ScopeLine, trim).included is False  # type: ignore[union-attr]
+    # the headings the list shows are brought up to date, and no tier column it doesn't show
+    assert re.search(r'id="group-sum-high" hx-swap-oob="true">', resp.text)
+    assert "tier-sub-" not in resp.text
+
+
+def test_edit_panel_from_list_row_saves(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    html = _plan_html(client, planned, "?view=list")
+    # A saved row can move or change its group's total, so the whole page is reloaded.
+    assert not any("hx-post" in tag for tag in _panel_form_tags(html))
+    paint = planned.lines["paint"]
+
+    _save_line(client, factory, planned, paint, description="Two coats, eggshell")
+
+    assert re.search(
+        rf'<tr id="line-{paint}".*?Two coats, eggshell.*?</tr>', _plan_html(client, planned), re.S
+    )
+
+
+def test_tiers_view_grouped_by_room_has_room_headings_in_each_column(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    html = _plan_html(client, planned, "?view=tiers&group=room")
+
+    assert 'class="tier-grid"' in html
+    assert re.search(r'id="group-sum-(high|medium|low)-kitchen"', html)
+    assert not any("hx-post" in tag for tag in _panel_form_tags(html))
+    form = full_form(client, planned)
+    resp = _autosave(client, planned, {**form, "view": "tiers", "group": "room"})
+    assert re.search(r'id="group-sum-(high|medium|low)-kitchen" hx-swap-oob="true">', resp.text)
+    assert 'id="tier-sub-high"' in resp.text
+
+
+def test_default_view_still_saves_a_line_in_place(client: TestClient, planned: PlannedUnit) -> None:
+    html = _plan_html(client, planned)
+    assert all("hx-post" in tag for tag in _panel_form_tags(html))
+    assert "group-sum-" not in html
+
+
+def test_sorting_by_total_orders_the_rows(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    _save_line(
+        client, factory, planned, planned.lines["trim"], supply="supply_install", si_price="9000"
+    )
+
+    html = _plan_html(client, planned, "?view=list&group=tier&sort=total")
+
+    rows = re.findall(r'<tr id="line-([^"]+)"', html)
+    with factory() as s:
+        trim = s.get(ScopeLine, planned.lines["trim"])
+        assert trim is not None
+        same_tier = {
+            r.id: r.total for r in s.scalars(select(ScopeLine).where(ScopeLine.tier == trim.tier))
+        }
+    ordered = [same_tier[i] for i in rows if i in same_tier]
+    assert ordered == sorted(ordered, reverse=True) and rows[rows.index(trim.id)] == trim.id
+    assert "price 9,000.00" in html
+
+
+# --- the budget bar ----------------------------------------------------------------------------
+
+
+def _bar(html: str) -> str:
+    found = re.search(r'<div id="budget-bar".*?</div>', html, re.S)
+    assert found
+    return found.group(0)
+
+
+def test_bar_has_no_style_attribute(client: TestClient, planned: PlannedUnit) -> None:
+    bar = _bar(_plan_html(client, planned))
+
+    assert "style=" not in bar  # the CSP forbids it: the geometry is in SVG attributes
+    assert 'viewBox="0 0 1000 24"' in bar and 'role="img"' in bar
+    label = re.search(r'aria-label="([^"]+)"', bar)
+    assert label and re.fullmatch(
+        r"USD [\d,.]+ included · company limit USD 15,000\.00", label.group(1)
+    )
+    assert f">{label.group(1)}</p>" in bar  # the same words are written out below it
+    assert "is-over" not in bar
+
+
+@pytest.mark.parametrize("query", ["", "?view=list"])
+def test_bar_turns_over_when_the_total_passes_the_budget(
+    client: TestClient, planned: PlannedUnit, query: str
+) -> None:
+    saved = post_form(client, f"/units/{planned.unit_id}/budget", {"budget": "1000"})
+    assert saved.status_code == 303
+
+    bar = _bar(_plan_html(client, planned, query))
+
+    assert 'class="budget is-over"' in bar
+    assert "budget USD 1,000.00" in bar and "Over the budget" in bar
+
+
+def test_a_tick_brings_the_bar_up_to_date(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned)
+
+    resp = _autosave(client, planned, {**form, "include": [planned.lines["paint"]]})
+
+    assert re.search(r'<div id="budget-bar" class="budget" hx-swap-oob="true">', resp.text)
+    unsaved = post_form(
+        client, f"/units/{planned.unit_id}/plan/_total", {"include": [planned.lines["paint"]]}
+    )
+    assert "budget-bar" not in unsaved.text  # pricing alone changes nothing on the page

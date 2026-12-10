@@ -69,6 +69,19 @@ from reno_agents.web.plan_cards import (
     panel_view,
     short_name,
 )
+from reno_agents.web.plan_view import (
+    COOKIE,
+    COOKIE_MAX_AGE,
+    BudgetBar,
+    LineGroup,
+    ViewChoice,
+    budget_bar,
+    column_groups,
+    cookie_value,
+    group_lines,
+    group_sums,
+    parse_view,
+)
 from reno_agents.web.templating import render
 
 router = APIRouter()
@@ -309,7 +322,22 @@ def plan_page(
     user: User = Depends(require_roles("pm", "asset_manager", "admin")),
     s: Session = DB,
 ) -> Response:
-    return render_plan(request, s, unit_for(unit_id, user, s), user)
+    response = render_plan(request, s, unit_for(unit_id, user, s), user)
+    if any(name in request.query_params for name in ("view", "group", "sort")):
+        response.set_cookie(
+            COOKIE,
+            cookie_value(_layout(request)),
+            max_age=COOKIE_MAX_AGE,
+            path="/units",
+            samesite="lax",
+            httponly=True,
+        )
+    return response
+
+
+def _layout(request: Request) -> ViewChoice:
+    """How to show the plan: as the address says, else as this browser last chose."""
+    return parse_view(request.query_params, request.cookies.get(COOKIE))
 
 
 def render_plan(
@@ -354,11 +382,12 @@ def plan_context(
         draft=stage is Stage.PLANNED,
     )
     columns = []
+    layout = _layout(request)
     views = {line.id: line_view(line, items, ref, draft=stage is Stage.PLANNED) for line in lines}
     for key, label in TIERS:
         in_tier = [views[ln.id] for ln in lines if ln.tier == key]
         summary = _column_summary(key, total, [v.included for v in in_tier])
-        columns.append({**summary, "label": label, "lines": in_tier})
+        columns.append({**summary, "label": label, "groups": column_groups(in_tier, layout)})
     panels = {}
     add_panel = choices = None
     if role is not None:
@@ -381,6 +410,10 @@ def plan_context(
         "stage": stage.value,
         "has_lines": bool(lines),
         "columns": columns,
+        "layout": layout,
+        "groups": group_lines(list(views.values()), layout) if layout.view == "list" else [],
+        "group_sums": [],
+        "in_place": layout.view == "tiers" and layout.group == "tier",
         "line_views": views,
         "editable": editable,
         "panels": panels,
@@ -404,7 +437,12 @@ def plan_context(
         "is_asset_manager": has_role(user, "asset_manager"),
         "tier_labels": dict(TIERS),
         "tier_totals": {k: money(v) for k, v in total.by_tier.items()},
+        "bar": _bar(total, unit, settings),
     }
+
+
+def _bar(total: PlanTotal, unit: Unit, settings: Settings) -> BudgetBar:
+    return budget_bar(total.by_tier, unit.budget, settings.approval_threshold, settings.currency)
 
 
 def _column_summary(key: str, total: PlanTotal, included: Sequence[bool]) -> dict[str, Any]:
@@ -467,6 +505,8 @@ def plan_total(
     saved = False
     versions: list[tuple[str, str, bool]] = []  # (line id, its new version, deletable)
     columns: list[dict[str, Any]] = []  # the tier columns' summaries, once saved
+    sums: list[tuple[str, LineGroup]] = []  # the group headings' summaries, once saved
+    shown = parse_view({"view": _text(form, "view"), "group": _text(form, "group")}, None)
     try:
         selection = selection_from_form(form, lines)
         if saving:
@@ -483,10 +523,13 @@ def plan_total(
                 for line in lines
                 if line_version(line) != before[line.id]
             ]
-            columns = [
-                _column_summary(key, total, [ln.included for ln in lines if ln.tier == key])
-                for key, _ in TIERS
-            ]
+            if shown.view == "tiers":
+                columns = [
+                    _column_summary(key, total, [ln.included for ln in lines if ln.tier == key])
+                    for key, _ in TIERS
+                ]
+            items = items_today(ref, today)
+            sums = group_sums([line_view(ln, items, ref, draft=True) for ln in lines], shown)
     except (ValueError, MissingEstimate, MissingPrice, MissingLaborRate) as exc:
         total = _total_error(str(exc), settings)
     return render(
@@ -495,7 +538,8 @@ def plan_total(
         {"total": total, "total_text": money(total.total), "tier_labels": dict(TIERS),
          "tier_totals": {k: money(v) for k, v in total.by_tier.items()}, "saved": saved,
          "choices_seen": choices_digest(lines) if saved else "", "versions": versions,
-         "columns": columns},
+         "columns": columns, "group_sums": sums,
+         "bar": _bar(total, unit, settings) if saved else None},
     )  # fmt: skip
 
 
