@@ -24,7 +24,7 @@ from reno_agents.agents.planner import (
     planner_message,
 )
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, AgentOutputError
-from reno_agents.calc.costing import MissingEstimate, line_cost
+from reno_agents.calc.costing import MissingEstimate, MissingPrice, line_cost
 from reno_agents.config import Settings
 from reno_agents.db.base import Base, make_engine, make_session_factory
 from reno_agents.db.models import Approval, Issue, Job, ScopeLine, StageEvent, Unit, User
@@ -1973,3 +1973,85 @@ def test_swap_to_an_item_expired_since_planning_refused(
     )
     assert stage is Stage.APPROVED
     assert dish.primary_sku == "APL-004"
+
+
+# --- how a line is priced ----------------------------------------------------------------------
+
+
+def _bare_line(**fields: Any) -> ScopeLine:
+    values: dict[str, Any] = {
+        "unit_id": "u",
+        "tier": "high",
+        "description": "Patch drywall",
+        "measured_qty": Decimal("12"),
+        "qty_unit": "sq_ft",
+        "procurement_needed": False,
+        "supply_install": False,
+        "included": True,
+    }
+    return ScopeLine(**{**values, **fields})
+
+
+def test_price_line_supply_install(ref: Reference) -> None:
+    line = _bare_line(supply_install=True, si_price=Decimal("780"), task_code="L-PNT-WALL")
+
+    cost = planning.price_line(line, item=None, ref=ref)
+
+    assert (cost.purchase_qty, cost.materials, cost.labor, cost.total) == (
+        None,
+        Decimal("780.00"),
+        Decimal("0.00"),
+        Decimal("780.00"),
+    )
+    line.si_price = None
+    with pytest.raises(MissingPrice):
+        planning.price_line(line, item=None, ref=ref)
+
+
+def test_price_line_override_beats_company_rate(ref: Reference) -> None:
+    line = _bare_line(task_code="L-PNT-WALL", labor_rate=Decimal("4.50"))
+    item = _item(ref, "PNT-001")
+
+    assert planning.price_line(line, item=item, ref=ref).labor == Decimal("54.00")
+
+    line.labor_rate = None  # no rate typed: the company rate for the task
+    assert planning.effective_labor_rate(line, ref) == ref.labor["L-PNT-WALL"].rate
+    line.task_code = None
+    assert planning.effective_labor_rate(line, ref) is None
+
+
+def test_reconcile_sets_source_original_and_rate(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+) -> None:
+    paint = _issue(session, assessed)
+    odd = _issue(session, assessed, category="other", description="Custom shelving broken")
+    skipped = _issue(session, assessed, category="other", description="Loose handrail")
+    _plan(
+        session,
+        assessed,
+        settings,
+        ref,
+        model_override,
+        _line(paint.id),
+        _line(odd.id, group=None, task=None, qty="1", unit="each"),
+    )
+    session.expire_all()  # compare what was stored, not the objects in memory
+
+    by_issue = {ln.issue_id: ln for ln in _lines_for(session, assessed)}
+
+    assert by_issue[paint.id].labor_rate == ref.labor["L-PNT-WALL"].rate
+    assert by_issue[odd.id].labor_rate is None
+    assert by_issue[skipped.id].labor_rate is None
+    for line in by_issue.values():
+        assert line.source == "planner"
+        assert line.edited_at is None
+        assert line.labor_rate_overridden is False
+        assert line.planner_original == planning.snapshot(line)
+    original = by_issue[paint.id].planner_original
+    assert original is not None
+    assert original["measured_qty"] == "420"
+    assert original["description"] == "Repaint kitchen walls"

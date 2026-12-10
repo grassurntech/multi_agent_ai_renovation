@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,7 +25,13 @@ from reno_agents.agents.planner import (
     planner_message,
 )
 from reno_agents.agents.runtime import run_with_retry
-from reno_agents.calc.costing import LineCost, MissingEstimate, line_cost
+from reno_agents.calc.costing import (
+    LineCost,
+    MissingEstimate,
+    MissingPrice,
+    line_cost_at_rate,
+    price_cost,
+)
 from reno_agents.calc.money import to_money
 from reno_agents.config import Settings
 from reno_agents.db.base import utcnow
@@ -212,10 +219,11 @@ def _priced_line(
     ):
         flags.append(FLAG_QTY_DIFFERS)
 
+    rate = labor.rate if labor else None
     if pick is None:
         purchase_qty, materials, labor_cost, total = None, _ZERO_MONEY, _ZERO_MONEY, _ZERO_MONEY
     else:
-        cost = line_cost(qty, pick.primary, labor)
+        cost = line_cost_at_rate(qty, pick.primary, rate)
         purchase_qty, materials, labor_cost, total = (
             cost.purchase_qty,
             cost.materials,
@@ -224,7 +232,7 @@ def _priced_line(
         )
 
     note = clean_text(out.procurement_note or "")[:NOTE_MAX] or None
-    return ScopeLine(
+    return _as_planned(
         unit_id=unit_id,
         issue_id=issue.id,
         room=issue_room(issue),
@@ -247,6 +255,7 @@ def _priced_line(
         flags=flags,
         included=True,
         status="proposed",
+        labor_rate=rate,
     )
 
 
@@ -256,7 +265,7 @@ def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
     if qty is None or not qty.is_finite() or qty <= 0:
         qty = Decimal("1")
     start = _PLACEHOLDER_TIER.get(issue.severity, Tier.HIGH)
-    return ScopeLine(
+    return _as_planned(
         unit_id=unit_id,
         issue_id=issue.id,
         room=issue_room(issue),
@@ -279,7 +288,73 @@ def _placeholder(unit_id: str, issue: Issue, ref: Reference) -> ScopeLine:
         flags=[FLAG_NOT_PLANNED],
         included=True,
         status="proposed",
+        labor_rate=None,
     )
+
+
+def _as_planned(**fields: Any) -> ScopeLine:
+    """A line as the Planner proposed it, keeping its first values to show beside later edits."""
+    line = ScopeLine(source="planner", supply_install=False, labor_rate_overridden=False, **fields)
+    line.planner_original = snapshot(line)
+    return line
+
+
+# --- pricing a stored line ---------------------------------------------------------------------
+
+
+def effective_labor_rate(line: ScopeLine, ref: Reference) -> Decimal | None:
+    """The labor rate an install-only line is priced at: its own, else the company rate for its
+    task, else None."""
+    if line.labor_rate is not None:
+        return line.labor_rate
+    labor = _labor(line, ref)
+    return labor.rate if labor is not None else None
+
+
+def price_line(line: ScopeLine, *, item: InventoryItem | None, ref: Reference) -> LineCost:
+    """What ``line`` costs as it is now. ``item`` is its catalog item, if it has one.
+
+    ``MissingPrice`` for a supply-and-install line with no price, ``MissingEstimate`` for a
+    procurement-needed line with no estimate. A missing labor rate counts 0 here;
+    ``submit_scope`` refuses it.
+    """
+    if line.supply_install:
+        if line.si_price is None:
+            raise MissingPrice(f"line {line.id!r} needs a supply and install price")
+        return price_cost(line.si_price)
+    return line_cost_at_rate(
+        line.measured_qty,
+        item,
+        effective_labor_rate(line, ref),
+        estimate=line.pm_estimate if line.procurement_needed else None,
+    )
+
+
+def snapshot(line: ScopeLine) -> dict[str, str | bool | None]:
+    """The fields a person can edit, as strings that read the same before and after storage."""
+    return {
+        "description": line.description,
+        "room": line.room,
+        "tier": line.tier,
+        "task_code": line.task_code,
+        "measured_qty": _plain(line.measured_qty),
+        "qty_unit": line.qty_unit,
+        "supply_install": bool(line.supply_install),
+        "primary_sku": line.primary_sku,
+        "labor_rate": _plain(line.labor_rate),
+        "si_price": _amount(line.si_price),
+        "pm_estimate": _amount(line.pm_estimate),
+        "included": bool(line.included),
+    }
+
+
+def _plain(value: Decimal | None) -> str | None:
+    """``420.000000`` and ``420`` both become ``"420"``."""
+    return None if value is None else format(value.normalize(), "f")
+
+
+def _amount(value: Decimal | None) -> str | None:
+    return None if value is None else str(to_money(value))
 
 
 def _tier(proposed: Tier, issue: Issue, ref: Reference) -> Tier:
@@ -479,12 +554,16 @@ def _checked_choices(
             )
         if sku not in approved_items:
             raise ValueError(f"swap to {sku!r} is no longer an approved item")
-        costs[line_id] = line_cost(line.measured_qty, approved_items[sku], _labor(line, ref))
+        costs[line_id] = line_cost_at_rate(
+            line.measured_qty, approved_items[sku], effective_labor_rate(line, ref)
+        )
     for line_id, estimate in selection.estimates.items():
         line = lines[line_id]
         if not line.procurement_needed:
             raise ValueError(f"line {line_id!r} is priced from inventory and takes no estimate")
-        costs[line_id] = line_cost(line.measured_qty, None, _labor(line, ref), estimate=estimate)
+        costs[line_id] = line_cost_at_rate(
+            line.measured_qty, None, effective_labor_rate(line, ref), estimate=estimate
+        )
     return costs
 
 

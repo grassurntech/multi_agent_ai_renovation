@@ -16,6 +16,7 @@ Create Date: 2026-12-09 12:00:00.000000
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -37,7 +38,7 @@ _LINE_COLUMNS = (
 )
 
 
-def _decimal() -> sa.types.TypeEngine[object]:
+def _decimal() -> sa.types.TypeEngine[Any]:
     # The app's decimal columns: fixed-point text on SQLite, Numeric(18, 6) elsewhere.
     return sa.Numeric(18, 6).with_variant(sa.String(length=40), "sqlite")
 

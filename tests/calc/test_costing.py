@@ -5,9 +5,12 @@ import pytest
 from reno_agents.calc.costing import (
     LineCost,
     MissingEstimate,
+    approval_limit,
     change_request_needs_asset_manager,
     line_cost,
+    line_cost_at_rate,
     needs_asset_manager_approval,
+    over_budget,
     purchase_quantity,
     tier_totals,
 )
@@ -92,3 +95,45 @@ def test_change_request_rule(orig: str, new: str, expected: bool) -> None:
         Decimal(orig), Decimal(new), Decimal("15000"), Decimal("10")
     )
     assert got is expected
+
+
+# --- a rate typed on the line, and the unit budget ----------------------------------------------
+
+
+def test_line_cost_at_rate_zero_rate_counts_as_entered(paint_item: InventoryItem) -> None:
+    c = line_cost_at_rate(Decimal("420"), paint_item, Decimal("0"))
+    assert (c.materials, c.labor, c.total) == (
+        Decimal("76.00"),
+        Decimal("0.00"),
+        Decimal("76.00"),
+    )
+
+
+def test_line_cost_at_rate_multiplies_rate_by_quantity() -> None:
+    c = line_cost_at_rate(Decimal("12"), None, Decimal("4.50"), estimate=Decimal("72"))
+    assert (c.purchase_qty, c.materials, c.labor, c.total) == (
+        None,
+        Decimal("72.00"),
+        Decimal("54.00"),
+        Decimal("126.00"),
+    )
+
+
+@pytest.mark.parametrize("rate", ["-1", "NaN", "Infinity", "1E+20"])
+def test_line_cost_at_rate_refuses_a_bad_rate(rate: str, paint_item: InventoryItem) -> None:
+    with pytest.raises(ValueError):
+        line_cost_at_rate(Decimal("1"), paint_item, Decimal(rate))
+
+
+@pytest.mark.parametrize(
+    "budget,expected", [("12000", "12000"), ("60000", "15000"), (None, "15000")]
+)
+def test_approval_limit_only_tightens(budget: str | None, expected: str) -> None:
+    given = Decimal(budget) if budget is not None else None
+    assert approval_limit(Decimal("15000"), given) == Decimal(expected)
+
+
+def test_over_budget() -> None:
+    assert over_budget(Decimal("12500"), Decimal("12000")) == Decimal("500.00")
+    assert over_budget(Decimal("12000"), Decimal("12000")) is None
+    assert over_budget(Decimal("1"), None) is None
