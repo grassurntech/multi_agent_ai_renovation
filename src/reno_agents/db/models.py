@@ -71,6 +71,8 @@ class Unit(Base):
     # Who inspects and who reviews (migration 0006); changed through ``services.assignment``.
     inspector_user_id: Mapped[str | None] = _fk_opt("users.id")
     qa_user_id: Mapped[str | None] = _fk_opt("users.id")
+    # Optional (migration 0007). Only ever tightens approval; changed through ``set_budget``.
+    budget: Mapped[Decimal | None]
 
 
 class StageEvent(Base):
@@ -172,6 +174,8 @@ class Approval(Base):
     note: Mapped[str | None]
     decided_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = _now()
+    # The unit's budget when this scope was submitted (migration 0007), for "over budget by".
+    budget: Mapped[Decimal | None]
 
 
 class ScopeLine(Base):
@@ -206,6 +210,19 @@ class ScopeLine(Base):
     # Normalised room (intake's fixed list). From the issue, or given on a change request with no
     # issue (TD-014). Migration 0003 back-fills it from the issue.
     room: Mapped[str | None]
+    # Migration 0007. A supply-and-install line has one price (``si_price``) and no item, labor
+    # rate or purchase order. Otherwise ``labor_rate`` is the rate per ``qty_unit`` it is priced
+    # at, and ``labor_rate_overridden`` says a person typed it.
+    supply_install: Mapped[bool] = mapped_column(default=False, server_default=false())
+    si_price: Mapped[Decimal | None]
+    labor_rate: Mapped[Decimal | None]
+    labor_rate_overridden: Mapped[bool] = mapped_column(default=False, server_default=false())
+    source: Mapped[str] = mapped_column(default="planner", server_default=text("'planner'"))
+    # The Planner's first values of the editable fields; None on hand-added and older lines.
+    planner_original: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # A set ``edited_at`` means a person touched the line: a Planner re-run keeps it.
+    edited_by: Mapped[str | None] = _fk_opt("users.id")
+    edited_at: Mapped[datetime | None]
 
 
 class Baseline(Base):

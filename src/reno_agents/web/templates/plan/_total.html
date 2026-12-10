@@ -1,6 +1,7 @@
 {# The live total. Rendered into #plan-total on the page and returned alone by POST …/plan/_total.
    Context: total (PlanTotal), total_text, tier_labels, tier_totals, saved (the PM's choices
-   were just stored) and, when saved, choices_seen (their new fingerprint). #}
+   were just stored) and, when saved, choices_seen (their new fingerprint) and versions (the
+   lines the save changed, for their edit panels). #}
 <p class="plan-total-amount">
   <span class="muted">Scope total</span>
   <strong>{{ total.currency }} {{ total_text }}</strong>
@@ -10,6 +11,11 @@
 <p class="hint">Choices saved</p>
 {# htmx swaps this into the form, so the next save knows what this one stored. #}
 <input type="hidden" name="choices_seen" value="{{ choices_seen }}" id="choices-seen" autocomplete="off" hx-swap-oob="true">
+{% with oob = true %}{% for col in columns %}{% include "plan/_tier_sub.html" %}{% endfor %}{% endwith %}
+{% for line_id, version, deletable in versions %}
+<input type="hidden" name="line_seen" value="{{ version }}" form="edit-{{ line_id }}" id="seen-{{ line_id }}" autocomplete="off" hx-swap-oob="true">
+{% if deletable %}<input type="hidden" name="line_seen" value="{{ version }}" form="delete-{{ line_id }}" id="dseen-{{ line_id }}" autocomplete="off" hx-swap-oob="true">{% endif %}
+{% endfor %}
 {% endif %}
 {% if total.error %}
 <p class="alert alert-error" role="alert">{{ total.error }}</p>
@@ -21,9 +27,9 @@
 </ul>
 {% if total.missing %}
 <div class="alert alert-warn plan-missing">
-  <p>{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a cost estimate:</p>
+  <p>{{ total.missing }} included line{{ "" if total.missing == 1 else "s" }} still need{{ "s" if total.missing == 1 else "" }} a price:</p>
   <ul>
-    {% for line_id, name in total.missing_lines %}<li><a href="#line-{{ line_id }}">{{ name }}</a></li>{% endfor %}
+    {% for line_id, name, needs in total.missing_lines %}<li><a href="#line-{{ line_id }}">{{ name }}</a>: {{ needs }}</li>{% endfor %}
   </ul>
 </div>
 {% endif %}

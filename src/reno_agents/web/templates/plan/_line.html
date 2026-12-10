@@ -1,0 +1,36 @@
+{# One scope line's card, on the plan page and as the answer to a saved edit.
+   Context: line (LineView), editable (the PM's include checkbox), panel (PanelView or none). #}
+<article id="line-{{ line.id }}" class="plan-line{% if line.procurement_needed %} is-procurement{% endif %}{% if not line.included %} is-out{% endif %}{% if line.needs_price %} needs-price{% endif %}">
+  <div class="plan-line-top">
+    {% if editable %}
+    <div class="check-row">
+      <input type="checkbox" autocomplete="off" id="inc-{{ line.id }}" name="include" value="{{ line.id }}"{% if line.included %} checked{% endif %}>
+      <label for="inc-{{ line.id }}">Include in scope</label>
+    </div>
+    {% else %}
+    <span class="tag {{ 'teal' if line.included else '' }}">{{ "Included" if line.included else "Not included" }}</span>
+    {% endif %}
+    <span class="plan-money">{{ line.total }}</span>
+  </div>
+  <h3 class="plan-line-title">{{ line.room }}</h3>
+  <p class="plan-line-desc">{{ line.description }}</p>
+  {% if line.supply_install %}
+  <p class="plan-line-meta muted">{{ line.quantity }} · supply and install{% if line.si_price %} {{ line.si_price }}{% else %}: no price yet{% endif %}</p>
+  {% else %}
+  <p class="plan-line-meta muted">{{ line.quantity }} · materials {{ line.materials }} · labor {{ line.labor }}{% if line.rate_overridden %} (own rate){% endif %}</p>
+  {% endif %}
+
+  {% if line.procurement_needed %}
+    <p class="tag warn">Procurement needed</p>
+    {% if line.procurement_note %}<p class="plan-line-meta muted">{{ line.procurement_note }}</p>{% endif %}
+    {% if line.estimate %}<p class="plan-line-meta">Materials estimate {{ line.estimate }}</p>{% endif %}
+  {% elif line.item %}
+    <p class="plan-line-meta">{{ line.item }}</p>
+  {% endif %}
+
+  {% if line.flags %}
+  <p class="plan-flags">{% for flag in line.flags %}<span class="tag warn">{{ flag }}</span> {% endfor %}</p>
+  {% endif %}
+
+  {% if panel %}{% include "plan/_edit_panel.html" %}{% endif %}
+</article>

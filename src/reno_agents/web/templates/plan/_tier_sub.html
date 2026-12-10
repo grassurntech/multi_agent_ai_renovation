@@ -1,0 +1,3 @@
+{# The line under a tier column's title. Context: col (key, included, count, subtotal); oob when
+   it is part of an htmx answer, which swaps it into the page by its id. #}
+<p class="tier-sub" id="tier-sub-{{ col.key }}"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>{{ col.included }} of {{ col.count }} included · {{ col.subtotal }}</p>

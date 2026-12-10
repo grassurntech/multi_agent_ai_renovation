@@ -163,6 +163,7 @@ ROWS: list[Row] = [
             "qty_unit": "each",
             "tier": "medium",
             "estimate": "100",
+            "labor_rate": "0",
         },
         params=_unit,
     ),

@@ -15,7 +15,12 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from reno_agents.calc.costing import MissingEstimate, line_cost
+from reno_agents.calc.costing import (
+    MissingEstimate,
+    MissingLaborRate,
+    MissingPrice,
+    line_cost,
+)
 from reno_agents.config import Settings
 from reno_agents.db.models import (
     Activity,
@@ -165,6 +170,7 @@ def _line(
         flags=[],
         included=True,
         status="proposed",
+        labor_rate=None if task else Decimal("0"),  # submit needs a rate on every line
     )
     s.add(line)
     s.flush()
@@ -965,7 +971,12 @@ def test_change_request_over_threshold_needs_am_and_rejection_applies_nothing(
     approval = submit_change_request(
         session,
         unit.id,
-        [_change(group=None, task=None, qty="1", qty_unit="each", estimate=Decimal("12000"))],
+        [
+            dataclasses.replace(
+                _change(group=None, task=None, qty="1", qty_unit="each", estimate=Decimal("12000")),
+                labor_rate=Decimal("0"),
+            )
+        ],
         actor_id=pm.id,
         settings=settings,
         ref=ref,
@@ -1025,7 +1036,10 @@ def test_change_request_is_priced_like_the_planner(
         session,
         unit.id,
         [
-            _change(group="paint-trim", task="NO-SUCH-TASK", qty="10", qty_unit="each"),
+            dataclasses.replace(  # an unknown task has no company rate, so one is typed
+                _change(group="paint-trim", task="NO-SUCH-TASK", qty="10", qty_unit="each"),
+                labor_rate=Decimal("0"),
+            ),
             _change(group="NO-SUCH-GROUP", task="L-DRYWALL", qty="2", estimate=Decimal("50")),
         ],
         actor_id=pm.id,
@@ -1035,7 +1049,7 @@ def test_change_request_is_priced_like_the_planner(
     )
     trim, odd = sorted(_cr_lines(session, unit), key=lambda ln: ln.procurement_needed)
     assert trim.substitution_group == "PAINT-TRIM" and trim.task_code is None
-    assert set(trim.flags) >= {"unit_mismatch", "labor_rate_missing"}
+    assert "unit_mismatch" in trim.flags
     assert trim.total == Decimal("44.00")  # one gallon, no labor
     assert odd.procurement_needed and odd.primary_sku is None
     assert odd.pm_estimate == Decimal("50.00") and odd.total == Decimal("59.00")  # + 2 x 4.50
@@ -1276,7 +1290,12 @@ def test_remaining_hours_stay_schedulable(
 
 
 def _activity(s: Session, unit: Unit) -> list[Activity]:
-    rows = s.scalars(select(Activity).where(Activity.unit_id == unit.id))
+    """The unit's activity since the scope was submitted (which logs what it left out)."""
+    rows = s.scalars(
+        select(Activity).where(
+            Activity.unit_id == unit.id, Activity.action != "scope_lines_included"
+        )
+    )
     return sorted(rows, key=lambda a: (a.at, a.id))
 
 
@@ -1544,6 +1563,34 @@ def test_link_procurement_line_before_submission_only_reprices(
     assert stage is Stage.APPROVED
     [po] = _pos(session, unit)
     assert po.supplier == "ApplianceHub"
+
+
+@pytest.mark.parametrize(
+    "typed, expected", [(False, "company rate"), (True, "the line's own rate")]
+)
+def test_link_before_submission_takes_the_rate_in_force_unless_one_was_typed(
+    session: Session,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+    typed: bool,
+    expected: str,
+) -> None:
+    odd = planned["odd"]
+    odd.task_code = "L-APPL-INSTALL"
+    odd.labor_rate, odd.labor_rate_overridden = Decimal("12"), typed  # stored when planned
+    session.flush()
+    company = ref.labor["L-APPL-INSTALL"].rate
+    assert company != Decimal("12")
+
+    link_procurement_line(
+        session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+    )
+
+    rate = Decimal("12") if typed else company
+    assert (odd.labor_rate, odd.labor_rate_overridden) == (rate, typed), expected
+    assert odd.labor == (rate * odd.measured_qty).quantize(Decimal("0.01"))
 
 
 def test_link_procurement_line_refused_while_awaiting_approval(
@@ -1844,3 +1891,191 @@ def test_allowed_link_rebaselines_so_a_later_change_request_counts_it(
         session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=later
     )
     assert approval.decision == "pending" and approval.total == Decimal("3405.00")
+
+
+def test_linking_on_a_planned_unit_keeps_the_lines_rate_and_marks_it_touched(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    odd = planned["odd"]
+    odd.labor_rate, odd.labor_rate_overridden = Decimal("40"), True
+    session.flush()
+
+    link_procurement_line(
+        session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+    )
+
+    assert (odd.labor, odd.total) == (Decimal("40"), Decimal("569"))
+    assert odd.edited_by == pm.id and odd.edited_at is not None  # a Planner re-run keeps it
+
+
+# --- supply-and-install lines, own labor rates and the unit budget (batch 3) --------------------
+
+
+def _si_change(price: str | None = "150") -> ChangeLine:
+    return dataclasses.replace(
+        _change(group=None, task=None, qty="1", qty_unit="each"),
+        supply_install=True,
+        si_price=Decimal(price) if price is not None else None,
+    )
+
+
+def test_change_request_si_line_priced_and_no_po(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    with pytest.raises(MissingPrice):
+        submit_change_request(
+            session,
+            unit.id,
+            [_si_change(None)],
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+    assert _cr_lines(session, unit) == []
+    orders = len(_pos(session, unit))
+
+    approval = submit_change_request(
+        session, unit.id, [_si_change()], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+    )
+
+    assert (approval.decision, approval.total) == ("auto", Decimal("3322.00"))
+    [line] = _cr_lines(session, unit)
+    assert (line.supply_install, line.si_price, line.status) == (True, Decimal("150"), "approved")
+    assert (line.materials, line.labor, line.total) == (
+        Decimal("150"),
+        Decimal("0"),
+        Decimal("150"),
+    )
+    assert (line.primary_sku, line.purchase_qty, line.procurement_needed) == (None, None, False)
+    assert len(_pos(session, unit)) == orders
+
+
+def test_change_request_custom_rate(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    no_task = _change(group=None, task=None, qty="1", qty_unit="each", estimate=Decimal("50"))
+    with pytest.raises(MissingLaborRate):
+        submit_change_request(
+            session, unit.id, [no_task], actor_id=pm.id, settings=settings, ref=ref, today=TODAY
+        )
+    assert _cr_lines(session, unit) == []
+
+    submit_change_request(
+        session,
+        unit.id,
+        [
+            dataclasses.replace(_change(), labor_rate=Decimal("2")),  # 100 sq ft, company 1.60
+            dataclasses.replace(no_task, labor_rate=Decimal("0")),  # a typed 0 counts
+        ],
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+
+    lines = {line.primary_sku: line for line in _cr_lines(session, unit)}
+    own = lines["PNT-011"]
+    assert (own.labor_rate, own.labor_rate_overridden) == (Decimal("2"), True)
+    assert (own.materials, own.labor, own.total) == (Decimal("44"), Decimal("200"), Decimal("244"))
+    free = lines[None]
+    assert (free.labor_rate, free.labor, free.total) == (Decimal("0"), Decimal("0"), Decimal("50"))
+
+
+def test_change_request_over_budget_goes_to_am_every_time(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    am: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    unit.budget = Decimal("1000")  # the approved 3172.00 is already over it
+    session.flush()
+    for _ in range(2):  # an approval does not buy the next request a pass
+        approval = submit_change_request(
+            session,
+            unit.id,
+            [_si_change("10")],
+            actor_id=pm.id,
+            settings=settings,
+            ref=ref,
+            today=TODAY,
+        )
+        assert approval.decision == "pending"
+        assert approval.budget == Decimal("1000")
+        decide_change_request(
+            session,
+            approval.id,
+            approver_id=am.id,
+            approve=True,
+            note=None,
+            today=TODAY,
+            settings=settings,
+            ref=ref,
+        )
+
+
+def test_si_line_never_on_a_po(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    dish = planned["dish"]
+    dish.supply_install, dish.si_price = True, Decimal("900")
+    dish.primary_sku = dish.substitution_group = dish.purchase_qty = None
+    dish.fallback_skus = []
+    dish.materials, dish.labor, dish.total = Decimal("900"), Decimal("0"), Decimal("900")
+    session.flush()
+
+    submit_scope(
+        session,
+        unit.id,
+        _selection(planned),
+        actor_id=pm.id,
+        settings=settings,
+        ref=ref,
+        today=TODAY,
+    )
+
+    ordered = {item.scope_line_id for po in _pos(session, unit) for item in _po_lines(session, po)}
+    assert planned["paint"].id in ordered
+    assert dish.id not in ordered
+    assert dish.total == Decimal("900")
+
+
+def test_link_that_would_go_over_the_budget_is_refused(
+    session: Session,
+    unit: Unit,
+    in_progress: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    unit.budget = Decimal("3180")  # 3172.00 is approved; the item adds 29.00
+    session.flush()
+    odd = in_progress["odd"]
+    with pytest.raises(ValueError, match="approval"):
+        link_procurement_line(
+            session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+        )
+    assert odd.procurement_needed and odd.total == Decimal("500")

@@ -1,4 +1,4 @@
-/* Plan page: Submit waits for the page's own saves.
+/* Plan page: a failed line save keeps its card, and Submit waits for the page's own saves.
  *
  * Each change is saved as it is made, and the page learns what is stored only when that save
  * answers. Submitting before then, on a slow connection, can be refused as out of date. So
@@ -7,6 +7,25 @@
  */
 (function () {
   "use strict";
+
+  // A line's save swaps its answer over the line's card, which holds the "include" checkbox.
+  // An answer that is neither the card nor one of the app's own errors (which say where to go,
+  // with HX-Retarget), such as a proxy's error page, must not replace it: the next submit would
+  // leave the line out.
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    var target = event.detail.target;
+    var xhr = event.detail.xhr;
+    if (!target || target.id.indexOf("line-") !== 0) return;
+    if (xhr.getResponseHeader("HX-Retarget")) return;
+    if (xhr.responseText.indexOf('id="' + target.id + '"') !== -1) return;
+    event.detail.shouldSwap = false;
+    var note = document.createElement("p");
+    note.className = "alert alert-error";
+    note.setAttribute("role", "alert");
+    note.textContent = "The save didn't go through. Reload the page and try again.";
+    target.prepend(note);
+  });
+
   var form = document.querySelector("form.plan-form");
   if (!form) return;
   var button = form.querySelector('button[type="submit"]');

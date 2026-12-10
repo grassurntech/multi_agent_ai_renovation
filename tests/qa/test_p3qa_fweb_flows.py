@@ -41,6 +41,7 @@ from reno_agents.db.models import (
 )
 from reno_agents.domain.enums import Event, Severity
 from reno_agents.reference import load_reference
+from reno_agents.services.scope_edit import line_version
 from reno_agents.services.units import apply_event
 
 TODAY = date(2026, 12, 1)
@@ -112,6 +113,7 @@ def _planned_unit(
             room="Bath 1",
             tier="medium",
             description="Custom vanity",
+            labor_rate=Decimal("0"),
             measured_qty=Decimal("1"),
             qty_unit="each",
             materials=Decimal("0"),
@@ -136,12 +138,21 @@ def _tokens(client: TestClient, unit_id: str) -> dict[str, str]:
     return found
 
 
+def _estimate(client: TestClient, world: dict[str, Any], estimate: str) -> None:
+    """The materials estimate on the procurement line, as saving it in its panel stores it."""
+    with client.app.state.factory() as s:  # type: ignore[attr-defined]
+        line = s.get(ScopeLine, world["odd"])
+        if line.status == "proposed":
+            line.pm_estimate = line.materials = line.total = Decimal(estimate)
+            s.commit()
+
+
 def _submit(client: TestClient, world: dict[str, Any], estimate: str, **tokens: str) -> Any:
-    form = {
-        **(tokens or _tokens(client, world["unit"])),
-        "include": [world["paint"], world["odd"]],
-        f"estimate_{world['odd']}": estimate,
-    }
+    """Submit both lines. With ``tokens`` (a page read earlier) nothing is stored first."""
+    if not tokens:
+        _estimate(client, world, estimate)
+        tokens = _tokens(client, world["unit"])
+    form = {**tokens, "include": [world["paint"], world["odd"]]}
     return post(client, f"/units/{world['unit']}/plan/submit", form)
 
 
@@ -167,10 +178,11 @@ def test_threshold_is_strictly_greater_than(
     world = _planned_unit(qa_factory, qa_settings, pm.id)
     estimate = qa_settings.approval_threshold - world["paint_total"] + over_by
     assert login(qa_client, pm.email).status_code == 303
+    _estimate(qa_client, world, f"{estimate:.2f}")
     total = post(
         qa_client,
         f"/units/{world['unit']}/plan/_total",
-        {"include": [world["paint"], world["odd"]], f"estimate_{world['odd']}": f"{estimate:.2f}"},
+        {"include": [world["paint"], world["odd"]]},
     )
     assert total.status_code == 200
     assert f"{qa_settings.approval_threshold + over_by:,.2f}" in total.text
@@ -194,6 +206,7 @@ def test_reject_then_stale_tab_then_resubmit(
     ):
         assert login(pm_c, pm.email).status_code == 303
         assert login(am_c, am.email).status_code == 303
+        _estimate(pm_c, world, "20000")
         old_tokens = _tokens(pm_c, world["unit"])
         assert _submit(pm_c, world, "20000", **old_tokens).status_code == 303
         inbox = am_c.get("/approvals").text
@@ -351,18 +364,18 @@ def test_plan_submit_rejects_foreign_and_missing_estimates(
     assert missing.status_code == 422 and "estimate" in missing.text.lower()
     empty = post(qa_client, path, {**tokens})
     assert empty.status_code == 422
-    negative = post(
-        qa_client,
-        path,
-        {**tokens, "include": [world["odd"]], f"estimate_{world['odd']}": "-5"},
-    )
-    assert negative.status_code == 422
-    huge = post(
-        qa_client,
-        path,
-        {**tokens, "include": [world["odd"]], f"estimate_{world['odd']}": "999999999999"},
-    )
-    assert huge.status_code == 422
+    # an estimate is typed in the line's panel, which refuses what can't be an amount
+    panel = f"/units/{world['unit']}/plan/lines/{world['odd']}"
+    with qa_factory() as s:
+        version = line_version(s.get(ScopeLine, world["odd"]))
+    for bad in ("-5", "999999999999"):
+        fields = {
+            "line_seen": version, "description": "Custom vanity", "room": "Kitchen",
+            "tier": "medium", "quantity": "1", "qty_unit": "each", "supply": "install",
+            "estimate": bad, "labor_rate": "0",
+        }  # fmt: skip
+        resp = post(qa_client, panel, fields)
+        assert resp.status_code == 422 and "Enter an amount" in resp.text, resp.text[:400]
     assert _stage(qa_factory, world["unit"]) == "planned"
 
 
@@ -399,7 +412,7 @@ def test_change_request_over_http_to_inbox_and_completion_room(
             pm_c,
             f"/units/{unit_id}/changes",
             {"description": "Water damage behind the wall", "room": "Living", "qty": "1",
-             "qty_unit": "each", "tier": "high", "estimate": "9000"},
+             "qty_unit": "each", "tier": "high", "estimate": "9000", "labor_rate": "0"},
         )  # fmt: skip
         assert good.status_code == 303, good.text[:400]
         assert "change_pending" in good.headers["location"]
@@ -409,7 +422,7 @@ def test_change_request_over_http_to_inbox_and_completion_room(
             pm_c,
             f"/units/{unit_id}/changes",
             {"description": "More", "room": "Living", "qty": "1", "qty_unit": "each",
-             "tier": "high", "estimate": "10"},
+             "tier": "high", "estimate": "10", "labor_rate": "0"},
         )  # fmt: skip
         assert again.status_code == 422
         # complete is refused while the change waits

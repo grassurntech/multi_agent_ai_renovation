@@ -28,6 +28,7 @@
   <span class="badge stage-{{ unit.stage }}">{{ unit.stage|replace("_", " ") }}</span>
   <a href="/upload">Change unit</a>
 </p>
+{% if budget_form %}<div class="card">{% include "plan/_budget_form.html" %}</div>{% endif %}
 {% if closed %}
 <p class="card">QA has already passed for this unit, so no more photos or videos can be added.</p>
 {% else %}

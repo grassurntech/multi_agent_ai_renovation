@@ -1,8 +1,8 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batches 3–4 not yet designed
-**Last updated:** 2026-12-08
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), not yet built; batch 4 not yet designed
+**Last updated:** 2026-12-09
 
 ## Why
 
@@ -17,7 +17,7 @@ into batches, records the order, and holds each batch's design once it's agreed.
 |---|---|---|---|
 | 1 | Quick fixes and bugs | Room placeholder; remove a file before upload; "Add more images"; evidence page with a way back; New unit button; a visible "Open the plan"; unit nav that looks like buttons; tracking overview and jump links; highlight lines with no price; plan choices are saved; plus the two fixes held until local testing ended (Assessor room list, a link to Issues from the unit page) | Small: one PR |
 | 2 | Issue review | Mark found issues (a yellow box on the photo); ignore list at upload; reasons for removing an issue; add and mark a photo on a hand-added issue | Medium: one PR, one migration |
-| 3 | Scoping page | Edit scope lines before submitting; enter a labor rate, S/I; list view; sort and group by room and tier; unit budget visual | Medium |
+| 3 | Scoping page | Edit scope lines before submitting; enter a labor rate, S/I (supply and install or install only); list view; sort and group by room and tier; unit budget visual | Medium: two PRs, one migration |
 | 4 | Delivery and oversight | Tasks and assignment; task order; commissioning work to vendors; milestones for stakeholders; unit overview (budgeted, commissioned, invoiced, balance, value generated, timelines, leased status, move-in date, severity) | Large: its own design |
 
 Batch 4 reopens v1 non-goals ([system design](reno-agents-system.md) §10). Those non-goals are
@@ -301,3 +301,193 @@ The test used Claude in Claude Code, not the app's LiteLLM path.
 - the box-drawing script's interaction details;
 - test names;
 - whether the resize-rule helper lives in `media/` or `agents/`.
+
+## Batch 3 design: the plan page
+
+**Goal:** before a scope is submitted, the PM can shape it into the scope the contractor will
+actually do and price it the way the contractor quotes it. They can read it in whatever order
+helps, and see at a glance where it stands against the unit's budget. The asset manager can
+correct it while deciding.
+
+**Why.** Testers said:
+- they could change only a few things on a line;
+- there was nowhere to put a labor rate, and no way to price "supply and install";
+- the three tier columns were the only view, with no sort or grouping;
+- the plan page showed no budget.
+
+Today a PM can only include or leave out a line, swap to a fallback item, and enter a materials
+estimate on a procurement-needed line. Labor comes only from the company rates file. A line whose
+task has no rate counts **zero** labor.
+
+**Anti-goals.** Batch 3 fails, even if it technically works, if any of these happen:
+- a scope is approved without the asset manager when it is over the unit's budget or over the
+  company limit;
+- a person's edit is lost without a trace (by a Planner re-run or anything else);
+- a safety or whole-system line ends up below High;
+- a purchase order lists an item that isn't in the approved catalog;
+- a price or total is ever taken from a model or from text rather than computed by code.
+
+**Approaches considered.**
+- **Two PRs: money first, then views (chosen).**
+  - *PR 1, money and data:* editing and adding lines, supply and install, labor rates, the unit
+    budget and its approval rule, and keeping hand-edited lines when the Planner is re-run. One
+    migration.
+  - *PR 2, presentation:* list view, grouping and sorting, and the budget bar. No migration.
+  - PR 1 changes approval, purchase orders, tracking and QA input, so it gets its own QA round.
+- **One PR for everything.** Rejected: larger and riskier than batch 2, and it mixes money
+  logic with UI in one review.
+- **List view as the only place to edit, with read-only tier columns.** Rejected: a PM who
+  prefers the columns would have to switch views to change anything.
+
+### PR 1. Editing, pricing and the budget
+
+**1. Who edits, and when.**
+- **The unit's PM**, while the unit is `planned`, as today.
+- **An asset manager** who may decide the unit's pending approval, while the unit is
+  `awaiting_am_approval`. They edit, then approve or send back the scope as edited. This
+  replaces today's rule that an awaiting scope never changes under the approver: it still
+  never changes under them by anyone else.
+- Nobody else, and nobody in any other stage. Roles are checked in the route and the service;
+  POST with CSRF.
+- **Every save is traced.** Each **Save line** writes one activity row listing, for each changed
+  field, the old and new value, plus who and when. That includes hand-added lines and the asset
+  manager's changes. The panel shows the Planner's first value ("Planner: 120 sq ft") and the
+  line's change history from those rows, so nobody's earlier value is lost when someone else
+  overwrites it.
+- The approval keeps the total it is decided at: every edit by the asset manager recomputes it.
+
+**2. What can change on a line.** One "Edit line" panel, with all fields and an explicit **Save
+line** button. Errors show next to their field. With JavaScript it saves in place; without it,
+the form posts and the page reloads. The fields:
+- **Description**, at most 300 characters (the QA agent's cut-off).
+- **Room**, from the fixed room list.
+- **Tier**, but never below the tier floor of the line's issue severity
+  (`config/tier_rules.toml`). A safety or whole-system line stays High and can still be left out,
+  as today.
+- **Labor task**, optional, from the company rates file (as change requests already do). It
+  sets the trade and hours the schedule uses and fills in the labor rate. A line with no task is
+  scheduled as today (a 1-hour repair). A supply-and-install line keeps its task for the schedule.
+- **Quantity**, greater than 0, and **its unit**. The existing "unit differs from the item or
+  labor rate" flag still applies.
+- **How it's supplied:** *Install only* (default, today's model) or *Supply and install*.
+- **Install only:**
+  - **Item**, from the whole approved catalog active today, not just the line's fallbacks.
+    Picking an item outside the line's group moves the line to that item's group and fallbacks,
+    the way a procurement-needed line is linked to an item today.
+  - Or the line stays "procurement needed" with the PM's materials estimate, as today.
+  - **Labor rate**, per unit of the line's quantity. It starts with the company rate for the
+    line's task. If there's none, it starts empty and the line keeps the "No labor rate" flag
+    until one is entered. A typed rate applies to this line only and is shown as overridden.
+    Labor = rate × quantity.
+  - **A missing labor rate blocks submit**, the same way a missing price does: the line is
+    outlined and listed in the total box. A rate of 0, typed on purpose, counts as entered.
+- **Supply and install:** one **price** for materials and labor together, entered by the PM.
+  The line has no item, no labor rate and no purchase order. Until a price is entered it counts
+  as needing a price (outlined, listed in the total box) and the scope can't be submitted.
+- **Included**, as today.
+
+Money is always computed by code (`line_cost`). Prices are at least 0 and fit the database.
+
+**3. Adding and removing lines.**
+- **Add line** opens the same panel, empty. The line needs a room and a description. It may be
+  linked to one of the unit's open issues, and then that issue's tier floor applies.
+- A hand-added line can be deleted. A Planner line can't be deleted, only left out, so what the
+  Planner proposed stays on record.
+- At most 100 hand-added lines per unit.
+
+**4. Re-running the Planner keeps what people touched.**
+- A line is *touched* once anyone changes anything on it: a field, its item, its estimate, or
+  including or leaving it out. A hand-added line is always touched.
+- A re-run keeps every touched line, and every other line of an issue that has a touched line.
+  It re-plans only the issues that have none, such as issues added since the last run.
+- A touched line whose issue has since been removed is kept with a flag: "Its issue was
+  removed".
+- Nothing a person typed goes to the Planner: it still sees only issues.
+
+**5. Where these lines go next.**
+- **Purchase orders** are drafted only from install-only lines with a catalog item, as today.
+  Supply-and-install lines never appear on one.
+- **Tracking** shows a supply-and-install line as one cost, with no installed item to record.
+  The line stores its price as materials with 0 labor. Actual costs of either kind count against
+  it, and its variance is shown as one figure. There's no new cost kind.
+- **QA** lists a supply-and-install line as "supplied and installed by the contractor" instead
+  of an item. Descriptions reach the QA agent cleaned, with amounts masked, as today.
+- **Change requests** during the work get the same supply-and-install choice and labor-rate
+  field.
+
+**6. The unit budget.**
+- **Optional, per unit**, entered by the unit's PM on the upload page before the Assessor runs.
+  The PM can change it freely until the scope is first submitted. After that, including after
+  the asset manager sends the scope back, the PM may lower it but not raise or clear it, so a
+  scope turned down for being over budget can't come back approved automatically. An asset
+  manager deciding the unit's approval may change it either way. Every change is logged in
+  activity. `approvals.budget` is captured at each submission.
+- **It can only tighten approval.** A scope is approved automatically only if its total is at
+  or under both the budget and the company limit (`approval_threshold`, $15,000 by default).
+  Otherwise it waits for the asset manager. If it's over the budget, the approval says "over
+  budget by $X" on the plan page and in the approvals inbox.
+- A change request goes to the asset manager whenever the unit's live total with it (the latest
+  baseline plus this request) would be over the budget, not only when it first crosses it.
+  Other pending requests don't count, as in today's change-request rule.
+- The Planner doesn't see the budget. It sorts by impact and code computes the prices, so a
+  model can't reliably fit a scope to a number.
+
+**Migration (0007):**
+- `units.budget`: money, nullable.
+- `scope_lines`:
+  - `supply_install`: bool, default false;
+  - `si_price`: nullable money;
+  - `labor_rate`: the rate used, nullable;
+  - `labor_rate_overridden`: bool, default false;
+  - `source`: `planner` or `manual`;
+  - `planner_original`: JSON, the Planner's values of the editable fields;
+  - `edited_by` and `edited_at`: nullable, and a set `edited_at` means touched.
+- `approvals.budget`: the unit's budget when submitted, nullable, for "over budget by".
+
+Existing lines become `source = planner`, untouched, with no `planner_original` (no "was"
+values shown). Regenerate `docs/generated/db-schema.md`.
+
+### PR 2. Views, grouping and the budget bar
+
+**7. Tiers or List.** A switch at the top of the plan.
+- **Tiers** is today's three columns.
+- **List** is a table, one row per line: included, tier, room, description, quantity, how it's
+  supplied, labor rate or price, total, and flags. "Edit line" opens the same panel as in PR 1.
+
+**8. Group and sort**, in both views.
+- **Group by** Tier or Room. A group heading shows its line count and subtotal.
+- **Sort within a group** by room, tier, total, or "needs attention": a missing price, a missing
+  labor rate or a flag first.
+- The view, grouping and sort live in the page address (`view`, `group`, `sort`), so they work
+  without JavaScript. The browser remembers the last choice (builder's call: a cookie, so no
+  database change).
+
+**9. The budget bar.** At the top of the plan:
+- the included total, split into High, Medium and Low;
+- marks at the unit's budget and at the company limit;
+- red once the total is over either.
+
+With no budget set, it measures against the company limit. It's drawn in SVG with attributes,
+so there's no inline style under the CSP. The figures are also written out in text.
+
+```
+[Tiers | List]   Group: (Room) Tier   Sort: Needs attention ▾
+Budget $12,000  ███████████▓▓▓▓░░░|········|   $9,420 included
+── Kitchen · 4 lines · $3,180 ───────────────────────────────
+☑ High  Replace dishwasher   1 each     S/I  $780          $780
+☑ Med   Patch drywall        12 sq ft   labor $4.50/sq ft  $126 ⚠
+```
+
+**Non-goals for batch 3:**
+- the Planner fitting a scope to the budget;
+- editing the company rates file from the app;
+- restoring a deleted hand-added line;
+- editing after the scope is approved, other than change requests (unchanged);
+- per-trade or per-contractor rate cards;
+- anything from batch 4: tasks, vendors, milestones, unit overview.
+
+**Left to the builder:**
+- exact copy, layout and CSS within the design tokens;
+- the panel's field order;
+- test names;
+- how the "was" values are shown.

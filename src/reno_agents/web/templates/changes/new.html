@@ -44,6 +44,21 @@
   </div>
 
   <div class="field">
+    <label for="ch-supply">How it's bought</label>
+    <select id="ch-supply" name="supply"{% if values.errors.get("supply") %} aria-invalid="true" aria-describedby="ch-supply-err"{% endif %}>
+      <option value="install"{% if values.supply != "supply_install" %} selected{% endif %}>Install only: we order the item</option>
+      <option value="supply_install"{% if values.supply == "supply_install" %} selected{% endif %}>Supply and install: one price, no purchase order</option>
+    </select>
+    {% if values.errors.get("supply") %}<p class="field-error" id="ch-supply-err">{{ values.errors.get("supply") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-si">Supply and install price ({{ currency }})</label>
+    <input class="input" id="ch-si" name="si_price" type="text" inputmode="decimal" autocomplete="off" value="{{ values.si_price }}" placeholder="only for supply and install"{% if values.errors.get("si_price") %} aria-invalid="true" aria-describedby="ch-si-err"{% endif %}>
+    {% if values.errors.get("si_price") %}<p class="field-error" id="ch-si-err">{{ values.errors.get("si_price") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
     <label for="ch-group">Material group</label>
     <select id="ch-group" name="group"{% if values.errors.get("group") %} aria-invalid="true" aria-describedby="ch-group-err"{% endif %}>
       <option value="">No approved item (give an estimate)</option>
@@ -59,6 +74,12 @@
       {% for code, text in tasks %}<option value="{{ code }}"{% if code == values.task_code %} selected{% endif %}>{{ text }}</option>{% endfor %}
     </select>
     {% if values.errors.get("task_code") %}<p class="field-error" id="ch-task-err">{{ values.errors.get("task_code") }}</p>{% endif %}
+  </div>
+
+  <div class="field">
+    <label for="ch-rate">Labor rate per unit ({{ currency }})</label>
+    <input class="input" id="ch-rate" name="labor_rate" type="text" inputmode="decimal" autocomplete="off" value="{{ values.labor_rate }}" placeholder="blank = the task's company rate"{% if values.errors.get("labor_rate") %} aria-invalid="true" aria-describedby="ch-rate-err"{% endif %}>
+    {% if values.errors.get("labor_rate") %}<p class="field-error" id="ch-rate-err">{{ values.errors.get("labor_rate") }}</p>{% endif %}
   </div>
 
   <div class="trk-pair">

@@ -257,10 +257,12 @@ def _planned_world(settings: Settings, engine: Engine, models: Models) -> World:
     assert jobs[-1].status == "done", jobs[-1].error
     s.expire_all()
     assert s.get(Unit, unit.id).stage == Stage.PLANNED
-    lines = {
-        ln.issue_id: ln.id
-        for ln in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit.id))
-    }
+    lines = {}
+    for ln in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit.id)):
+        lines[ln.issue_id] = ln.id
+        if ln.task_code is None:
+            ln.labor_rate = Decimal("0")  # no labor task: the PM types a rate before submit
+    s.commit()
     return World(
         s=s,
         factory=factory,

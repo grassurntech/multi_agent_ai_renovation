@@ -1,0 +1,144 @@
+{# The "Edit line" panel (and, with no line, "Add line"). Its fields belong to the form named
+   panel.form_id, which the page renders outside the plan form: HTML has no nested forms.
+   Context: panel (PanelView), choices (what the selects offer), csrf_token, currency. #}
+{% set f = panel.form_id %}
+{% set v = panel.values %}
+{% macro described(name) %}{% if panel.errors.get(name) %} aria-invalid="true" aria-describedby="{{ f }}-{{ name }}-err"{% endif %}{% endmacro %}
+{% macro notes(name) %}
+  {% if panel.errors.get(name) %}<p class="field-error" id="{{ f }}-{{ name }}-err" role="alert">{{ panel.errors.get(name) }}</p>{% endif %}
+  {% if panel.planner.get(name) is not none %}<p class="hint line-planner">Planner: {{ panel.planner.get(name) }}</p>{% endif %}
+{% endmacro %}
+<details class="line-edit"{% if panel.open %} open{% endif %}>
+  <summary>{{ "Edit line" if panel.line_id else "Add line" }}</summary>
+  <div class="line-edit-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" form="{{ f }}">
+    {% if panel.line_id %}<input type="hidden" name="line_seen" value="{{ panel.version }}" form="{{ f }}" id="seen-{{ panel.line_id }}" autocomplete="off">{% endif %}
+    {% if panel.errors.get("_") %}<p class="alert alert-error" role="alert">{{ panel.errors.get("_") }}</p>{% endif %}
+
+    <div class="field">
+      <label for="{{ f }}-description">Description</label>
+      <input class="input" type="text" id="{{ f }}-description" name="description" form="{{ f }}" maxlength="300" autocomplete="off" value="{{ v.description }}"{{ described("description") }}>
+      {{ notes("description") }}
+    </div>
+    <div class="field">
+      <label for="{{ f }}-room">Room</label>
+      <select id="{{ f }}-room" name="room" form="{{ f }}"{{ described("room") }}>
+        {% for room in choices.rooms %}<option value="{{ room }}"{% if room == v.room %} selected{% endif %}>{{ room }}</option>{% endfor %}
+      </select>
+      {{ notes("room") }}
+    </div>
+    <div class="field">
+      <label for="{{ f }}-tier">Priority tier</label>
+      <select id="{{ f }}-tier" name="tier" form="{{ f }}"{{ described("tier") }}>
+        {% for value, text in choices.tiers %}<option value="{{ value }}"{% if value == v.tier %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+      {{ notes("tier") }}
+    </div>
+    {% if not panel.line_id and choices.issues %}
+    <div class="field">
+      <label for="{{ f }}-issue_id">Issue this fixes (optional)</label>
+      <select id="{{ f }}-issue_id" name="issue_id" form="{{ f }}"{{ described("issue_id") }}>
+        <option value="">No issue</option>
+        {% for id, text in choices.issues %}<option value="{{ id }}"{% if id == v.issue_id %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+      {{ notes("issue_id") }}
+    </div>
+    {% endif %}
+    <div class="line-pair">
+      <div class="field">
+        <label for="{{ f }}-quantity">Quantity</label>
+        <input class="input" type="text" inputmode="decimal" id="{{ f }}-quantity" name="quantity" form="{{ f }}" maxlength="30" autocomplete="off" value="{{ v.quantity }}"{{ described("quantity") }}>
+        {{ notes("quantity") }}
+      </div>
+      <div class="field">
+        <label for="{{ f }}-qty_unit">Unit</label>
+        <input class="input" type="text" id="{{ f }}-qty_unit" name="qty_unit" form="{{ f }}" maxlength="32" list="plan-units" autocomplete="off" value="{{ v.qty_unit }}"{{ described("qty_unit") }}>
+        {{ notes("qty_unit") }}
+      </div>
+    </div>
+    <div class="field">
+      <label for="{{ f }}-supply">How it's bought</label>
+      <select class="supply-select" id="{{ f }}-supply" name="supply" form="{{ f }}">
+        <option value="install"{% if v.supply != "supply_install" %} selected{% endif %}>Install only: we order the item</option>
+        <option value="supply_install"{% if v.supply == "supply_install" %} selected{% endif %}>Supply and install: one price, no purchase order</option>
+      </select>
+      {{ notes("supply") }}
+    </div>
+    <div class="field only-supply-install">
+      <label for="{{ f }}-si_price">Supply and install price ({{ currency }})</label>
+      <input class="input" type="text" inputmode="decimal" id="{{ f }}-si_price" name="si_price" form="{{ f }}" maxlength="30" autocomplete="off" value="{{ v.si_price }}"{{ described("si_price") }}>
+      {{ notes("si_price") }}
+    </div>
+    <div class="field only-install">
+      <label for="{{ f }}-sku">Item</label>
+      <select id="{{ f }}-sku" name="sku" form="{{ f }}"{{ described("sku") }}>
+        <option value="">No approved item (needs procurement)</option>
+        {% if panel.line_options %}
+        <optgroup label="This line's item and fallbacks">
+          {% for sku, text in panel.line_options %}<option value="{{ sku }}"{% if sku == v.sku %} selected{% endif %}>{{ text }}</option>{% endfor %}
+        </optgroup>
+        {% endif %}
+        {% for group, items in choices.items %}
+        <optgroup label="{{ group }}">
+          {% for sku, text in items if sku not in panel.line_skus %}<option value="{{ sku }}"{% if sku == v.sku %} selected{% endif %}>{{ text }}</option>{% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      {{ notes("sku") }}
+    </div>
+    <div class="field only-install">
+      <label for="{{ f }}-estimate">Your materials estimate ({{ currency }}), if there's no approved item</label>
+      <input class="input{% if panel.needs_estimate %} estimate-input{% endif %}" type="text" inputmode="decimal" id="{{ f }}-estimate" name="estimate" form="{{ f }}" maxlength="30" autocomplete="off" value="{{ v.estimate }}" placeholder="e.g. 500.00"{{ described("estimate") }}>
+      {{ notes("estimate") }}
+    </div>
+    <div class="field only-install">
+      <label for="{{ f }}-task_code">Labor task</label>
+      <select id="{{ f }}-task_code" name="task_code" form="{{ f }}"{{ described("task_code") }}>
+        <option value="">No labor task</option>
+        {% if v.task_code and v.task_code not in choices.task_codes %}<option value="{{ v.task_code }}" selected>{{ v.task_code }} (no longer in the rates)</option>{% endif %}
+        {% for code, text in choices.tasks %}<option value="{{ code }}"{% if code == v.task_code %} selected{% endif %}>{{ text }}</option>{% endfor %}
+      </select>
+      {{ notes("task_code") }}
+    </div>
+    <div class="field only-install">
+      <label for="{{ f }}-labor_rate">Labor rate per unit ({{ currency }})</label>
+      <input class="input" type="text" inputmode="decimal" id="{{ f }}-labor_rate" name="labor_rate" form="{{ f }}" maxlength="30" autocomplete="off" value="{{ v.labor_rate }}"{{ described("labor_rate") }}>
+      {% if panel.rate_overridden %}<p class="hint">Rate overridden{% if panel.company_rate %}: the company rate is {{ panel.company_rate }}{% endif %}.</p>{% endif %}
+      {{ notes("labor_rate") }}
+    </div>
+    {% if panel.show_included %}
+    <div class="field">
+      <label for="{{ f }}-included">In the scope</label>
+      <select id="{{ f }}-included" name="included" form="{{ f }}">
+        <option value="yes"{% if v.included != "no" %} selected{% endif %}>Included</option>
+        <option value="no"{% if v.included == "no" %} selected{% endif %}>Left out</option>
+      </select>
+      {{ notes("included") }}
+    </div>
+    {% endif %}
+
+    <div class="line-edit-actions">
+      <button class="btn btn-teal btn-sm" type="submit" form="{{ f }}">{{ "Save line" if panel.line_id else "Add line" }}</button>
+      {% if panel.deletable %}
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" form="delete-{{ panel.line_id }}">
+      <input type="hidden" name="line_seen" value="{{ panel.version }}" form="delete-{{ panel.line_id }}" id="dseen-{{ panel.line_id }}" autocomplete="off">
+      <button class="btn btn-ghost btn-sm" type="submit" form="delete-{{ panel.line_id }}">Delete line</button>
+      {% endif %}
+    </div>
+
+    {% if panel.history %}
+    <div class="line-history">
+      <h4>Changes</h4>
+      <ul>
+        {% for event in panel.history %}
+        <li><span class="muted">{{ event.who }} · {{ event.when }}</span>
+          {% if event.changes %}
+          <ul>{% for label, old, new in event.changes %}<li>{{ label }}: {{ old }} → {{ new }}</li>{% endfor %}</ul>
+          {% else %} {{ event.what }}{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
+</details>

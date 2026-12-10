@@ -1806,3 +1806,20 @@ def test_reviewer_who_recorded_a_cost_on_a_unit_with_no_pm_is_excluded(
             session, w.unit.id, report_id=flagged.id, reviewer_id=colleague.id, passed=False,
             note=None, today=TODAY, settings=settings, ref=ref,
         )  # fmt: skip
+
+
+def test_qa_row_names_supply_and_install(
+    session: Session, world: World, store: LocalMediaStore, settings: Settings, ref: Reference
+) -> None:
+    w = world
+    dish = w.lines["dish"]
+    dish.supply_install, dish.si_price = True, dish.total
+    dish.primary_sku = dish.installed_sku = dish.purchase_qty = None
+    dish.procurement_needed = False
+    session.flush()
+
+    joined = "\n".join(_texts(qa_message(session, store, w.unit.id, settings=settings, ref=ref)))
+
+    [row] = [t for t in joined.splitlines() if t.startswith(f"LINE {dish.id}")]
+    installed = row.split("| installed:")[1].split("| planned primary:")[0].strip()
+    assert installed == "supplied and installed by the contractor"

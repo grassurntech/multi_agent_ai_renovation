@@ -125,6 +125,7 @@ def seed_qa(
                 tier="high",
                 description=description,
                 task_code=None,
+                labor_rate=Decimal("0"),
                 substitution_group=None,
                 primary_sku="PNT-002" if total != "0.00" else None,
                 installed_sku=None,

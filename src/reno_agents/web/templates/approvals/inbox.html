@@ -19,9 +19,11 @@
       <p class="plan-money">{{ item.currency }} {{ item.total }}</p>
     </div>
     <p class="muted">Requested by {{ item.requested_by }}{% if item.requested_on %} on {{ item.requested_on }}{% endif %}{% if item.change %} · {{ item.change }}{% endif %}</p>
+    {% if item.over %}<p class="alert alert-warn">Over budget by {{ item.currency }} {{ item.over }}.</p>{% endif %}
     {% if item.can_decide %}
     <form class="stack" method="post" action="/approvals/{{ item.id }}/decide">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if item.seen %}<input type="hidden" name="seen" value="{{ item.seen }}">{% endif %}
       <div class="field">
         <label for="note-{{ item.id }}">Note (optional)</label>
         <input class="input" type="text" id="note-{{ item.id }}" name="note" maxlength="300" autocomplete="off">

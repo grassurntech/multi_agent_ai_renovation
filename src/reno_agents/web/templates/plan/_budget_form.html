@@ -1,0 +1,13 @@
+{# The unit's budget, on the upload page and the plan page.
+   Context: budget_form (unit_id, value, back, error), currency, csrf_token. #}
+<form class="budget-form" method="post" action="/units/{{ budget_form.unit_id }}/budget">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="back" value="{{ budget_form.back }}">
+  <div class="field">
+    <label for="budget">Unit budget ({{ currency }}), optional</label>
+    <input class="input" type="text" inputmode="decimal" id="budget" name="budget" maxlength="30" autocomplete="off" value="{{ budget_form.value }}"{% if budget_form.error %} aria-invalid="true" aria-describedby="budget-error"{% endif %}>
+    {% if budget_form.error %}<p class="field-error" id="budget-error" role="alert">{{ budget_form.error }}</p>{% endif %}
+    <p class="hint">A scope over this waits for the asset manager, even under the company limit. Leave it blank for no budget.</p>
+  </div>
+  <button class="btn btn-ghost btn-sm" type="submit">Save budget</button>
+</form>

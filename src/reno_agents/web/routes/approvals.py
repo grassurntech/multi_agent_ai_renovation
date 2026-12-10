@@ -19,11 +19,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
+from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, Unit, User
 from reno_agents.services.coordination import decide_change_request
 from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
 from reno_agents.services.reference_admin import active_reference
+from reno_agents.services.scope_edit import approval_version, edited_since_requested
 from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, has_role, require_roles
 from reno_agents.web.errors import error_response
@@ -34,6 +36,9 @@ router = APIRouter()
 KIND_LABELS = {"scope": "Plan", "change_request": "Change request"}
 DECISIONS = {"approve": True, "reject": False}
 ALREADY_DECIDED = "This request was already decided, or changed. Reload to see the latest."
+CHANGED_SINCE_SEEN = (
+    "This scope was edited after your page showed it. Reload and check it before deciding."
+)
 
 
 def _money(amount: Any) -> str:
@@ -67,6 +72,7 @@ def inbox(
             change = ""
             if approval.original_total is not None:
                 change = f"first approved at {_money(approval.original_total)}"
+            over = over_budget(approval.total, approval.budget)
             approvals.append(
                 {
                     "id": approval.id,
@@ -79,6 +85,8 @@ def inbox(
                     "requested_by": names.get(approval.requested_by or "", "someone"),
                     "requested_on": approval.created_at.date().isoformat(),
                     "change": change,
+                    "over": _money(over) if over is not None else "",
+                    "seen": approval_version(s, approval) if approval.kind == "scope" else "",
                     "can_decide": approval.requested_by != user.id,
                 }
             )
@@ -123,9 +131,13 @@ def decide(
     approval_id: str,
     decision: str = Form(max_length=20),
     note: str = Form(default="", max_length=NOTE_MAX),
+    seen: str = Form(default="", max_length=64),
     user: User = Depends(require_roles("asset_manager")),
     s: Session = DB,
 ) -> Response:
+    """Approve or send back. ``seen`` is the fingerprint of the scope the page showed: a scope
+    that has been edited since, by anyone, is a 409, so nobody signs off figures they never saw.
+    """
     if decision not in DECISIONS:
         raise ValueError("decision must be approve or reject")
     approve = DECISIONS[decision]
@@ -154,6 +166,11 @@ def decide(
         ).all()
         if max(pending, key=lambda a: (a.created_at, a.id)).id != approval.id:
             return error_response(request, 409, ALREADY_DECIDED)
+        stale = (
+            seen != approval_version(s, approval) if seen else edited_since_requested(s, approval)
+        )
+        if stale:
+            return error_response(request, 409, CHANGED_SINCE_SEEN)
         decide_am_approval(
             s,
             approval.unit_id,

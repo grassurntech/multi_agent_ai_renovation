@@ -12,7 +12,7 @@ import pytest
 from assign_support import assign, seated
 from conftest import LoginAs, csrf
 from fastapi.testclient import TestClient
-from plan_support import post_form
+from plan_support import make_planned_unit, post_form, start_work, submit_through_service
 from seed_units import add_line, add_task, add_unit
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -853,6 +853,7 @@ def test_complete_button_is_hidden_while_a_change_request_waits(
     big = {
         "issue_id": "", "room": "Kitchen", "description": "Big extra job", "group": "",
         "task_code": "", "qty": "1", "qty_unit": "each", "tier": "high", "estimate": "9000",
+        "labor_rate": "0",
     }  # fmt: skip
     assert post_form(client, f"/units/{planned.unit_id}/changes", big).status_code == 303
     page = client.get(f"/units/{planned.unit_id}/tracking").text
@@ -912,7 +913,7 @@ def test_every_state_changing_route_takes_the_unit_lock_before_the_service(
     line = planned.lines["paint"]
     big = {
         "issue_id": "", "room": "Kitchen", "description": "Extra", "group": "", "task_code": "",
-        "qty": "1", "qty_unit": "each", "tier": "medium", "estimate": "100",
+        "qty": "1", "qty_unit": "each", "tier": "medium", "estimate": "100", "labor_rate": "0",
     }  # fmt: skip
     posts = [
         (f"/units/{u}/tasks/{task}/status", {"status": "in_progress", "remaining_hours": "1"}),
@@ -1044,3 +1045,32 @@ def test_overview_flags_overspend_and_hides_a_missing_invoice_section(
     strip = html.split('class="trk-overview"', 1)[1].split("</dl>", 1)[0]
     assert 'class="tag danger">-100.00' in strip
     assert 'href="#h-invoice"' not in html
+
+
+def test_tracking_si_line_has_no_installed_form(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+) -> None:
+    pm = login_as("pm")
+    planned = make_planned_unit(factory, web_settings, pm_user_id=pm.id, code="U-SI-1")
+    with factory() as s:
+        paint = s.get(ScopeLine, planned.lines["paint"])
+        assert paint is not None
+        paint.supply_install, paint.si_price = True, Decimal("700")
+        paint.primary_sku = paint.substitution_group = paint.purchase_qty = None
+        paint.fallback_skus = []
+        paint.materials, paint.labor, paint.total = Decimal("700"), Decimal("0"), Decimal("700")
+        s.commit()
+    submit_through_service(factory, web_settings, planned, pm_id=pm.id)
+    start_work(factory, planned, pm_id=pm.id)
+
+    html = client.get(f"/units/{planned.unit_id}/tracking").text
+
+    start = html.index(f'id="line-{planned.lines["paint"]}"')
+    article = html[start : html.index("</article>", start)]
+    assert "Supplied and installed by the contractor" in article
+    assert f"/lines/{planned.lines['paint']}/installed" not in article
+    assert "Planned item" not in article
+    assert f"/lines/{planned.lines['paint']}/cost" in article  # its costs are still recorded

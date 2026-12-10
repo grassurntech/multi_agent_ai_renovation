@@ -6,7 +6,7 @@
 | ``LookupError`` (not ``KeyError``/``IndexError``), HTTP 404 | 404 | a fixed message (no ids) |
 | ``InvalidTransition``, ``GuardFailed`` | 409 | the reason, escaped |
 | ``IntegrityError`` at commit (two people acted at once) | 409 | a fixed "reload" message |
-| ``ValueError`` (not a parsing error), ``MissingEstimate``, form validation | 422 | the reason |
+| ``ValueError`` (not a parsing one), a missing price or rate, form validation | 422 | the reason |
 | database busy past its timeout (``OperationalError``, "locked") | 503 | "busy, try again" |
 | anything else, including the built-ins excluded above | 500 | an error id; details logged |
 
@@ -15,11 +15,13 @@ Built-in exceptions are mapped only when a service raised them on purpose: an ``
 text can quote input) is a 500, logged, not a friendly page.
 
 HTMX requests get the message as a fragment (``errors/_fragment.html``), not a whole page.
+A refused save of a plan line shows it inside the line's card instead of replacing the card.
 ``LoginRequired`` redirects to the login form (HTMX: 401 with ``HX-Redirect``).
 """
 
 import json
 import logging
+import re
 import secrets
 
 from fastapi import FastAPI, Request
@@ -29,7 +31,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
-from reno_agents.calc.costing import MissingEstimate
+from reno_agents.calc.costing import MissingEstimate, MissingLaborRate, MissingPrice
 from reno_agents.domain.lifecycle import GuardFailed, InvalidTransition
 from reno_agents.web.deps import LoginRequired, login_redirect_target, return_path
 from reno_agents.web.security import CsrfFailed
@@ -54,6 +56,8 @@ FIXED = {
     405: "That action isn't available here.",
 }
 _PAGES = {403: "errors/403.html", 404: "errors/404.html", 409: "errors/409.html"}
+# The in-place save of one plan line; htmx swaps its answer over the line's card.
+_LINE_SAVE = re.compile(r"/units/[^/]+/plan/lines/([0-9A-Za-z-]{1,64})")
 
 
 def error_response(
@@ -74,6 +78,14 @@ def error_response(
     }
     if is_htmx(request):
         name = "errors/_fragment.html"
+        if saved := _LINE_SAVE.fullmatch(request.url.path):
+            # The card holds the line's "include" checkbox: if the error replaced the card, the
+            # next submit would leave the line out. Put the message inside it instead.
+            headers = {
+                **(headers or {}),
+                "HX-Retarget": f"#line-{saved.group(1)}",
+                "HX-Reswap": "afterbegin",
+            }
     elif status >= 500:
         name = "errors/500.html"
     else:
@@ -209,4 +221,6 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(IntegrityError, _integrity)
     app.add_exception_handler(ValueError, _invalid)
     app.add_exception_handler(MissingEstimate, _invalid)
+    app.add_exception_handler(MissingPrice, _invalid)
+    app.add_exception_handler(MissingLaborRate, _invalid)
     app.add_exception_handler(Exception, _unexpected)

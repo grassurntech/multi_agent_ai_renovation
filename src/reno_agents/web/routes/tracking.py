@@ -190,6 +190,7 @@ class LineRow:
     installed_sku: str | None
     group: str | None
     procurement_needed: bool
+    supply_install: bool
     installed_options: list[tuple[str, str]]
     link_options: list[tuple[str, str]]
 
@@ -307,6 +308,7 @@ def tasks_and_lines(
                 installed_sku=line.installed_sku,
                 group=line.substitution_group,
                 procurement_needed=line.procurement_needed,
+                supply_install=line.supply_install,
                 installed_options=[
                     (i.sku, _item_label(i))
                     for i in by_group.get((line.substitution_group or "").casefold(), [])

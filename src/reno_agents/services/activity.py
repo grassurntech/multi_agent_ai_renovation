@@ -29,6 +29,8 @@ def _jsonable(value: Any) -> Any:
 
 # A change of a unit's PM, inspector or reviewer: detail is slot, from_id, to_id.
 PEOPLE_CHANGED = "people_changed"
+# A scope line changed: detail is line_id and changes ({field: [old, new]}).
+LINE_EDITED = "scope_line_edited"
 
 
 def log_activity(

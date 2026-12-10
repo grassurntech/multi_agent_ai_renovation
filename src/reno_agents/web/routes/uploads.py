@@ -35,9 +35,11 @@ from reno_agents.domain.enums import Stage
 from reno_agents.media import MB, MediaRejected
 from reno_agents.media.intake import ROOMS, ingest_path
 from reno_agents.media.store import MediaStore
-from reno_agents.services.access import workable
+from reno_agents.services.access import is_pm, workable
+from reno_agents.services.planning import BUDGET_STAGES_PM
 from reno_agents.web.deps import DB, require_roles, require_worker, unit_for
 from reno_agents.web.errors import error_response
+from reno_agents.web.plan_cards import budget_form
 from reno_agents.web.routes.issues import ignore_context
 from reno_agents.web.templating import is_htmx, render
 from reno_agents.web.upload_stream import Received, StreamStop, UploadReader
@@ -105,6 +107,20 @@ def upload_page(
     unit = unit_for(unit_id, user, s) if unit_id else None
     if unit is not None:
         require_worker(unit, user)
+    return render_upload(request, s, unit, user)
+
+
+def render_upload(
+    request: Request,
+    s: Session,
+    unit: Unit | None,
+    user: User,
+    *,
+    refused: tuple[str, str] | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The upload page for ``unit`` (or the unit picker). The unit's PM sets its budget here
+    while the scope is theirs; ``refused`` is a budget that was (what was typed, why not)."""
     units = list(
         s.scalars(select(Unit).where(workable(user)).order_by(Unit.code).limit(LIST_LIMIT))
     )
@@ -125,7 +141,16 @@ def upload_page(
             "ignore": ignore_context(unit) if unit else None,
             "can_assess": unit is not None and unit.stage in ASSESS_STAGES,
             "has_before": unit is not None and _has_before(s, unit.id),
+            "currency": settings.currency,
+            "budget_form": (
+                budget_form(unit, "upload", refused)
+                if unit is not None
+                and is_pm(unit, user)
+                and (refused is not None or Stage(unit.stage) in BUDGET_STAGES_PM)
+                else None
+            ),
         },
+        status_code=status_code,
     )
 
 

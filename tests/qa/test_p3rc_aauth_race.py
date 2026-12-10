@@ -392,6 +392,7 @@ def test_change_request_burst_only_one_pending(fenv: Env) -> None:
             "qty_unit": "each",
             "tier": "high",
             "estimate": "9000",
+            "labor_rate": "0",
         }
         st = burst([post_to(c1, t1, f"/units/{world['unit']}/changes", **form),
                     post_to(c2, t2, f"/units/{world['unit']}/changes", **form),

@@ -9,6 +9,7 @@ Every human step is a POST as the right role. Model work only runs inside ``work
 
 import io
 import re
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -167,6 +168,12 @@ def test_needs_evidence_then_failed_review_then_rework_then_pass(
                 for ln in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit_id))
             }
         paint_id, floor_id = lines[kitchen_id], lines[bath_id]
+        with factory() as s:  # no labor task: submit needs a rate on the line
+            subfloor = s.get(ScopeLine, floor_id)
+            assert subfloor is not None
+            subfloor.labor_rate = Decimal("0")
+            subfloor.pm_estimate = Decimal(SUBFLOOR_ESTIMATE)  # as saved in its panel
+            s.commit()
 
         # submit (over the threshold), approve, sign
         page = pm.get(f"/units/{unit_id}/plan").text
@@ -182,7 +189,6 @@ def test_needs_evidence_then_failed_review_then_rework_then_pass(
             ("choices_seen", tokens["choices_seen"]),
             ("include", paint_id),
             ("include", floor_id),
-            (f"estimate_{floor_id}", SUBFLOOR_ESTIMATE),
         ]
         assert pm.post(f"/units/{unit_id}/plan/submit", form).status_code == 303
         approval = re.search(r'action="/approvals/([^"/]+)/decide"', am.get("/approvals").text)

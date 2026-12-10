@@ -20,10 +20,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.calc.costing import (
+    MAX_ESTIMATE,
     LineCost,
     MissingEstimate,
+    MissingLaborRate,
+    MissingPrice,
     change_request_needs_asset_manager,
-    line_cost,
+    line_cost_at_rate,
+    over_budget,
+    price_cost,
 )
 from reno_agents.calc.money import to_money
 from reno_agents.calc.schedule import (
@@ -58,13 +63,14 @@ from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
     FLAG_FALLBACK_SHORTFALL,
-    FLAG_LABOR_MISSING,
     FLAG_UNIT_MISMATCH,
     MAX_SCOPE_TOTAL,
     PM_ROLE,
     clean_text,
+    effective_labor_rate,
     issue_room,
     norm_unit,
+    price_line,
     unit_mismatch,
     with_flag,
 )
@@ -104,6 +110,10 @@ class ChangeLine:
     ``room`` is required when ``issue_id`` is ``None`` and is mapped onto intake's room list, so
     ``mark_work_complete`` asks for after media there too. A line for an issue takes the issue's
     room and ignores this one (TD-014).
+
+    A ``supply_install`` line is the contractor's one price (``si_price``): it has no item,
+    estimate or labor rate of its own. Any other line needs a labor rate: ``labor_rate``, or the
+    company rate of its task (a typed 0 counts).
     """
 
     issue_id: str | None
@@ -115,6 +125,9 @@ class ChangeLine:
     tier: Tier
     estimate: Decimal | None
     room: str | None = None
+    supply_install: bool = False
+    si_price: Decimal | None = None
+    labor_rate: Decimal | None = None
 
 
 # --- the roadmap on approval -------------------------------------------------------------------
@@ -532,7 +545,8 @@ def link_procurement_line(
     ``estimate_changed`` flag is set when the new materials differ from it (the activity row
     holds the difference).
 
-    - On a ``planned`` unit the line must be proposed; it is only repriced.
+    - On a ``planned`` unit the line must be proposed; it is only repriced, at the company
+      labor rate in force now unless someone typed the line's own.
     - On an ``approved`` or ``in_progress`` unit the line must be approved. It also gets a draft
       PO, and its unfinished tasks wait for the item's lead time from ``today``. The planned dates
       are not re-scheduled; the daily run's projection shows the effect. A price rise that would
@@ -577,7 +591,10 @@ def link_procurement_line(
             f"{line.qty_unit}"
         )
     labor = ref.labor.get(line.task_code) if line.task_code else None
-    cost = line_cost(line.measured_qty, item, labor)
+    rate = effective_labor_rate(line, ref)
+    if stage is Stage.PLANNED and labor is not None and not line.labor_rate_overridden:
+        rate = labor.rate  # nothing is approved yet: a rate nobody typed is the one in force
+    cost = line_cost_at_rate(line.measured_qty, item, rate)
     if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
         # Only materials change. The approved labor is what the scope was approved at: a labor
         # upload since then (or a dropped task code) must not move an approved price (TD-014).
@@ -590,9 +607,12 @@ def link_procurement_line(
         _require_within_change_limit(s, unit.id, line, cost.total, settings)
     estimate = line.pm_estimate
     difference = to_money(cost.materials - estimate) if estimate is not None else None
-    old_total = line.total
+    old_total, old_labor, old_rate = line.total, line.labor, line.labor_rate
 
     # Everything is valid: write.
+    if stage is Stage.PLANNED:
+        line.edited_by, line.edited_at = actor_id, utcnow()  # a Planner re-run keeps the link
+        line.labor_rate = rate
     line.primary_sku = item.sku
     line.substitution_group = item.substitution_group
     line.fallback_skus = []
@@ -622,6 +642,10 @@ def link_procurement_line(
             "pm_estimate": estimate,
             "materials": cost.materials,
             "difference": difference,
+            # [old, new]: before approval, linking can also move the labor to today's rate.
+            "labor_rate": [old_rate, line.labor_rate],
+            "labor": [old_labor, cost.labor],
+            "total": [old_total, cost.total],
         },
     )
     return line
@@ -724,9 +748,10 @@ def submit_change_request(
 ) -> Approval:
     """The unit's PM adds scope while the unit is in progress. Returns the approval.
 
-    The lines are priced like the Planner's (catalog pick, flags, ``line_cost``). The change
-    needs the asset manager when the new total is over the approval threshold or the cumulative
-    increase over baseline v1 is more than ``change_request_pct``; otherwise it is ``auto`` and
+    The lines are priced like the Planner's (catalog pick, flags, ``price_line``). The change
+    needs the asset manager when the new total is over the approval threshold or the unit's
+    budget, or the cumulative increase over baseline v1 is more than ``change_request_pct``;
+    otherwise it is ``auto`` and
     applied at once (a new baseline from ``today``). Only one change request may wait for the
     asset manager at a time.
     """
@@ -760,9 +785,7 @@ def submit_change_request(
     new_total = to_money(baselines[-1].approved_budget + added)
     if new_total > MAX_SCOPE_TOTAL:
         raise ValueError(f"new total {new_total} is too large to store")
-    needs_am = change_request_needs_asset_manager(
-        original, new_total, settings.approval_threshold, settings.change_request_pct
-    )
+    needs_am = _change_needs_am(unit, original, new_total, settings)
     check_schedule(
         priced, start=today, settings=settings, ref=ref, keep=_unfinished_tasks(s, unit_id)
     )
@@ -773,6 +796,7 @@ def submit_change_request(
         kind="change_request",
         total=new_total,
         original_total=original,
+        budget=unit.budget,
         requested_by=actor_id,
         decision="pending" if needs_am else "auto",
         decided_by=None if needs_am else actor_id,
@@ -914,31 +938,41 @@ def _change_line(
 
     groups = {name.casefold(): name for name in ref.catalog.groups(today)}
     group = groups.get(cl.substitution_group.strip().casefold()) if cl.substitution_group else None
+    if cl.supply_install:
+        group = None  # the contractor brings the item
     pick = ref.catalog.pick(group, settings.preferred_grade, today) if group else None
     codes = {code.casefold(): code for code in ref.labor}
     task_code = codes.get(cl.task_code.strip().casefold()) if cl.task_code else None
     labor = ref.labor[task_code] if task_code else None
     qty_unit = norm_unit(cl.qty_unit or "")
 
+    rate: Decimal | None = None
+    si_price: Decimal | None = None
+    if cl.supply_install:
+        if cl.si_price is None:
+            raise MissingPrice("a supply and install change line needs a price")
+        si_price = price_cost(cl.si_price).total
+    else:
+        if pick is None and cl.estimate is None:
+            raise MissingEstimate("a change line with no approved item needs a cost estimate")
+        if pick is not None and cl.estimate is not None:
+            raise ValueError("an estimate is only for a line with no approved item")
+        if cl.labor_rate is not None:
+            if not (cl.labor_rate.is_finite() and 0 <= cl.labor_rate <= MAX_ESTIMATE):
+                raise ValueError(f"the labor rate must be from 0 to {MAX_ESTIMATE}")
+            rate = cl.labor_rate.quantize(_HOURS_STEP, rounding=ROUND_HALF_UP)
+        elif labor is not None:
+            rate = labor.rate
+        else:
+            raise MissingLaborRate("a change line needs a labor rate (0 is fine)")
+
     flags: list[str] = []
-    if unit_mismatch(qty_unit, pick.primary if pick else None, labor):
+    if not cl.supply_install and unit_mismatch(qty_unit, pick.primary if pick else None, labor):
         flags.append(FLAG_UNIT_MISMATCH)
-    if labor is None:
-        flags.append(FLAG_LABOR_MISSING)
     if pick is not None and pick.fallback_shortfall > 0:
         flags.append(FLAG_FALLBACK_SHORTFALL)
 
-    cost: LineCost
-    if pick is None:
-        if cl.estimate is None:
-            raise MissingEstimate("a change line with no approved item needs a cost estimate")
-        cost = line_cost(qty, None, labor, estimate=cl.estimate)
-    else:
-        if cl.estimate is not None:
-            raise ValueError("an estimate is only for a line with no approved item")
-        cost = line_cost(qty, pick.primary, labor)
-
-    return ScopeLine(
+    line = ScopeLine(
         unit_id=unit_id,
         issue_id=issue.id if issue is not None else None,
         room=room,
@@ -951,18 +985,29 @@ def _change_line(
         fallback_shortfall=pick.fallback_shortfall if pick else 0,
         measured_qty=qty,
         qty_unit=qty_unit or "unknown",
-        purchase_qty=cost.purchase_qty,
-        materials=cost.materials,
-        labor=cost.labor,
-        total=cost.total,
-        procurement_needed=pick is None,
+        supply_install=cl.supply_install,
+        si_price=si_price,
+        labor_rate=rate,
+        labor_rate_overridden=cl.labor_rate is not None
+        and not cl.supply_install
+        and (labor is None or rate != labor.rate),
+        procurement_needed=pick is None and not cl.supply_install,
         procurement_note=None,
-        pm_estimate=cost.materials if pick is None else None,
         flags=flags,
         included=True,
         is_change_request=True,
         status="proposed",
     )
+    if line.procurement_needed and cl.estimate is not None:
+        line.pm_estimate = cl.estimate  # price_line reads it; stored as cents below
+    cost = price_line(line, item=pick.primary if pick else None, ref=ref)
+    if cost.labor > MAX_ESTIMATE or cost.total > MAX_ESTIMATE:
+        raise ValueError(f"one line cannot cost more than {MAX_ESTIMATE}")
+    line.purchase_qty = cost.purchase_qty
+    line.materials, line.labor, line.total = cost.materials, cost.labor, cost.total
+    if line.procurement_needed:
+        line.pm_estimate = cost.materials
+    return line
 
 
 # --- hand-off to QA ----------------------------------------------------------------------------
@@ -972,8 +1017,9 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     """The unit's PM marks the work complete; QA is queued. Returns the new stage.
 
     Every room with approved scope needs at least one ``after`` photo or video first; otherwise
-    ``GuardFailed`` names the rooms still missing one. A line's room is its issue's room, or the
-    room given on a change line with no issue (TD-014); rooms are compared on intake's room list.
+    ``GuardFailed`` names the rooms still missing one. Both the line's own room (it follows its
+    issue's unless someone moved it) and the issue's room need one, as QA judges each there
+    (TD-014); rooms are compared on intake's room list.
     ``ValueError`` while a change request waits for the asset manager: decide it first.
     """
     unit = _unit(s, unit_id)
@@ -996,7 +1042,7 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     ).all()
     issue_ids = {line.issue_id for line in live if line.issue_id is not None}
     # A change line stored before migration 0003 has no room: it needs an "Other" after photo.
-    rooms = {line.room or "Other" for line in live if line.issue_id is None}
+    rooms = {line.room or "Other" for line in live if line.room or line.issue_id is None}
     if issue_ids:
         rooms |= set(s.scalars(select(Issue.room).where(Issue.id.in_(issue_ids))))
     covered = {
@@ -1083,6 +1129,16 @@ def _require_unit_pm(s: Session, unit: Unit, user_id: str) -> None:
         raise PermissionError("only the unit's PM can do this")
 
 
+def _change_needs_am(unit: Unit, original: Decimal, new_total: Decimal, settings: Settings) -> bool:
+    """Whether raising the unit's scope to ``new_total`` needs the asset manager: over the
+    company limit or growth rule, or over the unit's own budget."""
+    if over_budget(new_total, unit.budget) is not None:
+        return True
+    return change_request_needs_asset_manager(
+        original, new_total, settings.approval_threshold, settings.change_request_pct
+    )
+
+
 def _require_within_change_limit(
     s: Session, unit_id: str, line: ScopeLine, new_line_total: Decimal, settings: Settings
 ) -> None:
@@ -1093,9 +1149,7 @@ def _require_within_change_limit(
     current = sum((ln.total for ln in _live_lines(s, unit_id) if ln.id != line.id), Decimal("0"))
     new_total = to_money(current + new_line_total)
     original = baselines[0].approved_budget
-    if change_request_needs_asset_manager(
-        original, new_total, settings.approval_threshold, settings.change_request_pct
-    ):
+    if _change_needs_am(_unit(s, unit_id), original, new_total, settings):
         raise ValueError(
             f"linking this item raises the scope to {new_total}, which needs the asset "
             "manager's approval; linking cannot ask for it yet"

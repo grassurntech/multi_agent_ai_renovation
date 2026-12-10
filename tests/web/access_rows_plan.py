@@ -9,13 +9,16 @@ as its PM; the unit-PM rule itself is tested in ``test_pos.py`` and ``test_plan.
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
-from types import SimpleNamespace
 
 from access_matrix import Row, World
 from plan_support import add_plan_lines, sample_settings
+from sqlalchemy import select
 
+from reno_agents.db.base import Base, make_engine, make_session_factory
 from reno_agents.db.models import Approval, PoLine, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Event
+from reno_agents.services.access import holds
+from reno_agents.services.scope_edit import line_version
 from reno_agents.services.units import apply_event
 from reno_agents.services.users import create_user
 from reno_agents.web.routes.plan import choices_digest, lines_digest
@@ -25,16 +28,33 @@ PM = frozenset({"pm"})
 AM = frozenset({"asset_manager"})
 PREFIX = "matrix-"
 LINE_IDS = [f"{PREFIX}{n}" for n in ("paint", "trim", "dish", "floor", "odd", "spare")]
-# What ``add_plan_lines`` stores, for the draft save's stale check.
-STORED_CHOICES = [
-    SimpleNamespace(
-        id=f"{PREFIX}{name}", included=name != "spare", primary_sku=sku, pm_estimate=None
-    )
-    for name, sku in (
-        ("paint", "PNT-002"), ("trim", "PNT-011"), ("dish", "APL-002"), ("floor", "FLR-002"),
-        ("odd", None), ("spare", "PNT-002"),
-    )
-]  # fmt: skip
+MANUAL_ID = f"{PREFIX}manual"
+
+
+def _stored_lines() -> dict[str, ScopeLine]:
+    """What ``add_plan_lines`` stores, for the stale checks in the forms written below."""
+    engine = make_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with make_session_factory(engine)() as db:
+        unit = Unit(code="U-ROWS", label="Rows")
+        db.add(unit)
+        db.flush()
+        add_plan_lines(db, unit.id, sample_settings(), id_prefix=PREFIX)
+        return {line.id: line for line in db.scalars(select(ScopeLine))}
+
+
+STORED = _stored_lines()
+
+
+def _manual_line(unit_id: str) -> ScopeLine:
+    """A hand-added line, the only kind that can be deleted."""
+    return ScopeLine(
+        id=MANUAL_ID, unit_id=unit_id, source="manual", room="Kitchen", tier="low",
+        description="Deep clean the oven", measured_qty=Decimal("1"), qty_unit="each",
+        supply_install=True, si_price=Decimal("120.00"), materials=Decimal("120.00"),
+        labor=Decimal("0"), total=Decimal("120.00"), procurement_needed=False,
+        fallback_skus=[], fallback_shortfall=0, flags=[], included=True, status="proposed",
+    )  # fmt: skip
 
 
 def _plan(world: World) -> None:
@@ -79,6 +99,41 @@ def _awaiting_approval(world: World, user: User | None) -> Mapping[str, str]:
         return {"approval_id": approval.id}
 
 
+def _as_editor(world: World, user: User | None) -> Mapping[str, str]:
+    """The stage in which this user's role may edit lines: the plan for the PM, waiting for
+    the asset manager. Anyone else gets the planned unit and must be refused."""
+    if user is not None and holds(user, "asset_manager"):
+        _awaiting_approval(world, user)
+    else:
+        _plan(world)
+    return {"unit_id": world.unit_id}
+
+
+def _edit_target(world: World, user: User | None) -> Mapping[str, str]:
+    return {**_as_editor(world, user), "line_id": f"{PREFIX}paint"}
+
+
+def _delete_target(world: World, user: User | None) -> Mapping[str, str]:
+    values = _as_editor(world, user)
+    with world.factory() as s:
+        if s.get(ScopeLine, MANUAL_ID) is None:
+            s.add(_manual_line(world.unit_id))
+            s.commit()
+    return {**values, "line_id": MANUAL_ID}
+
+
+LINE_FIELDS = {
+    "description": "Paint the walls twice",
+    "room": "Kitchen",
+    "tier": "high",
+    "task_code": "L-PNT-WALL",
+    "quantity": "420",
+    "qty_unit": "sq_ft",
+    "supply": "install",
+    "sku": "PNT-002",
+}
+
+
 def _po(world: World, *, status: str) -> Mapping[str, str]:
     _plan(world)
     with world.factory() as s:
@@ -119,7 +174,7 @@ ROWS: list[Row] = [
             "include": f"{PREFIX}paint",
             "stage_seen": "planned",
             "lines_seen": lines_digest(LINE_IDS),
-            "choices_seen": choices_digest(STORED_CHOICES),
+            "choices_seen": choices_digest(STORED.values()),
         },
         params=_unit_params,
     ),
@@ -132,9 +187,41 @@ ROWS: list[Row] = [
             "include": f"{PREFIX}paint",
             "stage_seen": "planned",
             "lines_seen": lines_digest(LINE_IDS),
-            "choices_seen": choices_digest(STORED_CHOICES),
+            "choices_seen": choices_digest(STORED.values()),
         },
         params=_unit_params,
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/plan/lines",
+        PM | AM,
+        ok=frozenset({303}),
+        data=LINE_FIELDS,
+        params=_as_editor,
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/plan/lines/{line_id}",
+        PM | AM,
+        ok=frozenset({303}),
+        data={**LINE_FIELDS, "line_seen": line_version(STORED[f"{PREFIX}paint"])},
+        params=_edit_target,
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/plan/lines/{line_id}/delete",
+        PM | AM,
+        ok=frozenset({303}),
+        data={"line_seen": line_version(_manual_line(""))},
+        params=_delete_target,
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/budget",
+        PM | AM,
+        ok=frozenset({303}),
+        data={"budget": "9000"},
+        params=_as_editor,
     ),
     Row("GET", "/approvals", PM | AM, ok=frozenset({200})),
     Row(

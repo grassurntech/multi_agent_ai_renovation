@@ -272,11 +272,14 @@ def _batch_message(
     for line in rec.lines:
         if line.id not in line_ids:
             continue
-        installed = line.installed_sku or line.primary_sku
+        if line.supply_install:  # no catalog item to name
+            installed = "supplied and installed by the contractor"
+        else:
+            installed = _item_text(line.installed_sku or line.primary_sku, items)
         rows.append(
             f"LINE {line.id} | {_free_text(rec.line_room(line), ROOM_MAX) or UNASSIGNED_ROOM} | "
             f"{_free_text(line.description, DESCRIPTION_MAX)} | "
-            f"installed: {_item_text(installed, items)} | "
+            f"installed: {installed} | "
             f"planned primary: {_item_text(line.primary_sku, items)}"
         )
     rows.append("Issues found before the work (ISSUE id | room | description):")

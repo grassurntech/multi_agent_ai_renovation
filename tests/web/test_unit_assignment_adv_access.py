@@ -100,7 +100,7 @@ def test_auto_approved_change_request_does_not_keep_a_former_pm_on_the_unit(
     line = ChangeLine(
         issue_id=None, description="Small patch", substitution_group=None, task_code=None,
         measured_qty=Decimal("1"), qty_unit="each", tier=Tier.LOW, estimate=Decimal("10"),
-        room="Kitchen",
+        room="Kitchen", labor_rate=Decimal("0"),
     )  # fmt: skip
     with factory() as s:
         approval = submit_change_request(

@@ -497,6 +497,9 @@ def test_unit_lifecycle_over_http(
                 for ln in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit_id))
             }
             paint_id, subfloor_id = lines[kitchen_id].id, lines[bath_id].id
+            lines[bath_id].labor_rate = Decimal("0")  # no labor task: submit needs a rate
+            lines[bath_id].pm_estimate = Decimal(SUBFLOOR_ESTIMATE)  # as saved in its panel
+            s.commit()
         page = pm.get(f"/units/{unit_id}/plan").text
         tokens = dict(
             re.findall(
@@ -511,7 +514,6 @@ def test_unit_lifecycle_over_http(
             ("choices_seen", tokens["choices_seen"]),
             ("include", paint_id),
             ("include", subfloor_id),
-            (f"estimate_{subfloor_id}", SUBFLOOR_ESTIMATE),
         ]
         total = pm.post(f"/units/{unit_id}/plan/_total", form)
         assert total.status_code == 200
