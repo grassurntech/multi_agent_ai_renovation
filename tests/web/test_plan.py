@@ -832,7 +832,7 @@ def _panel_form_tags(html: str) -> list[str]:
 def test_list_view_renders_rows_and_group_headers(client: TestClient, planned: PlannedUnit) -> None:
     html = _plan_html(client, planned, "?view=list&group=room")
 
-    assert '<table class="plan-table">' in html and 'class="tier-grid"' not in html
+    assert '<table class="data-table plan-table">' in html and 'class="tier-grid"' not in html
     for line_id in planned.lines.values():
         assert f'<tr id="line-{line_id}"' in html
         assert f'id="edit-{line_id}-description"' in html  # its edit panel, in the row below
@@ -861,10 +861,13 @@ def test_controls_work_without_js_via_query(client: TestClient, planned: Planned
     assert re.search(r'<option value="total" selected', chosen.text)
     # remembered: the bare address shows the same view
     again = _plan_html(client, planned)
-    assert '<table class="plan-table">' in again
+    assert '<table class="data-table plan-table">' in again
     # nonsense in the address changes nothing and breaks nothing
     junk = _plan_html(client, planned, "?view=%3Cscript%3E&group=&sort=zzz")
-    assert '<table class="plan-table">' in junk and "<script>" not in junk.split("</head>")[1]
+    assert (
+        '<table class="data-table plan-table">' in junk
+        and "<script>" not in junk.split("</head>")[1]
+    )
 
 
 def test_list_view_include_checkbox_still_autosaves(

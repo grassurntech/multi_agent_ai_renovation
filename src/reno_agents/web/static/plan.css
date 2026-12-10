@@ -151,18 +151,27 @@
 .group-sum { color: var(--gray-600); font-weight: 400; font-variant-numeric: tabular-nums; }
 
 /* The list view. It keeps its columns on a phone and scrolls inside .table-wrap. */
-.plan-table { width: 100%; min-width: 860px; font-size: var(--text-small); }
-.plan-table th, .plan-table td { vertical-align: top; overflow-wrap: normal; }
-.plan-table td.num, .plan-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.plan-table { min-width: 900px; }
+.plan-table th, .plan-table td { overflow-wrap: normal; }
+.plan-table td.num, .plan-table th.num { white-space: nowrap; }
 .plan-row-desc { min-width: 200px; overflow-wrap: anywhere; }
-.plan-group th { background: var(--gray-50); text-align: left; font-size: var(--text-body); }
+/* A group heading is a title, not a column label. */
+.plan-table .plan-group th {
+  background: var(--gray-50);
+  color: var(--black);
+  font-size: var(--text-body);
+  text-transform: none;
+  letter-spacing: normal;
+}
+/* The edit panel's row belongs to the line above it. */
+.plan-table .plan-row td { border-bottom: 0; }
 .plan-row.is-out td { color: var(--gray-600); background: var(--off-white); }
 .plan-row.needs-price:not(:has(input[name="include"]:not(:checked))) td:first-child {
   box-shadow: inset 3px 0 0 var(--danger);
 }
 .row-check { display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
 .row-check input { width: 22px; height: 22px; accent-color: var(--teal-dark); }
-.plan-row-edit td { padding-top: 0; }
+.plan-table .plan-row-edit td { padding-top: 0; }
 .plan-row-edit .line-edit { margin-top: 0; max-width: 420px; }
 
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
