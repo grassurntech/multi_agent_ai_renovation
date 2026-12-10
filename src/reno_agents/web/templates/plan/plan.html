@@ -98,18 +98,19 @@
 
 {# The panels' forms sit outside the plan form (HTML has no nested forms); their fields name
    them with the ``form`` attribute. A line's card is saved in place only in the plain Tiers
-   view: elsewhere a save can move the line or change a group's total, so the page reloads. #}
+   view: elsewhere a save can move the line or change a group's total, so the page reloads. The
+   ``#`` in each action brings a reload, and a refused save's errors, back to the line. #}
 {% for line_id, p in panels.items() %}
-<form id="{{ p.form_id }}" autocomplete="off" method="post" action="/units/{{ unit.id }}/plan/lines/{{ line_id }}"
+<form id="{{ p.form_id }}" autocomplete="off" method="post" action="/units/{{ unit.id }}/plan/lines/{{ line_id }}#line-{{ line_id }}"
       {%- if in_place %} hx-post="/units/{{ unit.id }}/plan/lines/{{ line_id }}" hx-target="#line-{{ line_id }}" hx-swap="outerHTML" hx-include="#choices-seen"{% endif %}></form>
 {% if p.deletable %}<form id="delete-{{ line_id }}" method="post" action="/units/{{ unit.id }}/plan/lines/{{ line_id }}/delete"></form>{% endif %}
 {% endfor %}
 
 {% if add_panel %}
-<div class="plan-add">
+<div class="plan-add" id="add-line-panel">
   {% with panel = add_panel %}{% include "plan/_edit_panel.html" %}{% endwith %}
 </div>
-<form id="add-line" autocomplete="off" method="post" action="/units/{{ unit.id }}/plan/lines"></form>
+<form id="add-line" autocomplete="off" method="post" action="/units/{{ unit.id }}/plan/lines#add-line-panel"></form>
 <datalist id="plan-units">
   {% for unit_name in choices.units %}<option value="{{ unit_name }}"></option>{% endfor %}
 </datalist>

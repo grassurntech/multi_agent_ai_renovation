@@ -172,7 +172,8 @@
 .row-check { display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
 .row-check input { width: 22px; height: 22px; accent-color: var(--teal-dark); }
 .plan-table .plan-row-edit td { padding-top: 0; }
-.plan-row-edit .line-edit { margin-top: 0; max-width: 420px; }
+/* The table is wider than a phone and scrolls sideways; the panel stays as wide as the screen. */
+.plan-row-edit .line-edit { margin-top: 0; max-width: min(420px, calc(100vw - 64px)); }
 
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
 .plan-summary {

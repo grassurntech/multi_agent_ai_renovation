@@ -77,8 +77,8 @@
   whole stack, so 413s and 500s carry them too. HTMX swaps the error fragments in
   (`responseHandling` in `base.html`).
 - **Forms.** Parse amounts with `forms.parse_money` and dates with `forms.parse_date`. Both are
-  strict and give a plain message. The plan, budget and change-request amounts use
-  `forms.parse_amount`, which also accepts `$`, commas and spaces.
+  strict and give a plain message. The plan and budget amounts, and a change request's price and
+  labor rate, use `forms.parse_amount`, which also accepts `$`, commas and spaces.
 
 ## Testing
 - `tests/web/conftest.py` gives:

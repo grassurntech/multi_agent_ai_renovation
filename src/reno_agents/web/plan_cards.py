@@ -197,7 +197,8 @@ def _rate_text(line: ScopeLine, ref: Reference, *, draft: bool) -> str:
     if rate is None:
         return "No labor rate" if draft else "—"
     amount = money(rate) if rate == rate.quantize(Decimal("0.01")) else _number_text(rate)
-    return f"labor {amount} per {line.qty_unit.replace('_', ' ')}"
+    own = " (own rate)" if line.labor_rate_overridden else ""
+    return f"labor {amount} per {line.qty_unit.replace('_', ' ')}{own}"
 
 
 # --- the edit panel ----------------------------------------------------------------------------

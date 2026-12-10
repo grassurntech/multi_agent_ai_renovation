@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04
 **Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), its first half (editing, pricing, budget) shipped (2026-12-10, PR #19), its views and budget bar in build; batch 4 not yet designed
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-10
 
 ## Why
 

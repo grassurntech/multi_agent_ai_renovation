@@ -47,7 +47,8 @@ limited to the units that are theirs.
   submit refuses it.
 - The unit budget is optional and only tightens approval: a scope is approved automatically only
   at or under both the budget and the company limit. Once the scope has been submitted the PM can
-  only lower it; an asset manager deciding it can change it; after approval nobody can. A change
+  only lower it, or set one where there was none; an asset manager deciding it can change it;
+  after approval nobody can. A change
   request goes to the asset manager whenever the unit's total with it would be over budget.
 - Sending a file again with a room fills in a missing room; it never replaces one.
 - Uploads stop at the per-phase limit and once a unit is Ready to lease.
