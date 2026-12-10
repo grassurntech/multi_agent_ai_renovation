@@ -1,0 +1,3 @@
+{# A group heading's count and subtotal. Context: gid, group (LineGroup); oob when it is part of
+   an htmx answer, which swaps it into the page by its id. #}
+<span class="group-sum" id="group-sum-{{ gid }}"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>{{ group.count }} line{{ "" if group.count == 1 else "s" }} · {{ group.subtotal }}</span>

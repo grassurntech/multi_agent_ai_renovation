@@ -153,6 +153,7 @@ class LineView:
     room_key: str = ""  # the stored room, "" for none: what grouping and sorting go by
     total_value: Decimal = Decimal("0")  # ``total`` as a number
     needs_attention: bool = False  # something is missing, or the line has a flag
+    rate_text: str = ""  # the labor rate, or the supply-and-install price, for the list view
 
 
 def line_view(
@@ -184,7 +185,19 @@ def line_view(
         room_key=line.room or "",
         total_value=cost.total,
         needs_attention=needs_price or bool(line.flags),
+        rate_text=_rate_text(line, ref, draft=draft),
     )
+
+
+def _rate_text(line: ScopeLine, ref: Reference, *, draft: bool) -> str:
+    if line.supply_install:
+        return "No price yet" if line.si_price is None else f"price {money(line.si_price)}"
+    # A submitted line shows the rate it was priced at, not today's company rate.
+    rate = effective_labor_rate(line, ref) if draft else line.labor_rate
+    if rate is None:
+        return "No labor rate" if draft else "—"
+    amount = money(rate) if rate == rate.quantize(Decimal("0.01")) else _number_text(rate)
+    return f"labor {amount} per {line.qty_unit.replace('_', ' ')}"
 
 
 # --- the edit panel ----------------------------------------------------------------------------

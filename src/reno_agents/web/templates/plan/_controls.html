@@ -1,0 +1,24 @@
+{# How to look at the plan. A plain GET form, so it works without JavaScript; the page remembers
+   the last choice in a cookie. Context: unit, layout (ViewChoice). #}
+<form class="plan-controls" method="get" action="/units/{{ unit.id }}/plan">
+  <fieldset class="control-set">
+    <legend>View</legend>
+    {% for value, text in (("tiers", "Tiers"), ("list", "List")) %}
+    <label><input type="radio" name="view" value="{{ value }}"{% if layout.view == value %} checked{% endif %}> {{ text }}</label>
+    {% endfor %}
+  </fieldset>
+  <fieldset class="control-set">
+    <legend>Group by</legend>
+    {% for value, text in (("tier", "Tier"), ("room", "Room")) %}
+    <label><input type="radio" name="group" value="{{ value }}"{% if layout.group == value %} checked{% endif %}> {{ text }}</label>
+    {% endfor %}
+  </fieldset>
+  <label class="control-sort" for="plan-sort">Sort by
+    <select id="plan-sort" name="sort">
+      {% for value, text in (("room", "Room"), ("tier", "Priority"), ("total", "Total, largest first"), ("attention", "Needs attention first")) %}
+      <option value="{{ value }}"{% if layout.sort == value %} selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="btn btn-ghost btn-sm" type="submit">Apply</button>
+</form>

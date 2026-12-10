@@ -83,6 +83,20 @@ def column_groups(lines: Sequence[LineView], choice: ViewChoice) -> list[LineGro
     return [_group("", "", lines, choice.sort)] if lines else []
 
 
+def group_sums(lines: Sequence[LineView], choice: ViewChoice) -> list[tuple[str, LineGroup]]:
+    """(id, group) for every group heading the page shows with this choice. The id is the one
+    the heading's count and subtotal carry, so a save can replace them."""
+    if choice.view == "list":
+        return [(group.key, group) for group in group_lines(lines, choice)]
+    if choice.group != "room":
+        return []  # the tier columns have their own summaries
+    return [
+        (f"{tier}-{group.key}", group)
+        for tier, _ in TIERS
+        for group in column_groups([line for line in lines if line.tier == tier], choice)
+    ]
+
+
 def subtotal(lines: Sequence[LineView]) -> str:
     return money(sum((line.total_value for line in lines if line.included), Decimal("0")))
 

@@ -12,6 +12,7 @@
 {# htmx swaps this into the form, so the next save knows what this one stored. #}
 <input type="hidden" name="choices_seen" value="{{ choices_seen }}" id="choices-seen" autocomplete="off" hx-swap-oob="true">
 {% with oob = true %}{% for col in columns %}{% include "plan/_tier_sub.html" %}{% endfor %}{% endwith %}
+{% with oob = true %}{% for gid, group in group_sums %}{% include "plan/_group_sum.html" %}{% endfor %}{% endwith %}
 {% for line_id, version, deletable in versions %}
 <input type="hidden" name="line_seen" value="{{ version }}" form="edit-{{ line_id }}" id="seen-{{ line_id }}" autocomplete="off" hx-swap-oob="true">
 {% if deletable %}<input type="hidden" name="line_seen" value="{{ version }}" form="delete-{{ line_id }}" id="dseen-{{ line_id }}" autocomplete="off" hx-swap-oob="true">{% endif %}

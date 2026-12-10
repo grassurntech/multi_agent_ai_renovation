@@ -106,6 +106,40 @@
 .plan-add { margin-top: var(--space-5); max-width: 420px; }
 .plan-budget { margin-bottom: var(--space-5); max-width: 420px; }
 
+/* Choosing the view */
+.plan-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-5);
+  font-size: var(--text-small);
+}
+.control-set { display: flex; gap: var(--space-4); border: 0; margin: 0; padding: 0; }
+.control-set legend { padding: 0; font-weight: 600; }
+.control-set label { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.control-set input { width: 18px; height: 18px; accent-color: var(--teal-dark); }
+.control-sort { display: flex; flex-direction: column; font-weight: 600; }
+.control-sort select { min-height: 44px; }
+
+.group-title { font-size: var(--text-small); font-weight: 600; margin: var(--space-4) 0 var(--space-2); }
+.group-sum { color: var(--gray-600); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* The list view. It keeps its columns on a phone and scrolls inside .table-wrap. */
+.plan-table { width: 100%; min-width: 860px; font-size: var(--text-small); }
+.plan-table th, .plan-table td { vertical-align: top; overflow-wrap: normal; }
+.plan-table td.num, .plan-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.plan-row-desc { min-width: 200px; overflow-wrap: anywhere; }
+.plan-group th { background: var(--gray-50); text-align: left; font-size: var(--text-body); }
+.plan-row.is-out td { color: var(--gray-600); background: var(--off-white); }
+.plan-row.needs-price:not(:has(input[name="include"]:not(:checked))) td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+.row-check { display: flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
+.row-check input { width: 22px; height: 22px; accent-color: var(--teal-dark); }
+.plan-row-edit td { padding-top: 0; }
+.plan-row-edit .line-edit { margin-top: 0; max-width: 420px; }
+
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
 .plan-summary {
   display: flex;
