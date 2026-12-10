@@ -1,6 +1,6 @@
 # Delivery and oversight (user testing batch 4)
 
-**Status:** Draft, awaiting owner approval · **Last updated:** 2026-12-10
+**Status:** Accepted (2026-12-10), not yet built · **Last updated:** 2026-12-10
 **Part of:** [user testing round 1](user-testing-2026-12.md), batch 4
 
 ## Why
