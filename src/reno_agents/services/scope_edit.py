@@ -36,7 +36,7 @@ from reno_agents.inventory.catalog import FALLBACKS_WANTED
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
-from reno_agents.services.activity import log_activity
+from reno_agents.services.activity import LINE_EDITED, log_activity
 from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
@@ -61,7 +61,6 @@ from reno_agents.services.planning import (
 
 MAX_MANUAL_LINES = 100
 
-LINE_EDITED = "scope_line_edited"
 LINE_ADDED = "scope_line_added"
 LINE_DELETED = "scope_line_deleted"
 LINE_ACTIONS = (LINE_EDITED, LINE_ADDED, LINE_DELETED)
@@ -288,6 +287,33 @@ def line_version(line: ScopeLine) -> str:
     stamp = line.edited_at.isoformat() if line.edited_at is not None else ""
     data = json.dumps(snapshot(line), sort_keys=True)
     return hashlib.sha256(f"{data}|{stamp}".encode()).hexdigest()[:16]
+
+
+def approval_version(s: Session, approval: Approval) -> str:
+    """A short fingerprint of a waiting scope as an asset manager is shown it: the total asked
+    for and every line. A decision from a page showing something else is refused."""
+    lines = s.scalars(
+        select(ScopeLine)
+        .where(ScopeLine.unit_id == approval.unit_id, ScopeLine.is_change_request.is_(False))
+        .order_by(ScopeLine.id)
+    )
+    rows = [[line.id, snapshot(line)] for line in lines]
+    data = json.dumps([approval.id, str(to_money(approval.total)), rows], sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def edited_since_requested(s: Session, approval: Approval) -> bool:
+    """Someone added, changed or deleted a line after this approval was asked for."""
+    found = s.scalar(
+        select(Activity.id)
+        .where(
+            Activity.unit_id == approval.unit_id,
+            Activity.action.in_(LINE_ACTIONS),
+            Activity.at > approval.created_at,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 def line_history(s: Session, line_id: str) -> list[Activity]:

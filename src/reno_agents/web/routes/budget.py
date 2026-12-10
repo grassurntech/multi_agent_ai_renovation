@@ -13,25 +13,32 @@ from reno_agents.services.access import is_worker
 from reno_agents.services.planning import set_budget
 from reno_agents.web.deps import DB, require_roles, unit_for
 from reno_agents.web.forms import parse_amount
-from reno_agents.web.routes.plan import render_plan
+from reno_agents.web.routes.plan import form_data, render_plan
 from reno_agents.web.routes.uploads import render_upload
 
 router = APIRouter()
+
+_TYPED_MAX = 200
 
 
 @router.post("/units/{unit_id}/budget")
 def unit_budget(
     request: Request,
     unit_id: str,
-    budget: str = Form(default="", max_length=200),
     back: str = Form(default="plan", max_length=20),
     user: User = Depends(require_roles("pm", "asset_manager")),
     s: Session = DB,
 ) -> Response:
-    """Set the budget, or clear it with a blank value. ``back`` is ``upload`` or ``plan``."""
+    """Set the budget, or clear it with a blank ``budget`` field. A request without the field
+    changes nothing. ``back`` is ``upload`` or ``plan``."""
     unit = unit_for(unit_id, user, s)
     from_upload = back == "upload" and is_worker(unit, user)
+    # Read from the form itself: as a parameter, a blank field and a missing one look alike.
+    typed = form_data(request).get("budget")
+    budget = typed[:_TYPED_MAX] if isinstance(typed, str) else ""
     try:
+        if not isinstance(typed, str):
+            raise ValueError("Send the budget field. Leave it empty to remove the budget.")
         set_budget(s, unit.id, parse_amount(budget), actor_id=user.id)
     except ValueError as exc:
         if isinstance(exc, UnicodeError):

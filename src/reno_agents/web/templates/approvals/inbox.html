@@ -23,6 +23,7 @@
     {% if item.can_decide %}
     <form class="stack" method="post" action="/approvals/{{ item.id }}/decide">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if item.seen %}<input type="hidden" name="seen" value="{{ item.seen }}">{% endif %}
       <div class="field">
         <label for="note-{{ item.id }}">Note (optional)</label>
         <input class="input" type="text" id="note-{{ item.id }}" name="note" maxlength="300" autocomplete="off">

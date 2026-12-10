@@ -25,6 +25,7 @@ from reno_agents.services.planning import (
     missing_pricing,
     norm_unit,
     snapshot,
+    stored_cost,
 )
 from reno_agents.services.scope_edit import (
     LINE_ADDED,
@@ -153,6 +154,7 @@ class LineView:
 
 def line_view(line: ScopeLine, items: Mapping[str, InventoryItem], ref: Reference) -> LineView:
     quantity = f"{_number_text(line.measured_qty)} {line.qty_unit}".replace("_", " ")
+    cost = stored_cost(line, ref) if line.status == "proposed" else line
     return LineView(
         id=line.id,
         room=line.room or "Other",
@@ -164,9 +166,9 @@ def line_view(line: ScopeLine, items: Mapping[str, InventoryItem], ref: Referenc
         procurement_note=line.procurement_note or "",
         estimate=_amount_text(line.pm_estimate),
         item=item_label(line.primary_sku, items) if line.primary_sku else "",
-        materials=money(line.materials),
-        labor=money(line.labor),
-        total=money(line.total),
+        materials=money(cost.materials),
+        labor=money(cost.labor),
+        total=money(cost.total),
         supply_install=line.supply_install,
         si_price="" if line.si_price is None else money(line.si_price),
         needs_price=(

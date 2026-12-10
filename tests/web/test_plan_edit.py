@@ -59,6 +59,11 @@ def _path(unit_id: str, line_id: str) -> str:
 
 
 def _htmx_post(client: TestClient, path: str, data: dict[str, str]) -> Response:
+    """POST as htmx does. A panel save also carries the page's ``choices_seen``: the current
+    one unless ``data`` brings its own."""
+    unit_id = path.split("/")[2]
+    if "/plan/lines/" in path and "choices_seen" not in data:
+        data = {**data, "choices_seen": page_tokens(client, unit_id)["choices_seen"]}
     return client.post(path, data={**data, "csrf_token": csrf(client)}, headers=HTMX)
 
 
@@ -333,6 +338,47 @@ def test_edit_other_units_line_404(
 # --- the asset manager -------------------------------------------------------------------------
 
 
+def _inbox_seen(client: TestClient) -> str:
+    """The fingerprint the approvals inbox puts in its decide form."""
+    found = re.search(r'name="seen" value="([0-9a-f]{16})"', client.get("/approvals").text)
+    assert found
+    return found.group(1)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_decision_from_a_page_showing_older_figures_is_refused(
+    app: FastAPI,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+    pm: User,
+    planned: PlannedUnit,
+    decision: str,
+) -> None:
+    submit_through_service(factory, web_settings, planned, pm_id=pm.id, odd_estimate="20000")
+    paint = planned.lines["paint"]
+    with factory() as s:
+        [approval] = s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id))
+    decide = f"/approvals/{approval.id}/decide"
+    with TestClient(app, follow_redirects=False) as am_client:
+        login_as("asset_manager", on=am_client)
+        old = _inbox_seen(am_client)
+        fields = panel_fields(
+            factory, paint, supply="supply_install", si_price="700", included="yes"
+        )
+        assert post_form(am_client, _path(planned.unit_id, paint), fields).status_code == 303
+
+        refused = post_form(am_client, decide, {"decision": decision, "seen": old})
+
+        assert refused.status_code == 409, refused.text[:300]
+        assert "Reload" in refused.text
+        with factory() as s:
+            stored = s.get(Approval, approval.id)
+            assert stored is not None and stored.decision == "pending"
+        fresh = {"decision": decision, "seen": _inbox_seen(am_client)}
+        assert post_form(am_client, decide, fresh).status_code == 303
+
+
 def test_am_edits_awaiting_scope_then_approves(
     app: FastAPI,
     login_as: LoginAs,
@@ -361,7 +407,9 @@ def test_am_edits_awaiting_scope_then_approves(
         with factory() as s:
             [approval] = s.scalars(select(Approval).where(Approval.unit_id == planned.unit_id))
         decided = post_form(
-            am_client, f"/approvals/{approval.id}/decide", {"decision": "approve", "note": ""}
+            am_client,
+            f"/approvals/{approval.id}/decide",
+            {"decision": "approve", "note": "", "seen": _inbox_seen(am_client)},
         )
         assert decided.status_code == 303, decided.text[:300]
     with factory() as s:
@@ -453,3 +501,35 @@ def test_the_whole_page_has_each_column_summary_once(
     for tier in ("high", "medium", "low"):
         assert html.count(f'id="tier-sub-{tier}"') == 1
     assert "hx-swap-oob" not in html
+
+
+@pytest.mark.parametrize("sends_token", [True, False])
+def test_an_in_place_save_from_a_page_that_is_behind_reloads_it(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, sends_token: bool
+) -> None:
+    paint, trim = planned.lines["paint"], planned.lines["trim"]
+    old_tab = page_tokens(client, planned.unit_id)
+    others = [planned.lines[n] for n in ("paint", "dish", "floor", "odd")]  # trim left out
+    elsewhere = _htmx_post(
+        client,
+        f"/units/{planned.unit_id}/plan/_total",
+        {**page_tokens(client, planned.unit_id), "include": others},
+    )
+    assert elsewhere.status_code == 200
+
+    fields = panel_fields(factory, paint, description="Two coats")
+    seen = old_tab["choices_seen"] if sends_token else ""
+    resp = _htmx_post(client, _path(planned.unit_id, paint), {**fields, "choices_seen": seen})
+
+    assert (resp.status_code, resp.headers.get("HX-Refresh")) == (204, "true")
+    assert _line(factory, paint).description == "Two coats"  # the save itself is good
+    assert _line(factory, trim).included is False
+    assert "choices-seen" not in resp.text
+
+
+def test_each_panel_form_sends_the_pages_fingerprint(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    forms = re.findall(r'<form id="edit-[^"]+"[^>]*>', html)
+    assert forms and all('hx-include="#choices-seen"' in form for form in forms)

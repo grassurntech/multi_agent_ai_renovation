@@ -36,6 +36,8 @@ def parse_amount(raw: str | None, *, places: int = 2) -> Decimal | None:
     """
     text = re.sub(r"[$,\s]", "", raw or "")
     if not text:
+        if (raw or "").strip():  # a lone "$" or "," is a slip, not an empty field
+            raise ValueError(AMOUNT_HELP)
         return None
     found = _TYPED.fullmatch(text) if text.isascii() else None
     if found is None or len(found.group(2) or "") > places + 1:

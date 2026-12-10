@@ -1013,8 +1013,9 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     """The unit's PM marks the work complete; QA is queued. Returns the new stage.
 
     Every room with approved scope needs at least one ``after`` photo or video first; otherwise
-    ``GuardFailed`` names the rooms still missing one. A line's room is its issue's room, or the
-    room given on a change line with no issue (TD-014); rooms are compared on intake's room list.
+    ``GuardFailed`` names the rooms still missing one. Both the line's own room (it follows its
+    issue's unless someone moved it) and the issue's room need one, as QA judges each there
+    (TD-014); rooms are compared on intake's room list.
     ``ValueError`` while a change request waits for the asset manager: decide it first.
     """
     unit = _unit(s, unit_id)
@@ -1037,7 +1038,7 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     ).all()
     issue_ids = {line.issue_id for line in live if line.issue_id is not None}
     # A change line stored before migration 0003 has no room: it needs an "Other" after photo.
-    rooms = {line.room or "Other" for line in live if line.issue_id is None}
+    rooms = {line.room or "Other" for line in live if line.room or line.issue_id is None}
     if issue_ids:
         rooms |= set(s.scalars(select(Issue.room).where(Issue.id.in_(issue_ids))))
     covered = {

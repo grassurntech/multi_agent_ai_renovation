@@ -15,11 +15,13 @@ Built-in exceptions are mapped only when a service raised them on purpose: an ``
 text can quote input) is a 500, logged, not a friendly page.
 
 HTMX requests get the message as a fragment (``errors/_fragment.html``), not a whole page.
+A refused save of a plan line shows it inside the line's card instead of replacing the card.
 ``LoginRequired`` redirects to the login form (HTMX: 401 with ``HX-Redirect``).
 """
 
 import json
 import logging
+import re
 import secrets
 
 from fastapi import FastAPI, Request
@@ -54,6 +56,8 @@ FIXED = {
     405: "That action isn't available here.",
 }
 _PAGES = {403: "errors/403.html", 404: "errors/404.html", 409: "errors/409.html"}
+# The in-place save of one plan line; htmx swaps its answer over the line's card.
+_LINE_SAVE = re.compile(r"/units/[^/]+/plan/lines/([0-9A-Za-z-]{1,64})")
 
 
 def error_response(
@@ -74,6 +78,14 @@ def error_response(
     }
     if is_htmx(request):
         name = "errors/_fragment.html"
+        if saved := _LINE_SAVE.fullmatch(request.url.path):
+            # The card holds the line's "include" checkbox: if the error replaced the card, the
+            # next submit would leave the line out. Put the message inside it instead.
+            headers = {
+                **(headers or {}),
+                "HX-Retarget": f"#line-{saved.group(1)}",
+                "HX-Reswap": "afterbegin",
+            }
     elif status >= 500:
         name = "errors/500.html"
     else:

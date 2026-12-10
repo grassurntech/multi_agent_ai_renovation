@@ -6,7 +6,10 @@ theirs to change, and an asset manager while it waits for their decision; the se
 (``services.scope_edit``) decides, checks every value and records old and new values.
 
 A save carries ``line_seen``, the version of the line the person was looking at: if the line
-changed since, the answer is a 409 "reload" and nothing is written.
+changed since, the answer is a 409 "reload" and nothing is written. An in-place (htmx) save
+also carries ``choices_seen``, the page's fingerprint of every line. Only a page that was
+current gets a new one with its updated card; a page that was behind elsewhere is reloaded, so
+its old checkboxes and panels can't be saved over newer values.
 """
 
 from fastapi import APIRouter, Depends, Request
@@ -18,6 +21,7 @@ from reno_agents.config import Settings
 from reno_agents.db.models import ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.services.access import is_pm
+from reno_agents.services.planning import lock_unit
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.services.scope_edit import (
     LineEditError,
@@ -30,7 +34,15 @@ from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, require_roles, unit_for
 from reno_agents.web.errors import error_response
 from reno_agents.web.plan_cards import PANEL_FIELDS, FailedEdit, edit_from_form
-from reno_agents.web.routes.plan import STALE_MESSAGE, form_data, plan_context, render_plan
+from reno_agents.web.routes.plan import (
+    STALE_MESSAGE,
+    choices_digest,
+    form_data,
+    plan_context,
+    proposed,
+    render_plan,
+    scope_lines,
+)
 from reno_agents.web.templating import is_htmx, render
 
 router = APIRouter()
@@ -102,9 +114,13 @@ def plan_edit_line(
     s: Session = DB,
 ) -> Response:
     unit = unit_for(unit_id, user, s)
+    _line_of(s, unit, line_id)
+    unit = lock_unit(s, unit.id)  # nothing may change between this check and the save
     current = _line_of(s, unit, line_id)
     tier_before = current.tier
-    posted = _posted(form_data(request))
+    form = form_data(request)
+    posted = _posted(form)
+    page_was_current = form.get("choices_seen") == choices_digest(proposed(scope_lines(s, unit.id)))
     settings: Settings = request.app.state.settings
     try:
         line = edit_line(
@@ -123,8 +139,10 @@ def plan_edit_line(
         return _refused(request, s, unit, user, FailedEdit(line_id, posted, exc.errors))
     if not is_htmx(request):
         return RedirectResponse(f"/units/{unit.id}/plan#line-{line.id}", status_code=303)
-    if unit.stage != Stage.PLANNED.value or not is_pm(unit, user) or line.tier != tier_before:
-        # The card moves column, or the waiting approval's total changed: redraw the page.
+    redraw = unit.stage != Stage.PLANNED.value or not is_pm(unit, user)
+    if redraw or line.tier != tier_before or not page_was_current:
+        # The card moves column, the waiting approval's total changed, or the rest of the page
+        # is out of date: redraw it all.
         return Response(status_code=204, headers={"HX-Refresh": "true"})
     context = plan_context(request, s, unit, user)
     context |= {"line": context["line_views"][line.id], "panel": context["panels"][line.id]}

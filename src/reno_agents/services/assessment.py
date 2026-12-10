@@ -67,6 +67,7 @@ from reno_agents.media.adapter import MediaRef, batches, media_parts
 from reno_agents.media.boxes import Box, box_family, check_fractions, model_box_to_fractions
 from reno_agents.media.intake import ROOMS, normalize_room
 from reno_agents.media.store import MediaStore
+from reno_agents.services.activity import LINE_EDITED, log_activity
 from reno_agents.services.planning import lock_unit
 from reno_agents.services.units import apply_event
 
@@ -840,11 +841,23 @@ def edit_issue(
     if new_description is not None:
         issue.description = new_description
     if new_room is not None:
+        before, after = _line_room(issue.room), _line_room(new_room)
         issue.room = new_room
-        # A planned unit already has lines for this issue: their room follows it, so completion
-        # (after media per room) and QA (batches per room) both look at the same room (M11).
-        for line in s.scalars(select(ScopeLine).where(ScopeLine.issue_id == issue.id)):
-            line.room = normalize_room(new_room) or OTHER_ROOM
+        # A planned unit already has lines for this issue: when the issue moves, they follow it,
+        # so completion (after media per room) and QA (batches per room) look at the same room
+        # (M11). Only then: the form posts the room with every edit, and a room someone set on a
+        # line stays. Each line moved is recorded.
+        if after != before:
+            for line in s.scalars(select(ScopeLine).where(ScopeLine.issue_id == issue.id)):
+                if line.room != after:
+                    log_activity(
+                        s,
+                        issue.unit_id,
+                        actor_id=actor,
+                        action=LINE_EDITED,
+                        detail={"line_id": line.id, "changes": {"room": [line.room, after]}},
+                    )
+                    line.room = after
     if new_severity is not None:
         issue.severity = new_severity.value
     if new_quantity is not None:
@@ -854,6 +867,11 @@ def edit_issue(
     issue.edited_by = actor
     s.flush()
     return issue
+
+
+def _line_room(room: str | None) -> str:
+    """The room a line takes from its issue."""
+    return (normalize_room(room) if room else None) or OTHER_ROOM
 
 
 def add_issue(

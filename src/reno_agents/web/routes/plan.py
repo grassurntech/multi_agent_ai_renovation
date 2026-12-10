@@ -50,6 +50,7 @@ from reno_agents.services.planning import (
     missing_pricing,
     save_scope_draft,
     snapshot,
+    stored_cost,
     submit_scope,
 )
 from reno_agents.services.reference_admin import active_reference
@@ -238,7 +239,8 @@ def price_selection(
         if line.id not in selection.included_line_ids:
             continue
         included += 1
-        amount = line.total
+        stored = stored_cost(line, ref)
+        amount = stored.total
         needs = missing_pricing(line, ref)
         rate = effective_labor_rate(line, ref)
         if sku is not None:
@@ -250,8 +252,8 @@ def price_selection(
         elif line.procurement_needed and not line.supply_install:
             if "estimate" not in needs:
                 needs = ["estimate", *needs]
-            amount = line.labor  # a blanked estimate no longer counts, even if one is stored
-        if needs:
+            amount = stored.labor  # a blanked estimate no longer counts, even if one is stored
+        if needs and line.status == "proposed":  # an approved scope is not re-judged
             unpriced.append((line, needs))
         total += amount
         if line.tier in by_tier:

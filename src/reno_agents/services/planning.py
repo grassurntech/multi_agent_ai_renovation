@@ -45,7 +45,7 @@ from reno_agents.inventory.schema import InventoryItem, LaborRate
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
-from reno_agents.services.activity import log_activity
+from reno_agents.services.activity import LINE_EDITED, log_activity
 from reno_agents.services.units import apply_event
 
 # More lines than this for one issue is model noise; the extra lines are dropped and flagged.
@@ -136,18 +136,52 @@ def run_planning(
     # Someone may have edited while the model was answering: decide on what is stored now.
     old = _proposed_lines(s, unit_id)
     held = _held_issues(old.values())
-    still_open = {issue.id for issue in _open_issues(s, unit_id)}
+    still_open = {issue.id: issue for issue in _open_issues(s, unit_id)}
     planned = {issue.id for issue in issues}
     for line in old.values():
         if _touched(line) or line.issue_id in held:
             gone = line.issue_id is not None and line.issue_id not in still_open
             line.flags = with_flag(line.flags, FLAG_ISSUE_REMOVED, gone)
+            if line.issue_id in still_open:
+                _raise_to_floor(s, line, still_open[line.issue_id], ref, actor_id=actor_id)
         elif line.issue_id in planned or line.issue_id not in still_open:
             s.delete(line)
     lines = [line for line in lines if line.issue_id not in held]
     s.add_all(lines)
     s.flush()
     return lines
+
+
+def _raise_to_floor(
+    s: Session, line: ScopeLine, issue: Issue, ref: Reference, *, actor_id: str | None
+) -> None:
+    """Raise a kept line, and record it, if its issue now asks for a higher tier."""
+    floor = _tier(Tier(line.tier), issue, ref).value
+    if floor != line.tier:
+        log_activity(
+            s,
+            line.unit_id,
+            actor_id=actor_id,
+            action=LINE_EDITED,
+            detail={"line_id": line.id, "changes": {"tier": [line.tier, floor]}},
+        )
+        line.tier = floor
+
+
+def _check_floors(s: Session, unit_id: str, lines: Sequence[ScopeLine], ref: Reference) -> None:
+    """``ValueError`` if a line sits below the tier its issue's severity asks for now: the issue
+    may have been rated higher after the line's tier was chosen."""
+    issues = {issue.id: issue for issue in _open_issues(s, unit_id)}
+    for line in lines:
+        issue = issues.get(line.issue_id or "")
+        if issue is None:
+            continue
+        floor = _tier(Tier(line.tier), issue, ref).value
+        if floor != line.tier:
+            raise ValueError(
+                f"“{line.description}” has to be {floor} priority, because its issue is rated "
+                f"{issue.severity.replace('_', ' ')}. Change it under Edit line."
+            )
 
 
 def _open_issues(s: Session, unit_id: str) -> list[Issue]:
@@ -347,6 +381,20 @@ def effective_labor_rate(line: ScopeLine, ref: Reference) -> Decimal | None:
     return labor.rate if labor is not None else None
 
 
+def stored_cost(line: ScopeLine, ref: Reference) -> LineCost:
+    """What the line's stored figures come to.
+
+    A line saved while its labor task had no company rate holds no labor. If there is a rate
+    now (the task is back in the rates file), the labor is added here, so a scope can't be
+    totalled or submitted without it.
+    """
+    rate = None if line.supply_install else effective_labor_rate(line, ref)
+    if line.labor_rate is None and rate and not line.labor:
+        labor = to_money(rate * line.measured_qty)
+        return LineCost(line.purchase_qty, line.materials, labor, to_money(line.materials + labor))
+    return LineCost(line.purchase_qty, line.materials, line.labor, line.total)
+
+
 def price_line(line: ScopeLine, *, item: InventoryItem | None, ref: Reference) -> LineCost:
     """What ``line`` costs as it is now. ``item`` is its catalog item, if it has one.
 
@@ -488,6 +536,13 @@ def submit_scope(
             raise MissingPrice(f"Add a supply and install price for “{line.description}”.")
         if "labor_rate" in missing:
             raise MissingLaborRate(f"Add a labor rate for “{line.description}” (0 is fine).")
+    _check_floors(s, unit_id, [lines[i] for i in sorted(included)], ref)
+    labor_added = []
+    for line_id in sorted(included - costs.keys()):
+        cost = stored_cost(lines[line_id], ref)
+        if cost.total != lines[line_id].total:
+            costs[line_id] = cost
+            labor_added.append(lines[line_id])
     total = to_money(
         sum((costs[i].total if i in costs else lines[i].total for i in included), Decimal("0"))
     )
@@ -506,6 +561,8 @@ def submit_scope(
     # Everything is valid: write.
     before = _snapshots(lines)
     _write_choices(lines, selection, costs, approved_items, ref)
+    for line in labor_added:
+        line.flags = with_flag(line.flags, FLAG_LABOR_MISSING, False)
     _mark_touched(s, unit_id, lines, before, actor_id=actor_id)
     s.flush()
     budget = unit.budget

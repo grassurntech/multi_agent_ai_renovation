@@ -84,7 +84,7 @@
    them with the ``form`` attribute. #}
 {% for line_id, p in panels.items() %}
 <form id="{{ p.form_id }}" method="post" action="/units/{{ unit.id }}/plan/lines/{{ line_id }}"
-      hx-post="/units/{{ unit.id }}/plan/lines/{{ line_id }}" hx-target="#line-{{ line_id }}" hx-swap="outerHTML"></form>
+      hx-post="/units/{{ unit.id }}/plan/lines/{{ line_id }}" hx-target="#line-{{ line_id }}" hx-swap="outerHTML" hx-include="#choices-seen"></form>
 {% if p.deletable %}<form id="delete-{{ line_id }}" method="post" action="/units/{{ unit.id }}/plan/lines/{{ line_id }}/delete"></form>{% endif %}
 {% endfor %}
 
