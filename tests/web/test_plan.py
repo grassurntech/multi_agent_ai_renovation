@@ -942,3 +942,50 @@ def test_sorting_by_total_orders_the_rows(
     ordered = [same_tier[i] for i in rows if i in same_tier]
     assert ordered == sorted(ordered, reverse=True) and rows[rows.index(trim.id)] == trim.id
     assert "price 9,000.00" in html
+
+
+# --- the budget bar ----------------------------------------------------------------------------
+
+
+def _bar(html: str) -> str:
+    found = re.search(r'<div id="budget-bar".*?</div>', html, re.S)
+    assert found
+    return found.group(0)
+
+
+def test_bar_has_no_style_attribute(client: TestClient, planned: PlannedUnit) -> None:
+    bar = _bar(_plan_html(client, planned))
+
+    assert "style=" not in bar  # the CSP forbids it: the geometry is in SVG attributes
+    assert 'viewBox="0 0 1000 24"' in bar and 'role="img"' in bar
+    label = re.search(r'aria-label="([^"]+)"', bar)
+    assert label and re.fullmatch(
+        r"USD [\d,.]+ included · company limit USD 15,000\.00", label.group(1)
+    )
+    assert f">{label.group(1)}</p>" in bar  # the same words are written out below it
+    assert "is-over" not in bar
+
+
+@pytest.mark.parametrize("query", ["", "?view=list"])
+def test_bar_turns_over_when_the_total_passes_the_budget(
+    client: TestClient, planned: PlannedUnit, query: str
+) -> None:
+    saved = post_form(client, f"/units/{planned.unit_id}/budget", {"budget": "1000"})
+    assert saved.status_code == 303
+
+    bar = _bar(_plan_html(client, planned, query))
+
+    assert 'class="budget is-over"' in bar
+    assert "budget USD 1,000.00" in bar and "Over the budget" in bar
+
+
+def test_a_tick_brings_the_bar_up_to_date(client: TestClient, planned: PlannedUnit) -> None:
+    form = full_form(client, planned)
+
+    resp = _autosave(client, planned, {**form, "include": [planned.lines["paint"]]})
+
+    assert re.search(r'<div id="budget-bar" class="budget" hx-swap-oob="true">', resp.text)
+    unsaved = post_form(
+        client, f"/units/{planned.unit_id}/plan/_total", {"include": [planned.lines["paint"]]}
+    )
+    assert "budget-bar" not in unsaved.text  # pricing alone changes nothing on the page

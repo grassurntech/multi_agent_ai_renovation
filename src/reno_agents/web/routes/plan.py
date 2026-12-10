@@ -72,8 +72,10 @@ from reno_agents.web.plan_cards import (
 from reno_agents.web.plan_view import (
     COOKIE,
     COOKIE_MAX_AGE,
+    BudgetBar,
     LineGroup,
     ViewChoice,
+    budget_bar,
     column_groups,
     cookie_value,
     group_lines,
@@ -435,7 +437,12 @@ def plan_context(
         "is_asset_manager": has_role(user, "asset_manager"),
         "tier_labels": dict(TIERS),
         "tier_totals": {k: money(v) for k, v in total.by_tier.items()},
+        "bar": _bar(total, unit, settings),
     }
+
+
+def _bar(total: PlanTotal, unit: Unit, settings: Settings) -> BudgetBar:
+    return budget_bar(total.by_tier, unit.budget, settings.approval_threshold, settings.currency)
 
 
 def _column_summary(key: str, total: PlanTotal, included: Sequence[bool]) -> dict[str, Any]:
@@ -531,7 +538,8 @@ def plan_total(
         {"total": total, "total_text": money(total.total), "tier_labels": dict(TIERS),
          "tier_totals": {k: money(v) for k, v in total.by_tier.items()}, "saved": saved,
          "choices_seen": choices_digest(lines) if saved else "", "versions": versions,
-         "columns": columns, "group_sums": sums},
+         "columns": columns, "group_sums": sums,
+         "bar": _bar(total, unit, settings) if saved else None},
     )  # fmt: skip
 
 

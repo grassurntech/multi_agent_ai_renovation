@@ -1,0 +1,18 @@
+{# The included total against the unit's budget and the company limit. The geometry is in SVG
+   attributes, because the CSP allows no inline style. Context: bar (BudgetBar); oob when it is
+   part of an htmx answer, which swaps it into the page by its id. #}
+<div id="budget-bar" class="budget{% if bar.over %} is-over{% endif %}"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+  <svg class="budget-bar" viewBox="0 0 1000 24" preserveAspectRatio="none" role="img" aria-label="{{ bar.text }}">
+    <rect class="bar-track" x="0" y="4" width="1000" height="16"/>
+    {% for segment in bar.segments %}<rect class="bar-{{ segment.tier }}" x="{{ segment.x }}" y="4" width="{{ segment.width }}" height="16"/>{% endfor %}
+    {# A mark at the very end is moved in a little, so all of it shows. #}
+    {% if bar.budget_x is not none %}<line class="bar-mark bar-mark-budget" x1="{{ [bar.budget_x, 998] | min }}" x2="{{ [bar.budget_x, 998] | min }}" y1="0" y2="24"/>{% endif %}
+    <line class="bar-mark bar-mark-limit" x1="{{ [bar.limit_x, 998] | min }}" x2="{{ [bar.limit_x, 998] | min }}" y1="0" y2="24"/>
+  </svg>
+  <p class="budget-text">{{ bar.text }}</p>
+  <p class="budget-key muted small">
+    <span class="key bar-high">High</span> <span class="key bar-medium">Medium</span> <span class="key bar-low">Low</span>
+    {% if bar.budget_x is not none %}<span class="key key-budget">Budget</span>{% endif %} <span class="key key-limit">Company limit</span>
+    {% if bar.over %}<strong class="budget-over">{{ "Over the budget or the company limit" if bar.budget_x is not none else "Over the company limit" }}</strong>{% endif %}
+  </p>
+</div>

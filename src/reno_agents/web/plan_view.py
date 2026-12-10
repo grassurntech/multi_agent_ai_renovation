@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from reno_agents.calc.costing import approval_limit
 from reno_agents.media.intake import ROOMS
 from reno_agents.web.plan_cards import TIERS, LineView, money
 
@@ -16,6 +17,8 @@ GROUPS = ("tier", "room")
 SORTS = ("room", "tier", "total", "attention")
 COOKIE = "plan_view"
 COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+
+BAR_WIDTH = 1000  # the budget bar's SVG units
 
 _CHOICES = (("view", VIEWS), ("group", GROUPS), ("sort", SORTS))
 _TIER_RANK = {key: i for i, (key, _) in enumerate(TIERS)}
@@ -125,3 +128,59 @@ def _room_order(name: str) -> tuple[bool, int, str]:
 
 def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "no-room"
+
+
+# --- the budget bar ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BarSegment:
+    tier: str
+    x: int
+    width: int
+
+
+@dataclass(frozen=True)
+class BudgetBar:
+    segments: list[BarSegment]  # High, Medium, Low; a tier with nothing included has none
+    budget_x: int | None  # where the unit's budget falls, if it has one
+    limit_x: int  # where the company limit falls
+    over: bool  # the included total needs the asset manager
+    text: str  # the same figures in words
+
+
+def budget_bar(
+    included_by_tier: Mapping[str, Decimal],
+    budget: Decimal | None,
+    limit: Decimal,
+    currency: str,
+) -> BudgetBar:
+    """The included total, by tier, against the unit's ``budget`` and the company ``limit``.
+
+    The bar's full width is the largest of the three, so all of them fit.
+    """
+    total = sum((included_by_tier.get(key, Decimal("0")) for key, _ in TIERS), Decimal("0"))
+    scale = max(total, limit, budget or Decimal("0")) or Decimal("1")
+
+    def at(amount: Decimal) -> int:
+        return int((amount * BAR_WIDTH / scale).to_integral_value())
+
+    segments = []
+    running = Decimal("0")
+    for key, _ in TIERS:
+        amount = included_by_tier.get(key, Decimal("0"))
+        if amount > 0:
+            # Both ends are rounded from running totals, so the widths add up to the total's.
+            start, running = at(running), running + amount
+            segments.append(BarSegment(key, start, at(running) - start))
+    words = [f"{currency} {money(total)} included"]
+    if budget is not None:
+        words.append(f"budget {currency} {money(budget)}")
+    words.append(f"company limit {currency} {money(limit)}")
+    return BudgetBar(
+        segments=segments,
+        budget_x=None if budget is None else at(budget),
+        limit_x=at(limit),
+        over=total > approval_limit(limit, budget),
+        text=" · ".join(words),
+    )
