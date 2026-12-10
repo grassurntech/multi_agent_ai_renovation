@@ -15,6 +15,7 @@ from plan_support import (
     full_form,
     make_planned_unit,
     page_tokens,
+    panel_fields,
     pin_today,  # noqa: F401  (fixture)
     post_form,
 )
@@ -114,9 +115,10 @@ def test_stale_swap_submit_reverts_other_tabs_swap(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
 ) -> None:
     paint = planned.lines["paint"]
-    tab_a = {**full_form(client, planned), f"swap_{paint}": "PNT-002"}  # what A's page shows
-    tab_b = {**full_form(client, planned), f"swap_{paint}": "PNT-001"}
-    assert "Choices saved" in _total(client, planned, tab_b).text
+    tab_a = full_form(client, planned)  # A's page shows PNT-002
+    swap = panel_fields(factory, paint, sku="PNT-001")
+    saved = post_form(client, f"/units/{planned.unit_id}/plan/lines/{paint}", swap)
+    assert saved.status_code == 303
     resp = post_form(client, f"/units/{planned.unit_id}/plan/submit", tab_a)
     print(resp.status_code, _lines(factory, planned)["paint"])
     assert resp.status_code == 409
@@ -158,40 +160,46 @@ def test_draft_missing_one_seen_field_only_prices(
         CANARY,
         "x" * 100_000,
         "PNT-002\x00",
-        "PNT-011",
+        "NOPE-1",
     ],
 )
-def test_draft_with_hostile_swap_saves_nothing(
+def test_a_hostile_item_saves_nothing(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, bad: str
 ) -> None:
-    form = {**full_form(client, planned), f"swap_{planned.lines['paint']}": bad, "include": []}
+    paint = planned.lines["paint"]
     before = _lines(factory, planned)
-    resp = _total(client, planned, form)
-    assert resp.status_code == 200
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/lines/{paint}",
+        panel_fields(factory, paint, sku=bad),
+    )
+    assert resp.status_code == 422, resp.text[:200]
     assert "<script>CANARY" not in resp.text
-    assert "Choices saved" not in resp.text
+    assert "x" * 1_001 not in resp.text  # what was typed is not echoed at any length
     assert _lines(factory, planned) == before
 
 
 @pytest.mark.parametrize(
     "bad",
-    ["-0", "1e9", "NaN", "Infinity", "100000000.01", "999999999999", "1,000", "12.", ".5",
+    ["-0", "1e9", "NaN", "Infinity", "100000000.01", "999999999999", "12.", "1.234",
      "١٢", "5" * 5000, "1_000"],
 )  # fmt: skip
-@pytest.mark.parametrize("included", [True, False])
-def test_draft_with_hostile_estimate_saves_nothing_and_never_500s(
+@pytest.mark.parametrize("included", ["yes", "no"])
+def test_a_hostile_estimate_saves_nothing_and_never_500s(
     client: TestClient,
     factory: sessionmaker[Session],
     planned: PlannedUnit,
     bad: str,
-    included: bool,
+    included: str,
 ) -> None:
-    include = [planned.lines["paint"]] + ([planned.lines["odd"]] if included else [])
-    form = {**full_form(client, planned, odd_estimate=bad), "include": include}
+    odd = planned.lines["odd"]
     before = _lines(factory, planned)
-    resp = _total(client, planned, form)
-    assert resp.status_code == 200, resp.text[:200]
-    assert "Choices saved" not in resp.text
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/lines/{odd}",
+        panel_fields(factory, odd, estimate=bad, included=included),
+    )
+    assert resp.status_code == 422, resp.text[:200]
     assert _lines(factory, planned) == before
 
 
@@ -284,7 +292,7 @@ def test_total_fragment_escapes_model_text(
         ln.description = CANARY
         ln.room = "<img src=x>"
         s.commit()
-    for odd in ("", "abc"):
+    for odd in ("", "500"):
         resp = _total(client, planned, full_form(client, planned, odd_estimate=odd))
         assert resp.status_code == 200
         assert "<script>CANARY" not in resp.text and "<img src=x>" not in resp.text

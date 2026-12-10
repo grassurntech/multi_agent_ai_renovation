@@ -11,6 +11,7 @@ from plan_support import (
     PlannedUnit,
     full_form,
     make_planned_unit,
+    panel_fields,
     pin_today,  # noqa: F401  (fixture)
     post_form,
 )
@@ -91,34 +92,30 @@ def test_draft_saves_in_sequence_with_the_token_each_save_hands_back(
     import re
 
     form = full_form(client, planned)
-    paint, odd = planned.lines["paint"], planned.lines["odd"]
-    for sku, estimate in (("PNT-003", "0"), ("PNT-002", ""), ("PNT-001", "100000000")):
-        form[f"swap_{paint}"] = sku
-        form[f"estimate_{odd}"] = estimate
+    for names in (("paint", "odd"), ("trim",), ("paint", "trim", "dish", "floor", "odd")):
+        form["include"] = [planned.lines[n] for n in names]
         resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
         assert resp.status_code == 200
-        token = re.search(r'name="choices_seen" value="([0-9a-f]{16})"', resp.text)
+        token = re.search(r'name="choices_seen" value="([0-9a-f.]{33})"', resp.text)
         assert token, resp.text
         form["choices_seen"] = token.group(1)
         lines = _lines(factory, planned)
-        assert lines["paint"].primary_sku == sku
-        assert lines["odd"].pm_estimate == (Decimal(estimate) if estimate else None)
+        assert {n for n, ln in lines.items() if ln.included} == set(names)
 
 
-@pytest.mark.parametrize("estimate", ["100000000.01", "1e3", "NaN", "1,000", "١٢", "-0"])
+@pytest.mark.parametrize("estimate", ["100000000.01", "1e3", "NaN", "12.", "١٢", "-0"])
 def test_out_of_range_or_odd_estimates_save_nothing(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit, estimate: str
 ) -> None:
-    before = {
-        n: (ln.included, ln.pm_estimate, ln.total) for n, ln in _lines(factory, planned).items()
-    }
-    form = {**full_form(client, planned, odd_estimate=estimate), "include": [planned.lines["odd"]]}
-    resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
-    assert resp.status_code == 200 and 'class="alert alert-error"' in resp.text
-    after = {
-        n: (ln.included, ln.pm_estimate, ln.total) for n, ln in _lines(factory, planned).items()
-    }
-    assert after == before
+    before = _stored(factory, planned)
+    odd = planned.lines["odd"]
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/plan/lines/{odd}",
+        panel_fields(factory, odd, estimate=estimate),
+    )
+    assert resp.status_code == 422 and "Enter an amount" in resp.text
+    assert _stored(factory, planned) == before
 
 
 def test_draft_with_a_matching_but_unplanned_stage_writes_nothing(
@@ -131,17 +128,21 @@ def test_draft_with_a_matching_but_unplanned_stage_writes_nothing(
         unit.stage = "assessed"
         s.commit()
     form["stage_seen"] = "assessed"  # forged: matches, but this stage takes no scope
+    form["include"] = []
+    before = _stored(factory, planned)
     resp = post_form(client, f"/units/{planned.unit_id}/plan/_total", form)
     assert resp.status_code == 409
-    assert _lines(factory, planned)["odd"].pm_estimate is None
+    assert _stored(factory, planned) == before
 
 
 def test_draft_without_a_csrf_token_writes_nothing(
     client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
 ) -> None:
-    resp = client.post(f"/units/{planned.unit_id}/plan/_total", data=full_form(client, planned))
+    form = {**full_form(client, planned), "include": []}
+    before = _stored(factory, planned)
+    resp = client.post(f"/units/{planned.unit_id}/plan/_total", data=form)
     assert resp.status_code == 403
-    assert _lines(factory, planned)["odd"].pm_estimate is None
+    assert _stored(factory, planned) == before
 
 
 @pytest.mark.parametrize(

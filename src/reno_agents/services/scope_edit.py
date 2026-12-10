@@ -29,7 +29,7 @@ from reno_agents.calc.costing import (
 )
 from reno_agents.calc.money import to_money
 from reno_agents.db.base import utcnow
-from reno_agents.db.models import Activity, Approval, Issue, ScopeLine
+from reno_agents.db.models import Activity, Approval, Issue, ScopeLine, Unit
 from reno_agents.domain.enums import Stage, Tier
 from reno_agents.domain.tiers import apply_floor
 from reno_agents.inventory.catalog import FALLBACKS_WANTED
@@ -120,20 +120,31 @@ def editor_role(s: Session, unit_id: str, actor_id: str) -> Role:
     The unit row is locked and re-read, so an edit and a submit or a decision cannot overtake
     each other.
     """
-    unit = lock_unit(s, unit_id)
+    role = editing_as(s, lock_unit(s, unit_id), actor_id)
+    if role is None:
+        raise PermissionError("you can't edit this scope now")
+    return role
+
+
+def editing_as(s: Session, unit: Unit, actor_id: str) -> Role | None:
+    """As whom the actor may edit ``unit``'s scope, as read (no lock); ``None`` if they may not.
+
+    The unit's PM while it is ``planned``; an asset manager while it is
+    ``awaiting_am_approval``, unless they asked for the pending approval themselves.
+    """
     stage = Stage(unit.stage)
     if stage is Stage.PLANNED:
         if active_user_with_role(s, actor_id, PM_ROLE) and unit.pm_user_id == actor_id:
             return "pm"
     elif stage is Stage.AWAITING_AM_APPROVAL:
-        approval = pending_scope_approval(s, unit_id)
+        approval = pending_scope_approval(s, unit.id)
         if (
             active_user_with_role(s, actor_id, AM_ROLE)
             and approval is not None
             and approval.requested_by != actor_id
         ):
             return "asset_manager"
-    raise PermissionError("you can't edit this scope now")
+    return None
 
 
 def edit_line(

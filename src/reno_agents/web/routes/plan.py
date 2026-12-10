@@ -1,20 +1,22 @@
 """The plan page: the Planner's tiers side by side, the PM's selection and its submission.
 
 ``GET /units/{id}/plan`` shows the proposed lines in High / Medium / Low columns. The unit's PM
-can include or drop each line, swap its item for a fallback and type an estimate for lines that
-need procurement. ``POST …/_total`` recomputes the total in code (HTMX) and saves those choices
-on the proposed lines (``save_scope_draft``), and ``POST …/submit`` calls ``submit_scope``.
+includes or drops each line; every other field is edited in the line's panel (``plan_edit``).
+``POST …/_total`` recomputes the total in code (HTMX) and saves the checkboxes on the proposed
+lines (``save_scope_draft``), and ``POST …/submit`` calls ``submit_scope``.
 
-Two people on one unit (Review Focus 2): the form carries ``stage_seen`` and ``lines_seen`` (a
-digest of the proposed line ids). If either differs when it comes back (the scope was already
-submitted, the Planner ran again), the answer is a 409 "this unit changed, reload" and nothing is
-written. The service stays authoritative for the rules: only the unit's PM submits, every price is
-computed there, and an invalid selection is refused before any write.
+Two people on one unit (Review Focus 2): the form carries ``stage_seen``, ``lines_seen`` (a
+digest of the proposed line ids) and ``choices_seen`` (a digest of what is stored on them). If
+the plan or the stored lines differ when it comes back (the scope was already submitted, the
+Planner ran again, someone edited a line), the answer is a 409 "this unit changed, reload" and
+nothing is written. The service stays authoritative for the rules: only the unit's PM submits,
+every price is computed there, and an invalid selection is refused before any write.
 """
 
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+import json
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -26,44 +28,54 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.calc.costing import MissingEstimate, MissingLaborRate, MissingPrice, line_cost
+from reno_agents.calc.costing import (
+    MissingEstimate,
+    MissingLaborRate,
+    MissingPrice,
+    line_cost_at_rate,
+)
 from reno_agents.calc.money import to_money
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, Unit, User
 from reno_agents.domain.enums import Stage
-from reno_agents.inventory.schema import InventoryItem
 from reno_agents.reference import Reference
 from reno_agents.services.access import is_pm
 from reno_agents.services.planning import (
     ScopeSelection,
     clean_text,
+    effective_labor_rate,
     lock_unit,
+    missing_pricing,
     save_scope_draft,
+    snapshot,
     submit_scope,
 )
 from reno_agents.services.reference_admin import active_reference
+from reno_agents.services.scope_edit import editing_as, line_version
 from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, has_role, require_roles, unit_for
 from reno_agents.web.errors import error_response
-from reno_agents.web.forms import parse_money
+from reno_agents.web.plan_cards import (
+    TIERS,
+    FailedEdit,
+    items_today,
+    line_view,
+    money,
+    panel_choices,
+    panel_view,
+    short_name,
+)
 from reno_agents.web.templating import render
 
 router = APIRouter()
 
 STALE_MESSAGE = "This unit changed since you opened this page. Reload to see the latest plan."
-TIERS = (("high", "High"), ("medium", "Medium"), ("low", "Low"))
-FLAG_LABELS = {
-    "unit_mismatch": "Unit differs from the item or labor rate",
-    "labor_rate_missing": "No labor rate",
-    "fallback_shortfall": "Fewer than two fallbacks",
-    "not_planned_by_agent": "The Planner left this issue out",
-    "qty_differs_from_issue": "Quantity differs from the issue",
-    "lines_capped": "Extra lines for this issue were dropped",
-    "estimate_changed": "Linked item costs more or less than the estimate",
-    "item_not_in_inventory": "Item is no longer in the inventory",
-    "issue_removed": "Its issue was removed",
-}
 _ZERO = Decimal("0")
+_NEEDS = {
+    "si_price": "supply and install price",
+    "estimate": "materials estimate",
+    "labor_rate": "labor rate",
+}
 
 
 # --- helpers shared with the other task-10 modules ---------------------------------------------
@@ -80,40 +92,38 @@ def lines_digest(line_ids: Iterable[str], latest_approval: str = "") -> str:
 
 
 def choices_digest(lines: Iterable[ScopeLine]) -> str:
-    """A short fingerprint of the choices stored on the proposed lines.
+    """A fingerprint of what is stored on the proposed lines, as ``<terms>.<choices>``.
 
-    It changes when another tab, or another PM, saves a draft, so a page that is behind can't
-    write its older choices over theirs.
+    ``terms`` is everything about the lines but whether they're included (a panel edit changes
+    it); ``choices`` is which are included (the page's own checkboxes). Either changes when
+    another tab, or another person, saves, so a page that is behind can't write over theirs.
     """
-    rows = sorted(
-        "|".join(
-            (
-                line.id,
-                "in" if line.included else "out",
-                line.primary_sku or "",
-                "" if line.pm_estimate is None else str(to_money(line.pm_estimate)),
-            )
-        )
-        for line in lines
-    )
-    return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
+    rows = sorted(lines, key=lambda line: line.id)
+    choices = "\n".join(f"{line.id}|{'in' if line.included else 'out'}" for line in rows)
+    return f"{_terms_digest(rows)}.{_digest(choices)}"
 
 
-def _already_stored(lines: Iterable[ScopeLine], selection: ScopeSelection) -> bool:
-    """Whether the proposed lines already hold exactly what ``selection`` chooses.
+def _terms_digest(lines: Sequence[ScopeLine]) -> str:
+    terms = []
+    for line in sorted(lines, key=lambda line: line.id):
+        fields = snapshot(line)
+        del fields["included"]
+        terms.append(f"{line.id}|{json.dumps(fields, sort_keys=True)}")
+    return _digest("\n".join(terms))
 
-    ``selection`` is read against ``lines`` (``selection_from_form``), so it only names a swap
-    for a line whose stored item differs.
-    """
-    for line in lines:
-        if line.included != (line.id in selection.included_line_ids) or line.id in selection.swaps:
-            return False
-        estimate = selection.estimates.get(line.id)
-        if line.procurement_needed and line.pm_estimate != (
-            None if estimate is None else to_money(estimate)
-        ):
-            return False
-    return True
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _already_stored(
+    lines: Sequence[ScopeLine], selection: ScopeSelection, choices_seen: str
+) -> bool:
+    """Whether the page that is behind is behind only on its own checkboxes: it saw the lines
+    as they are, and what it submits is what is stored (its own save may not have answered)."""
+    if choices_seen.split(".")[0] != _terms_digest(lines):
+        return False
+    return all(line.included == (line.id in selection.included_line_ids) for line in lines)
 
 
 def form_data(request: Request) -> FormData:
@@ -154,22 +164,13 @@ def proposed(lines: Iterable[ScopeLine]) -> list[ScopeLine]:
 
 
 def selection_from_form(form: FormData, lines: Sequence[ScopeLine]) -> ScopeSelection:
-    """The PM's choice from the posted form: ``include``, ``swap_<id>`` and ``estimate_<id>``.
+    """The PM's choice from the posted form: which lines are included (``include``).
 
+    Everything else about a line is edited in its panel, so the estimates are the stored ones.
     Ids in ``include`` that aren't this unit's lines are passed on and refused by the service.
-    Raises ``ValueError`` (lines as 422) for an estimate that isn't a plain amount.
     """
     include = frozenset(v for v in form.getlist("include") if isinstance(v, str))
-    swaps: dict[str, str] = {}
-    estimates: dict[str, Decimal] = {}
-    for line in lines:
-        sku = _text(form, f"swap_{line.id}").strip()
-        if sku and sku != line.primary_sku:
-            swaps[line.id] = sku
-        raw = _text(form, f"estimate_{line.id}")
-        if line.procurement_needed and raw.strip():
-            estimates[line.id] = parse_money(raw, field=f"estimate for {_short(line)}")
-    return ScopeSelection(include, swaps, estimates)
+    return ScopeSelection(include, {}, selection_from_rows(lines).estimates)
 
 
 def selection_from_rows(lines: Sequence[ScopeLine]) -> ScopeSelection:
@@ -185,10 +186,6 @@ def selection_from_rows(lines: Sequence[ScopeLine]) -> ScopeSelection:
     )
 
 
-def _short(line: ScopeLine) -> str:
-    return clean_text(f"{line.room or 'Other'}: {line.description}")[:50]
-
-
 # --- the live total ----------------------------------------------------------------------------
 
 
@@ -197,12 +194,13 @@ class PlanTotal:
     total: Decimal
     by_tier: dict[str, Decimal]
     included: int
-    missing: int  # included procurement lines with no estimate yet
+    missing: int  # included lines that still need a price, estimate or labor rate
     needs_asset_manager: bool
     threshold: Decimal
     currency: str
     error: str | None = None
-    missing_lines: tuple[tuple[str, str], ...] = ()  # (line id, name) of each, in page order
+    # (line id, name, what it needs) of each, in page order
+    missing_lines: tuple[tuple[str, str, str], ...] = ()
 
 
 def price_selection(
@@ -213,44 +211,48 @@ def price_selection(
     today: date,
     settings: Settings,
 ) -> PlanTotal:
-    """What ``submit_scope`` would total for ``selection``, using the same ``line_cost``.
+    """What ``submit_scope`` would total for ``selection``, priced the same way.
 
     Nothing is stored. Ids that aren't in ``lines`` are ignored. A swap that isn't one of the
     line's options, or an item no longer approved, raises ``ValueError``.
     """
-    items: Mapping[str, InventoryItem] = {i.sku: i for i in ref.catalog.active(today)}
+    items = items_today(ref, today)
     by_tier = {key: _ZERO for key, _ in TIERS}
     total = _ZERO
     included = 0
-    unpriced: list[ScopeLine] = []
+    unpriced: list[tuple[ScopeLine, list[str]]] = []
     for line in lines:
-        labor = ref.labor.get(line.task_code) if line.task_code else None
         sku = selection.swaps.get(line.id)
         if sku is not None:  # checked for every line, as submit_scope does, included or not
             options = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
             if sku not in options or sku not in items:
                 raise ValueError(
-                    f"{clean_text(sku)[:40]} is not an available item for {_short(line)}"
+                    f"{clean_text(sku)[:40]} is not an available item for {short_name(line)}"
                 )
         if line.id not in selection.included_line_ids:
             continue
         included += 1
         amount = line.total
+        needs = missing_pricing(line, ref)
+        rate = effective_labor_rate(line, ref)
         if sku is not None:
-            amount = line_cost(line.measured_qty, items[sku], labor).total
-        elif line.id in selection.estimates:
-            amount = line_cost(
-                line.measured_qty, None, labor, estimate=selection.estimates[line.id]
-            ).total
-        elif line.procurement_needed:
-            unpriced.append(line)
+            amount = line_cost_at_rate(line.measured_qty, items[sku], rate).total
+        elif line.procurement_needed and line.id in selection.estimates:
+            estimate = selection.estimates[line.id]
+            amount = line_cost_at_rate(line.measured_qty, None, rate, estimate=estimate).total
+            needs = [name for name in needs if name != "estimate"]
+        elif line.procurement_needed and not line.supply_install:
+            if "estimate" not in needs:
+                needs = ["estimate", *needs]
             amount = line.labor  # a blanked estimate no longer counts, even if one is stored
+        if needs:
+            unpriced.append((line, needs))
         total += amount
         if line.tier in by_tier:
             by_tier[line.tier] += amount
     total = to_money(total)
     column = {key: i for i, (key, _) in enumerate(TIERS)}
-    unpriced.sort(key=lambda line: column.get(line.tier, len(column)))  # stable: oldest first
+    unpriced.sort(key=lambda found: column.get(found[0].tier, len(column)))  # stable
     missing = len(unpriced)
     return PlanTotal(
         total=total,
@@ -260,7 +262,10 @@ def price_selection(
         needs_asset_manager=total > settings.approval_threshold,
         threshold=settings.approval_threshold,
         currency=settings.currency,
-        missing_lines=tuple((line.id, _short(line)) for line in unpriced),
+        missing_lines=tuple(
+            (line.id, short_name(line), ", ".join(_NEEDS[name] for name in needs))
+            for line, needs in unpriced
+        ),
         error=(
             "Include at least one line."
             if included == 0
@@ -279,78 +284,6 @@ def _total_error(message: str, settings: Settings) -> PlanTotal:
 # --- the page ----------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class OptionView:
-    sku: str
-    label: str
-    selected: bool
-    disabled: bool
-
-
-@dataclass(frozen=True)
-class LineView:
-    id: str
-    room: str
-    description: str
-    tier: str
-    quantity: str
-    included: bool
-    procurement_needed: bool
-    procurement_note: str
-    estimate: str
-    options: list[OptionView]
-    item: str  # the primary item, for the read-only view
-    materials: str
-    labor: str
-    total: str
-    flags: list[str] = field(default_factory=list)
-
-
-def _money(amount: Decimal) -> str:
-    return f"{amount:,.2f}"
-
-
-def _qty(line: ScopeLine) -> str:
-    qty = format(line.measured_qty.normalize(), "f")
-    return f"{qty} {line.qty_unit}".replace("_", " ")
-
-
-def _item_label(sku: str, items: Mapping[str, InventoryItem]) -> str:
-    item = items.get(sku)
-    if item is None:
-        return f"{sku} (no longer approved)"
-    days = f"{item.lead_time_days} day" + ("" if item.lead_time_days == 1 else "s")
-    return (
-        f"{sku} · {item.grade.value} · {days} lead · "
-        f"{_money(item.unit_cost)} per {item.unit} · {item.item_name}"
-    )
-
-
-def line_view(line: ScopeLine, items: Mapping[str, InventoryItem], *, editable: bool) -> LineView:
-    skus = [line.primary_sku, *line.fallback_skus] if line.primary_sku else []
-    options = [
-        OptionView(sku, _item_label(sku, items), sku == line.primary_sku, sku not in items)
-        for sku in skus
-    ]
-    return LineView(
-        id=line.id,
-        room=line.room or "Other",
-        description=line.description,
-        tier=line.tier,
-        quantity=_qty(line),
-        included=line.included,
-        procurement_needed=line.procurement_needed,
-        procurement_note=line.procurement_note or "",
-        estimate=_money(line.pm_estimate).replace(",", "") if line.pm_estimate is not None else "",
-        options=options if editable else [],
-        item=_item_label(line.primary_sku, items) if line.primary_sku else "",
-        materials=_money(line.materials),
-        labor=_money(line.labor),
-        total=_money(line.total),
-        flags=[FLAG_LABELS.get(f, clean_text(str(f))) for f in line.flags],
-    )
-
-
 def _approval_note(s: Session, unit_id: str) -> Approval | None:
     rows = s.scalars(select(Approval).where(Approval.unit_id == unit_id, Approval.kind == "scope"))
     return max(rows, key=lambda a: (a.created_at, a.id), default=None)
@@ -363,59 +296,96 @@ def plan_page(
     user: User = Depends(require_roles("pm", "asset_manager", "admin")),
     s: Session = DB,
 ) -> Response:
-    unit = unit_for(unit_id, user, s)
+    return render_plan(request, s, unit_for(unit_id, user, s), user)
+
+
+def render_plan(
+    request: Request,
+    s: Session,
+    unit: Unit,
+    user: User,
+    *,
+    failed: FailedEdit | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The whole plan page; ``failed`` reopens the panel whose save was refused."""
+    context = plan_context(request, s, unit, user, failed=failed)
+    return render(request, "plan/plan.html", context, status_code=status_code)
+
+
+def plan_context(
+    request: Request, s: Session, unit: Unit, user: User, *, failed: FailedEdit | None = None
+) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
     ref = active_reference(s, settings)
     today = local_today(settings)
-    items = {i.sku: i for i in ref.catalog.active(today)}
+    items = items_today(ref, today)
     lines = scope_lines(s, unit.id)
     stage = Stage(unit.stage)
     editable = stage is Stage.PLANNED and is_pm(unit, user)
     editable_lines = proposed(lines)
+    # As whom this person may edit lines now; the routes and the service check it again.
+    role = editing_as(s, unit, user.id)
 
     total = price_selection(lines, selection_from_rows(lines), ref, today=today, settings=settings)
     columns = []
+    views = {line.id: line_view(line, items, ref) for line in lines}
     for key, label in TIERS:
-        in_tier = [line_view(ln, items, editable=editable) for ln in lines if ln.tier == key]
+        in_tier = [views[ln.id] for ln in lines if ln.tier == key]
         columns.append(
             {
                 "key": key,
                 "label": label,
                 "lines": in_tier,
                 "included": sum(1 for v in in_tier if v.included),
-                "subtotal": _money(total.by_tier[key]),
+                "subtotal": money(total.by_tier[key]),
             }
         )
+    panels = {}
+    add_panel = choices = None
+    if role is not None:
+        for line in editable_lines:
+            panels[line.id] = panel_view(
+                s, line, items=items, ref=ref, settings=settings, role=role, failed=failed
+            )
+        add_panel = panel_view(
+            s, None, items=items, ref=ref, settings=settings, role=role, failed=failed
+        )
+        choices = panel_choices(s, unit.id, items, ref)
     approval = _approval_note(s, unit.id)
     pos = (
         s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == unit.id)).all()
         if stage in (Stage.APPROVED, Stage.IN_PROGRESS, Stage.COMPLETE, Stage.QA_REVIEW)
         else []
     )
-    context: dict[str, Any] = {
+    return {
         "unit": {"id": unit.id, "code": unit.code, "label": unit.label, "stage": unit.stage},
         "stage": stage.value,
         "has_lines": bool(lines),
         "columns": columns,
+        "line_views": views,
         "editable": editable,
+        "panels": panels,
+        "add_panel": add_panel,
+        "choices": choices,
+        "currency": settings.currency,
         "stage_seen": unit.stage,
         "lines_seen": lines_digest(
             (line.id for line in editable_lines), approval.id if approval else ""
         ),
         "choices_seen": choices_digest(editable_lines),
         "total": total,
-        "total_text": _money(total.total),
+        "total_text": money(total.total),
         "saved": False,
         "approval": _approval_view(approval),
         "pos": [
-            {"id": po.id, "supplier": po.supplier, "status": po.status, "total": _money(po.total)}
+            {"id": po.id, "supplier": po.supplier, "status": po.status, "total": money(po.total)}
             for po in sorted(pos, key=lambda p: (p.supplier, p.id))
         ],
         "is_asset_manager": has_role(user, "asset_manager"),
         "tier_labels": dict(TIERS),
-        "tier_totals": {k: _money(v) for k, v in total.by_tier.items()},
+        "tier_totals": {k: money(v) for k, v in total.by_tier.items()},
     }
-    return render(request, "plan/plan.html", context)
 
 
 def _approval_view(approval: Approval | None) -> dict[str, Any] | None:
@@ -424,7 +394,7 @@ def _approval_view(approval: Approval | None) -> dict[str, Any] | None:
     return {
         "decision": approval.decision,
         "note": approval.note or "",
-        "total": _money(approval.total),
+        "total": money(approval.total),
         "decided": approval.decided_at.date().isoformat() if approval.decided_at else "",
     }
 
@@ -443,9 +413,10 @@ def plan_total(
 
     A form that carries ``stage_seen``, ``lines_seen`` and ``choices_seen`` (the plan page's
     does) also saves the PM's choices, so they survive leaving the page. Nothing is saved when
-    the plan or the saved choices changed since the page last saw them (409), or when the form
-    doesn't validate (the fragment says why). A save hands the page the next ``choices_seen``.
-    Without those three fields this only prices.
+    the plan or the stored lines changed since the page last saw them (409), or when the form
+    doesn't validate (the fragment says why). A save hands the page the next ``choices_seen``,
+    and the next ``line_seen`` for the panel of each line it changed. Without those three fields
+    this only prices.
     """
     unit = unit_for(unit_id, user, s)
     form = form_data(request)
@@ -463,22 +434,29 @@ def plan_total(
     ref = active_reference(s, settings)
     today = local_today(settings)
     saved = False
+    versions: list[tuple[str, str, bool]] = []  # (line id, its new version, deletable)
     try:
         selection = selection_from_form(form, lines)
         if saving:
             _refuse_unknown_lines(selection, lines)
         total = price_selection(lines, selection, ref, today=today, settings=settings)
         if saving:
+            before = {line.id: line_version(line) for line in lines}
             save_scope_draft(s, unit.id, selection, actor_id=user.id, ref=ref, today=today)
             saved = True
+            versions = [
+                (line.id, line_version(line), line.source == "manual")
+                for line in lines
+                if line_version(line) != before[line.id]
+            ]
     except (ValueError, MissingEstimate, MissingPrice, MissingLaborRate) as exc:
         total = _total_error(str(exc), settings)
     return render(
         request,
         "plan/_total.html",
-        {"total": total, "total_text": _money(total.total), "tier_labels": dict(TIERS),
-         "tier_totals": {k: _money(v) for k, v in total.by_tier.items()}, "saved": saved,
-         "choices_seen": choices_digest(lines) if saved else ""},
+        {"total": total, "total_text": money(total.total), "tier_labels": dict(TIERS),
+         "tier_totals": {k: money(v) for k, v in total.by_tier.items()}, "saved": saved,
+         "choices_seen": choices_digest(lines) if saved else "", "versions": versions},
     )  # fmt: skip
 
 
@@ -509,9 +487,9 @@ def plan_submit(
 ) -> Response:
     """Submit the form's selection as the unit's scope.
 
-    409, with nothing written, when the plan changed since the page was loaded, or when the
-    saved choices did and the form doesn't match them: a page that is behind can't submit over
-    newer choices. A form that matches them goes through (its own save may not have answered).
+    409, with nothing written, when the plan or a line changed since the page was loaded: a page
+    that is behind can't submit over newer values. A page that is behind only on its own
+    checkboxes, and matches what is stored, goes through (its save may not have answered).
     """
     unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
@@ -522,25 +500,36 @@ def plan_submit(
     settings: Settings = request.app.state.settings
     selection = selection_from_form(form_data(request), lines)
     _refuse_unknown_lines(selection, lines)
-    if choices_seen != choices_digest(lines) and not _already_stored(lines, selection):
+    if choices_seen != choices_digest(lines) and not _already_stored(
+        lines, selection, choices_seen
+    ):
         return error_response(request, 409, STALE_MESSAGE)
-    missing = [
-        line
-        for line in lines
-        if line.id in selection.included_line_ids
-        and line.procurement_needed
-        and line.id not in selection.estimates
-    ]
-    if missing:  # the service refuses this too, but by line id; say which line, plainly
-        more = f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""
-        raise MissingEstimate(f"Add a materials estimate for {_short(missing[0])}{more}")
+    ref = active_reference(s, settings)
+    _require_priced(lines, selection, ref)
     submit_scope(
         s,
         unit.id,
         selection,
         actor_id=user.id,
         settings=settings,
-        ref=active_reference(s, settings),
+        ref=ref,
         today=local_today(settings),
     )
     return RedirectResponse(f"/units/{unit.id}/plan", status_code=303)
+
+
+def _require_priced(lines: Sequence[ScopeLine], selection: ScopeSelection, ref: Reference) -> None:
+    """The service refuses an unpriced line too; this says which one, plainly, and how many."""
+    for name, error, text in (
+        ("estimate", MissingEstimate, "Add a materials estimate for"),
+        ("si_price", MissingPrice, "Add the supply and install price for"),
+        ("labor_rate", MissingLaborRate, "Add a labor rate (0 is fine) for"),
+    ):
+        missing = [
+            line
+            for line in lines
+            if line.id in selection.included_line_ids and name in missing_pricing(line, ref)
+        ]
+        if missing:
+            more = f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""
+            raise error(f"{text} {short_name(missing[0])}{more}")

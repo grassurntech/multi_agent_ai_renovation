@@ -51,6 +51,20 @@
   font-size: var(--text-small);
   font-weight: 600;
 }
+/* The same mark for a line that lacks a supply-and-install price or a labor rate, and for one
+   without the page's checkbox (the asset manager's view). Unticking the line clears it. */
+.plan-line.needs-price:not(:has(input[name="include"]:not(:checked))) {
+  outline: 2px solid var(--danger);
+  outline-offset: -1px;
+}
+.plan-line.needs-price:not(:has(input[name="include"]:not(:checked)))::after {
+  content: "Needs a price";
+  display: block;
+  margin-top: var(--space-3);
+  color: var(--danger);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
 .plan-line-top {
   display: flex;
   align-items: center;
@@ -65,6 +79,31 @@
 
 .check-row { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; }
 .check-row input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--teal-dark); }
+
+/* The edit panel: a disclosure on each line, and "Add line" under the columns. */
+.line-edit { margin-top: var(--space-3); }
+.line-edit > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--teal-dark);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.line-edit-body { padding-top: var(--space-3); border-top: 1px solid var(--gray-200); }
+.line-edit .input, .line-edit select { width: 100%; min-width: 0; }
+.line-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.line-edit-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.line-planner { margin: var(--space-1) 0 0; }
+.line-history { margin-top: var(--space-4); font-size: var(--text-small); }
+.line-history h4 { margin: 0 0 var(--space-2); font-size: var(--text-small); }
+.line-history ul { margin: 0; padding-left: var(--space-4); }
+/* Only the fields of the chosen way of buying. Without :has both sets show, and the server
+   ignores the other one. */
+.line-edit:has(.supply-select option[value="supply_install"]:checked) .only-install { display: none; }
+.line-edit:not(:has(.supply-select option[value="supply_install"]:checked)) .only-supply-install { display: none; }
+.plan-add { margin-top: var(--space-5); max-width: 420px; }
 
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
 .plan-summary {

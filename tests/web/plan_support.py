@@ -24,6 +24,7 @@ from reno_agents.domain.enums import Event, Severity, Stage, Tier
 from reno_agents.reference import Reference, load_reference
 from reno_agents.services.coordination import ChangeLine, sign_po, submit_change_request
 from reno_agents.services.planning import ScopeSelection, submit_scope
+from reno_agents.services.scope_edit import line_version
 from reno_agents.services.units import apply_event
 
 REPO = Path(__file__).resolve().parents[2]
@@ -229,20 +230,59 @@ def full_form(
 ) -> dict[str, object]:
     """The form a PM submits for the default selection (every line but ``spare``).
 
-    Read from the page as it is now, so it carries valid ``stage_seen`` and ``lines_seen``.
+    The estimate for ``odd`` is stored first, as saving it in the line's panel does ("" clears
+    it). The page is then read as it is, so the form carries valid stale-check fields.
     """
+    store_estimate(client.app.state.factory, planned.lines["odd"], odd_estimate)  # type: ignore[attr-defined]
     names = ["paint", "trim", "dish", "floor", "odd"]
     return {
         **page_tokens(client, planned.unit_id),
         "include": [planned.lines[n] for n in names],
-        f"estimate_{planned.lines['odd']}": odd_estimate,
+    }
+
+
+def store_estimate(factory: sessionmaker[Session], line_id: str, amount: str) -> None:
+    """Put a materials estimate on a proposed line that needs procurement."""
+    value = Decimal(amount) if amount else None
+    with factory() as s:
+        line = s.get(ScopeLine, line_id)
+        if line is None or line.status != "proposed" or line.pm_estimate == value:
+            return
+        line.pm_estimate = value
+        line.materials = line.total = value or Decimal("0")
+        s.commit()
+
+
+def panel_fields(factory: sessionmaker[Session], line_id: str, **over: str) -> dict[str, str]:
+    """What the edit panel of this line posts when nothing but ``over`` is changed."""
+    with factory() as s:
+        line = s.get(ScopeLine, line_id)
+        assert line is not None
+
+    def amount(value: Decimal | None) -> str:
+        return "" if value is None else f"{value:.2f}"
+
+    return {
+        "line_seen": line_version(line),
+        "description": line.description,
+        "room": line.room or "Other",
+        "tier": line.tier,
+        "task_code": line.task_code or "",
+        "quantity": format(line.measured_qty.normalize(), "f"),
+        "qty_unit": line.qty_unit,
+        "supply": "supply_install" if line.supply_install else "install",
+        "sku": line.primary_sku or "",
+        "estimate": amount(line.pm_estimate),
+        "labor_rate": amount(line.labor_rate),
+        "si_price": amount(line.si_price),
+        **over,
     }
 
 
 @pytest.fixture
 def pin_today(monkeypatch: pytest.MonkeyPatch) -> date:
-    """Pin "today" in the three route modules, so the sample catalog is always in date."""
-    for module in ("plan", "approvals", "pos"):
+    """Pin "today" in the plan's route modules, so the sample catalog is always in date."""
+    for module in ("plan", "plan_edit", "approvals", "pos"):
         monkeypatch.setattr(
             f"reno_agents.web.routes.{module}.local_today", lambda settings: TODAY, raising=True
         )

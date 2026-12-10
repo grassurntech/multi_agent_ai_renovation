@@ -1,0 +1,7 @@
+{# The answer to a saved edit: the line's card, and out-of-band the total and the page's new
+   fingerprint of the stored lines, so its next checkbox save isn't refused as out of date. #}
+{% include "plan/_line.html" %}
+<div id="plan-total" hx-swap-oob="innerHTML">
+{% include "plan/_total.html" %}
+</div>
+<input type="hidden" name="choices_seen" value="{{ choices_seen }}" id="choices-seen" autocomplete="off" hx-swap-oob="true">
