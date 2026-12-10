@@ -88,4 +88,4 @@ def test_0007_downgrade_drops_columns(tmp_path: Path) -> None:
     with closing(sqlite3.connect(db)) as con:  # the row itself survives
         assert con.execute("SELECT description FROM scope_lines").fetchone() == ("Paint",)
     command.upgrade(_cfg(db), "head")
-    assert NEW_LINE <= _names(db, "scope_lines")
+    assert _names(db, "scope_lines") >= NEW_LINE
