@@ -330,6 +330,19 @@ def price_line(line: ScopeLine, *, item: InventoryItem | None, ref: Reference) -
     )
 
 
+def missing_pricing(line: ScopeLine, ref: Reference) -> list[str]:
+    """What an included line still needs before it can be approved, as form field names:
+    ``si_price``, or ``estimate`` and/or ``labor_rate``. A rate of 0 counts as entered."""
+    if line.supply_install:
+        return ["si_price"] if line.si_price is None else []
+    missing = []
+    if line.procurement_needed and line.pm_estimate is None:
+        missing.append("estimate")
+    if effective_labor_rate(line, ref) is None:
+        missing.append("labor_rate")
+    return missing
+
+
 def snapshot(line: ScopeLine) -> dict[str, str | bool | None]:
     """The fields a person can edit, as strings that read the same before and after storage."""
     return {
@@ -509,7 +522,7 @@ def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
     whichever comes second sees what the first one stored.
     """
     unit = lock_unit(s, unit_id)
-    actor = _active_user_with_role(s, actor_id, PM_ROLE)
+    actor = active_user_with_role(s, actor_id, PM_ROLE)
     if actor is None or unit.pm_user_id != actor.id:
         raise PermissionError("only the unit's PM can submit its scope")
     _require_event(unit, Event.SCOPE_SUBMITTED)
@@ -623,16 +636,11 @@ def decide_am_approval(
     approval. An approval builds the roadmap (tasks, schedule, baseline, draft POs) from ``today``;
     a roadmap that cannot be scheduled raises ``ValueError`` before the decision is written.
     """
-    if _active_user_with_role(s, approver_id, AM_ROLE) is None:
+    if active_user_with_role(s, approver_id, AM_ROLE) is None:
         raise PermissionError("only an active asset manager can decide a scope approval")
-    pending = s.scalars(
-        select(Approval).where(
-            Approval.unit_id == unit_id, Approval.kind == "scope", Approval.decision == "pending"
-        )
-    ).all()
-    if not pending:
+    approval = pending_scope_approval(s, unit_id)
+    if approval is None:
         raise LookupError(f"unit {unit_id!r} has no pending scope approval")
-    approval = max(pending, key=lambda a: (a.created_at, a.id))
     if approval.requested_by == approver_id:
         raise PermissionError("an asset manager cannot decide their own scope submission")
 
@@ -657,6 +665,16 @@ def decide_am_approval(
     if approve:
         _build_roadmap(s, unit_id, approved_on=today, settings=settings, ref=ref)
     return stage
+
+
+def pending_scope_approval(s: Session, unit_id: str) -> Approval | None:
+    """The unit's scope waiting for an asset manager, if any."""
+    pending = s.scalars(
+        select(Approval).where(
+            Approval.unit_id == unit_id, Approval.kind == "scope", Approval.decision == "pending"
+        )
+    ).all()
+    return max(pending, key=lambda a: (a.created_at, a.id), default=None)
 
 
 def _build_roadmap(
@@ -706,7 +724,8 @@ def lock_unit(s: Session, unit_id: str) -> Unit:
     return unit
 
 
-def _active_user_with_role(s: Session, user_id: str, role: str) -> User | None:
+def active_user_with_role(s: Session, user_id: str, role: str) -> User | None:
+    """The user, if they exist, are active and hold ``role``."""
     user = s.get(User, user_id) if isinstance(user_id, str) else None
     if user is None or not user.active:
         return None
