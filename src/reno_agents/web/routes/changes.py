@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from reno_agents.calc.costing import MissingEstimate
+from reno_agents.calc.costing import MissingEstimate, MissingLaborRate, MissingPrice
 from reno_agents.config import Settings
 from reno_agents.db.models import Issue, Unit, User
 from reno_agents.domain.enums import Stage, Tier
@@ -31,7 +31,7 @@ from reno_agents.services.planning import norm_unit
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, require_roles, unit_for
-from reno_agents.web.forms import parse_money
+from reno_agents.web.forms import parse_amount, parse_money
 from reno_agents.web.routes.plan import require_unit_pm
 from reno_agents.web.routes.tracking import done, lock_unit, problem
 from reno_agents.web.templating import render
@@ -60,6 +60,9 @@ class Values:
     qty_unit: str = ""
     tier: str = "medium"
     estimate: str = ""
+    supply: str = "install"
+    si_price: str = ""
+    labor_rate: str = ""
     errors: dict[str, str] = field(default_factory=dict)
     general: str = ""
 
@@ -114,7 +117,10 @@ def _check(
         errors["description"] = "Describe the extra work."
     elif len(description) > DESCRIPTION_MAX:
         errors["description"] = f"Keep it to {DESCRIPTION_MAX} characters or fewer."
-    group = values.group.strip()
+    if values.supply not in ("install", "supply_install"):
+        errors["supply"] = "Choose how it's bought."
+    supply_install = values.supply == "supply_install"
+    group = "" if supply_install else values.group.strip()
     canonical_group = today_groups.get(group.casefold()) if group else None
     if group and canonical_group is None:
         errors["group"] = "Choose a group from the list, or none."
@@ -133,8 +139,26 @@ def _check(
         errors["qty_unit"] = "Choose a unit from the list."
     if values.tier not in {t.value for t in Tier}:
         errors["tier"] = "Choose High, Medium or Low."
+    si_price: Decimal | None = None
+    labor_rate: Decimal | None = None
+    if supply_install:
+        try:
+            si_price = parse_amount(values.si_price)
+            if si_price is None:
+                errors["si_price"] = "Enter the supply and install price."
+        except ValueError as exc:
+            errors["si_price"] = str(exc)
+    else:
+        try:
+            labor_rate = parse_amount(values.labor_rate, places=6)
+            if labor_rate is None and not task_code:
+                errors["labor_rate"] = "Enter a labor rate (0 is fine) or choose a labor task."
+        except ValueError as exc:
+            errors["labor_rate"] = str(exc)
     estimate: Decimal | None = None
-    if values.estimate.strip():
+    if supply_install:
+        pass  # one price covers the materials
+    elif values.estimate.strip():
         try:
             estimate = parse_money(values.estimate, field="estimate")
         except ValueError as exc:
@@ -156,6 +180,9 @@ def _check(
         tier=Tier(values.tier),
         estimate=estimate,
         room=room if not issue_id else None,
+        supply_install=supply_install,
+        si_price=si_price,
+        labor_rate=labor_rate,
     )
 
 
@@ -193,6 +220,9 @@ def create_change(
     qty_unit: str = Form(default="", max_length=30),
     tier: str = Form(default="", max_length=10),
     estimate: str = Form(default="", max_length=30),
+    supply: str = Form(default="install", max_length=20),
+    si_price: str = Form(default="", max_length=30),
+    labor_rate: str = Form(default="", max_length=30),
     user: User = Depends(require_roles("pm")),
     s: Session = DB,
 ) -> Response:
@@ -203,7 +233,10 @@ def create_change(
     settings: Settings = request.app.state.settings
     ref = active_reference(s, settings)
     today = local_today(settings)
-    values = Values(issue_id, room, description, group, task_code, qty, qty_unit, tier, estimate)
+    values = Values(
+        issue_id, room, description, group, task_code, qty, qty_unit, tier, estimate,
+        supply, si_price, labor_rate,
+    )  # fmt: skip
     issue_ids = set(
         s.scalars(select(Issue.id).where(Issue.unit_id == unit.id, Issue.removed.is_(False)))
     )
@@ -217,7 +250,7 @@ def create_change(
             approval = submit_change_request(
                 s, unit.id, [line], actor_id=user.id, settings=settings, ref=ref, today=today
             )
-        except (ValueError, MissingEstimate) as exc:
+        except (ValueError, MissingEstimate, MissingPrice, MissingLaborRate) as exc:
             if isinstance(exc, UnicodeError):
                 raise
             s.rollback()

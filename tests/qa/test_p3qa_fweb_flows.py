@@ -400,7 +400,7 @@ def test_change_request_over_http_to_inbox_and_completion_room(
             pm_c,
             f"/units/{unit_id}/changes",
             {"description": "Water damage behind the wall", "room": "Living", "qty": "1",
-             "qty_unit": "each", "tier": "high", "estimate": "9000"},
+             "qty_unit": "each", "tier": "high", "estimate": "9000", "labor_rate": "0"},
         )  # fmt: skip
         assert good.status_code == 303, good.text[:400]
         assert "change_pending" in good.headers["location"]
@@ -410,7 +410,7 @@ def test_change_request_over_http_to_inbox_and_completion_room(
             pm_c,
             f"/units/{unit_id}/changes",
             {"description": "More", "room": "Living", "qty": "1", "qty_unit": "each",
-             "tier": "high", "estimate": "10"},
+             "tier": "high", "estimate": "10", "labor_rate": "0"},
         )  # fmt: skip
         assert again.status_code == 422
         # complete is refused while the change waits

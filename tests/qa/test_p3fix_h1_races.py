@@ -190,6 +190,7 @@ def test_two_change_requests_at_once_leave_one_pending(
                         qty_unit="each",
                         tier=Tier.HIGH,
                         estimate=Decimal("5000"),
+                        labor_rate=Decimal("0"),
                     )  # fmt: skip
                 ],
                 actor_id=w["pm"],

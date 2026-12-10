@@ -447,6 +447,7 @@ def test_change_line_with_blank_room_refused_and_unknown_room_is_other(
             tier=Tier.HIGH,
             estimate=Decimal("10"),
             room=room,
+            labor_rate=Decimal("0"),
         )
 
     for blank in (None, "", "   "):

@@ -307,6 +307,7 @@ def pending_change_request(
         tier=Tier.HIGH,
         estimate=Decimal("9000"),
         room="Kitchen",
+        labor_rate=Decimal("0"),
     )
     with factory() as s:
         approval = submit_change_request(

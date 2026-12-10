@@ -104,9 +104,12 @@
     </div>
     <p class="trk-meta">Approved {{ currency }} {{ line.approved }} · spent {{ currency }} {{ line.spent }}{% if line.over %} <span class="tag danger">over</span>{% endif %}</p>
     <p class="trk-meta">
+      {% if line.supply_install %}Supplied and installed by the contractor
+      {% else %}
       {% if line.procurement_needed %}<span class="tag warn">Procurement needed</span>
       {% else %}Planned item {{ line.primary_sku or "none" }}{% endif %}
       · installed {{ line.installed_sku or "not recorded" }}
+      {% endif %}
     </p>
 
     {% if can_cost %}

@@ -465,7 +465,7 @@ def test_a_change_request_sent_twice_leaves_one_pending(env: Env) -> None:
     planned = _running(env, pm)
     form = {
         "room": "Kitchen", "description": "Water damage behind the wall", "qty": "1",
-        "qty_unit": "each", "tier": "high", "estimate": "9000",
+        "qty_unit": "each", "tier": "high", "estimate": "9000", "labor_rate": "0",
     }  # fmt: skip
     results = _go(_tabs(env, pm), f"/units/{planned.unit_id}/changes", form)
     got = statuses(results)

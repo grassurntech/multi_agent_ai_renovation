@@ -5,6 +5,7 @@ over the approval threshold or the cumulative limit waits for the asset manager.
 """
 
 from collections.abc import Callable
+from decimal import Decimal
 
 import pytest
 from assign_support import seated
@@ -47,6 +48,9 @@ def _form(**over: str) -> dict[str, str]:
         "qty_unit": "each",
         "tier": "high",
         "estimate": "100",
+        "supply": "install",
+        "si_price": "",
+        "labor_rate": "0",  # there is no labor task, so the rate is typed
     }
     form.update(over)
     return form
@@ -334,3 +338,46 @@ def test_a_very_long_description_still_shows_the_form_with_the_field_error(
     assert resp.status_code == 422
     assert 'id="ch-desc-err"' in resp.text
     assert "z" * 5000 not in resp.text  # only a clipped copy is shown back
+
+
+def test_change_request_form_supply_install(
+    client: TestClient, factory: sessionmaker[Session], live: tuple[User, PlannedUnit]
+) -> None:
+    _pm, planned = live
+    page = client.get(f"/units/{planned.unit_id}/changes/new").text
+    for name in ("supply", "si_price", "labor_rate"):
+        assert f'name="{name}"' in page
+
+    resp = post_form(
+        client,
+        f"/units/{planned.unit_id}/changes",
+        _form(supply="supply_install", si_price="$1,250", estimate="", labor_rate=""),
+    )
+
+    assert resp.status_code == 303, resp.text[:600]
+    [line] = _change_lines(factory, planned.unit_id)
+    assert (line.supply_install, line.total) == (True, Decimal("1250"))
+
+
+@pytest.mark.parametrize(
+    ("over", "message"),
+    [
+        ({"supply": "supply_install", "si_price": "", "estimate": ""}, "supply and install price"),
+        ({"supply": "supply_install", "si_price": "1.2.3", "estimate": ""}, "Enter an amount"),
+        ({"labor_rate": ""}, "labor rate"),
+        ({"labor_rate": "-1"}, "Enter an amount"),
+        ({"supply": "something"}, "Choose how"),
+    ],
+)
+def test_change_request_form_names_the_missing_price(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    live: tuple[User, PlannedUnit],
+    over: dict[str, str],
+    message: str,
+) -> None:
+    _pm, planned = live
+    resp = post_form(client, f"/units/{planned.unit_id}/changes", _form(**over))
+    assert resp.status_code == 422, resp.text[:600]
+    assert message in resp.text
+    assert _change_lines(factory, planned.unit_id) == []
