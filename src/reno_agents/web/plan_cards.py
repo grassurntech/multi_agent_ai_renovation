@@ -150,6 +150,9 @@ class LineView:
     needs_price: bool  # included, and something it needs before approval isn't entered
     rate_overridden: bool
     flags: list[str] = field(default_factory=list)
+    room_key: str = ""  # the stored room, "" for none: what grouping and sorting go by
+    total_value: Decimal = Decimal("0")  # ``total`` as a number
+    needs_attention: bool = False  # something is missing, or the line has a flag
 
 
 def line_view(
@@ -158,6 +161,7 @@ def line_view(
     """The card's text. ``draft``: the scope has not been submitted yet."""
     quantity = f"{_number_text(line.measured_qty)} {line.qty_unit}".replace("_", " ")
     cost = stored_cost(line, ref) if draft and line.status == "proposed" else line
+    needs_price = line.status == "proposed" and line.included and bool(missing_pricing(line, ref))
     return LineView(
         id=line.id,
         room=line.room or "Other",
@@ -174,11 +178,12 @@ def line_view(
         total=money(cost.total),
         supply_install=line.supply_install,
         si_price="" if line.si_price is None else money(line.si_price),
-        needs_price=(
-            line.status == "proposed" and line.included and bool(missing_pricing(line, ref))
-        ),
+        needs_price=needs_price,
         rate_overridden=line.labor_rate_overridden and not line.supply_install,
         flags=[FLAG_LABELS.get(f, clean_text(str(f))) for f in line.flags],
+        room_key=line.room or "",
+        total_value=cost.total,
+        needs_attention=needs_price or bool(line.flags),
     )
 
 
