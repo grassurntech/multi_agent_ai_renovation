@@ -152,9 +152,12 @@ class LineView:
     flags: list[str] = field(default_factory=list)
 
 
-def line_view(line: ScopeLine, items: Mapping[str, InventoryItem], ref: Reference) -> LineView:
+def line_view(
+    line: ScopeLine, items: Mapping[str, InventoryItem], ref: Reference, *, draft: bool
+) -> LineView:
+    """The card's text. ``draft``: the scope has not been submitted yet."""
     quantity = f"{_number_text(line.measured_qty)} {line.qty_unit}".replace("_", " ")
-    cost = stored_cost(line, ref) if line.status == "proposed" else line
+    cost = stored_cost(line, ref) if draft and line.status == "proposed" else line
     return LineView(
         id=line.id,
         room=line.room or "Other",

@@ -308,6 +308,7 @@ def test_stale_tab_stays_stale_after_it_saves_an_unrelated_line(
         _path(planned.unit_id, base["dish"]),
         data={
             **panel_fields(factory, base["dish"], description="New dishwasher"),
+            "choices_seen": tab_a["choices_seen"],  # the old tab sends its own, now behind
             "csrf_token": csrf(client),
         },
         headers={"HX-Request": "true"},

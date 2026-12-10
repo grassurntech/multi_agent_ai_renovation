@@ -215,8 +215,12 @@ def price_selection(
     today: date,
     settings: Settings,
     budget: Decimal | None = None,
+    draft: bool = True,
 ) -> PlanTotal:
     """What ``submit_scope`` would total for ``selection``, priced the same way.
+
+    Once the scope has been submitted (``draft`` False) the stored figures are shown as they
+    are: they are what is waiting for, or got, approval.
 
     The asset manager is needed over the company limit, or the unit's ``budget`` if lower.
 
@@ -239,7 +243,7 @@ def price_selection(
         if line.id not in selection.included_line_ids:
             continue
         included += 1
-        stored = stored_cost(line, ref)
+        stored = stored_cost(line, ref) if draft else line
         amount = stored.total
         needs = missing_pricing(line, ref)
         rate = effective_labor_rate(line, ref)
@@ -347,9 +351,10 @@ def plan_context(
         today=today,
         settings=settings,
         budget=unit.budget,
+        draft=stage is Stage.PLANNED,
     )
     columns = []
-    views = {line.id: line_view(line, items, ref) for line in lines}
+    views = {line.id: line_view(line, items, ref, draft=stage is Stage.PLANNED) for line in lines}
     for key, label in TIERS:
         in_tier = [views[ln.id] for ln in lines if ln.tier == key]
         summary = _column_summary(key, total, [v.included for v in in_tier])

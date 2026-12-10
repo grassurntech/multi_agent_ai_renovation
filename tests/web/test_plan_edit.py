@@ -533,3 +533,27 @@ def test_each_panel_form_sends_the_pages_fingerprint(
     html = client.get(f"/units/{planned.unit_id}/plan").text
     forms = re.findall(r'<form id="edit-[^"]+"[^>]*>', html)
     assert forms and all('hx-include="#choices-seen"' in form for form in forms)
+
+
+def test_a_submitted_scope_shows_the_figures_it_was_submitted_with(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    web_settings: Settings,
+    pm: User,
+    planned: PlannedUnit,
+) -> None:
+    """A line approved with no labor (priced while its task had no company rate, before lines
+    stored a rate) keeps that figure on the page, even though the task has a rate now."""
+    submit_through_service(factory, web_settings, planned, pm_id=pm.id)  # approved at 3,172.00
+    with factory() as s:
+        line = s.get(ScopeLine, planned.lines["paint"])
+        assert line is not None and line.status == "approved"
+        left_out = line.labor
+        line.labor_rate, line.labor, line.total = None, Decimal("0"), line.materials
+        s.commit()
+    assert left_out > 0
+
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+
+    shown = re.search(r"Scope total</span>\s*<strong>USD ([0-9,.]+)</strong>", html)
+    assert shown and shown.group(1) == f"{Decimal('3172') - left_out:,.2f}"
