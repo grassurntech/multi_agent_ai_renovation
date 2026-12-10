@@ -411,3 +411,45 @@ def test_total_box_lists_missing_rate_and_si_price(
     assert "supply and install price" in box
     assert f'href="#line-{planned.lines["odd"]}"' in box
     assert "labor rate" in box and "materials estimate" in box
+
+
+def _column(html: str, tier: str) -> str:
+    """The out-of-band column summary in an htmx answer."""
+    found = re.search(
+        rf'<p class="tier-sub" id="tier-sub-{tier}" hx-swap-oob="true">([^<]*)<', html
+    )
+    assert found, html
+    return found.group(1).strip()
+
+
+def test_a_panel_save_redraws_the_column_summaries(
+    client: TestClient, factory: sessionmaker[Session], planned: PlannedUnit
+) -> None:
+    paint = planned.lines["paint"]
+    fields = panel_fields(factory, paint, supply="supply_install", si_price="900")
+
+    resp = _htmx_post(client, _path(planned.unit_id, paint), fields)
+
+    assert resp.status_code == 200, resp.text[:300]
+    assert _column(resp.text, "high") == "2 of 2 included · 2,088.00"
+
+
+def test_the_checkbox_save_redraws_the_column_summaries(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    kept = [planned.lines[n] for n in ("paint", "trim", "dish", "odd")]  # floor unticked
+    form = {**page_tokens(client, planned.unit_id), "include": kept}
+
+    resp = _htmx_post(client, f"/units/{planned.unit_id}/plan/_total", form)
+
+    assert resp.status_code == 200, resp.text[:300]
+    assert _column(resp.text, "high") == "1 of 2 included · 601.00"
+
+
+def test_the_whole_page_has_each_column_summary_once(
+    client: TestClient, planned: PlannedUnit
+) -> None:
+    html = client.get(f"/units/{planned.unit_id}/plan").text
+    for tier in ("high", "medium", "low"):
+        assert html.count(f'id="tier-sub-{tier}"') == 1
+    assert "hx-swap-oob" not in html

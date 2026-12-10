@@ -350,15 +350,8 @@ def plan_context(
     views = {line.id: line_view(line, items, ref) for line in lines}
     for key, label in TIERS:
         in_tier = [views[ln.id] for ln in lines if ln.tier == key]
-        columns.append(
-            {
-                "key": key,
-                "label": label,
-                "lines": in_tier,
-                "included": sum(1 for v in in_tier if v.included),
-                "subtotal": money(total.by_tier[key]),
-            }
-        )
+        summary = _column_summary(key, total, [v.included for v in in_tier])
+        columns.append({**summary, "label": label, "lines": in_tier})
     panels = {}
     add_panel = choices = None
     if role is not None:
@@ -404,6 +397,16 @@ def plan_context(
         "is_asset_manager": has_role(user, "asset_manager"),
         "tier_labels": dict(TIERS),
         "tier_totals": {k: money(v) for k, v in total.by_tier.items()},
+    }
+
+
+def _column_summary(key: str, total: PlanTotal, included: Sequence[bool]) -> dict[str, Any]:
+    """What a tier column says under its title: how many of its lines are in, and their cost."""
+    return {
+        "key": key,
+        "included": sum(included),
+        "count": len(included),
+        "subtotal": money(total.by_tier[key]),
     }
 
 
@@ -456,6 +459,7 @@ def plan_total(
     today = local_today(settings)
     saved = False
     versions: list[tuple[str, str, bool]] = []  # (line id, its new version, deletable)
+    columns: list[dict[str, Any]] = []  # the tier columns' summaries, once saved
     try:
         selection = selection_from_form(form, lines)
         if saving:
@@ -472,6 +476,10 @@ def plan_total(
                 for line in lines
                 if line_version(line) != before[line.id]
             ]
+            columns = [
+                _column_summary(key, total, [ln.included for ln in lines if ln.tier == key])
+                for key, _ in TIERS
+            ]
     except (ValueError, MissingEstimate, MissingPrice, MissingLaborRate) as exc:
         total = _total_error(str(exc), settings)
     return render(
@@ -479,7 +487,8 @@ def plan_total(
         "plan/_total.html",
         {"total": total, "total_text": money(total.total), "tier_labels": dict(TIERS),
          "tier_totals": {k: money(v) for k, v in total.by_tier.items()}, "saved": saved,
-         "choices_seen": choices_digest(lines) if saved else "", "versions": versions},
+         "choices_seen": choices_digest(lines) if saved else "", "versions": versions,
+         "columns": columns},
     )  # fmt: skip
 
 

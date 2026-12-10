@@ -56,7 +56,7 @@
     {% for col in columns %}
     <section class="tier-col" aria-labelledby="tier-{{ col.key }}">
       <h2 class="tier-title" id="tier-{{ col.key }}">{{ col.label }}</h2>
-      <p class="tier-sub">{{ col.included }} of {{ col.lines|length }} included · {{ col.subtotal }}</p>
+      {% include "plan/_tier_sub.html" %}
       {% for line in col.lines %}
       {% set panel = panels.get(line.id) %}
       {% include "plan/_line.html" %}
