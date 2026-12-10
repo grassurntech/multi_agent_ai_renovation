@@ -786,6 +786,8 @@ def planned(
         _line(odd.id, group=None, task=None, qty="1", unit="each", note="custom shelf"),
     )
     by_issue = {ln.issue_id: ln for ln in lines}
+    by_issue[odd.id].labor_rate = Decimal("0")  # no task: submit needs a rate on the line
+    session.flush()
     yield {"paint": by_issue[paint.id], "dish": by_issue[dish.id], "odd": by_issue[odd.id]}
 
 
@@ -1630,7 +1632,7 @@ def test_draft_re_reads_a_unit_submitted_since_the_session_first_read_it(
             unit_id=unit.id, issue_id=issue.id, room="Kitchen", tier="high", description="Shelf",
             measured_qty=Decimal("1"), qty_unit="each", materials=Decimal("0"),
             labor=Decimal("0"), total=Decimal("0"), procurement_needed=True, flags=[],
-            fallback_skus=[], included=True, status="proposed",
+            fallback_skus=[], included=True, status="proposed", labor_rate=Decimal("0"),
         )  # fmt: skip
         s.add(line)
         s.commit()

@@ -112,6 +112,7 @@ def _planned_unit(
             room="Bath 1",
             tier="medium",
             description="Custom vanity",
+            labor_rate=Decimal("0"),
             measured_qty=Decimal("1"),
             qty_unit="each",
             materials=Decimal("0"),

@@ -497,6 +497,8 @@ def test_unit_lifecycle_over_http(
                 for ln in s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit_id))
             }
             paint_id, subfloor_id = lines[kitchen_id].id, lines[bath_id].id
+            lines[bath_id].labor_rate = Decimal("0")  # no labor task: submit needs a rate
+            s.commit()
         page = pm.get(f"/units/{unit_id}/plan").text
         tokens = dict(
             re.findall(

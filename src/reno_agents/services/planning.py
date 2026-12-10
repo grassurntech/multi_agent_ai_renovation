@@ -28,7 +28,9 @@ from reno_agents.agents.runtime import run_with_retry
 from reno_agents.calc.costing import (
     LineCost,
     MissingEstimate,
+    MissingLaborRate,
     MissingPrice,
+    approval_limit,
     line_cost_at_rate,
     price_cost,
 )
@@ -43,6 +45,7 @@ from reno_agents.inventory.schema import InventoryItem, LaborRate
 from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
+from reno_agents.services.activity import log_activity
 from reno_agents.services.units import apply_event
 
 # More lines than this for one issue is model noise; the extra lines are dropped and flagged.
@@ -62,6 +65,12 @@ FLAG_LINES_CAPPED = "lines_capped"
 
 PM_ROLE = "pm"
 AM_ROLE = "asset_manager"
+
+LINES_INCLUDED = "scope_lines_included"
+BUDGET_CHANGED = "unit_budget_changed"
+# While the unit is in these stages its PM may set the budget; while it waits for approval, the
+# asset manager deciding it may.
+BUDGET_STAGES_PM = (Stage.DRAFT, Stage.ASSESSED, Stage.PLANNED)
 
 # A line the model left out starts in the tier its issue's severity suggests (then the floor).
 _PLACEHOLDER_TIER = {"minor": Tier.LOW, "moderate": Tier.MEDIUM, "major": Tier.HIGH}
@@ -428,9 +437,12 @@ def submit_scope(
     A scope QA could never check is refused: ``ValueError("scope is empty")`` when no line is
     included, ``ValueError("scope total must be greater than 0")`` for a $0 total (TD-017). So is
     a scope whose roadmap cannot be scheduled from ``today`` (TD-014).
-    A total strictly over ``settings.approval_threshold`` waits for the asset manager.
+    Every included line must be fully priced: a supply-and-install line needs its price
+    (``MissingPrice``), an install-only one a labor rate, 0 included (``MissingLaborRate``).
+    A total strictly over the approval limit (``settings.approval_threshold``, or the unit's
+    budget if that is lower) waits for the asset manager.
     """
-    _require_scope_pm(s, unit_id, actor_id)
+    unit = _require_scope_pm(s, unit_id, actor_id)
     lines = _proposed_lines(s, unit_id)
     included = set(selection.included_line_ids)
     _check_ids(lines, selection)
@@ -442,6 +454,13 @@ def submit_scope(
     for line_id in sorted(included):
         if lines[line_id].procurement_needed and line_id not in selection.estimates:
             raise MissingEstimate(f"line {line_id!r} needs a PM cost estimate to be included")
+    for line_id in sorted(included):
+        line = lines[line_id]
+        missing = missing_pricing(line, ref)
+        if "si_price" in missing:
+            raise MissingPrice(f"Add a supply and install price for “{line.description}”.")
+        if "labor_rate" in missing:
+            raise MissingLaborRate(f"Add a labor rate for “{line.description}” (0 is fine).")
     total = to_money(
         sum((costs[i].total if i in costs else lines[i].total for i in included), Decimal("0"))
     )
@@ -458,14 +477,18 @@ def submit_scope(
     )
 
     # Everything is valid: write.
+    before = _snapshots(lines)
     _write_choices(lines, selection, costs, approved_items, ref)
+    _mark_touched(s, unit_id, lines, before, actor_id=actor_id)
     s.flush()
+    budget = unit.budget
+    limit = approval_limit(settings.approval_threshold, budget)
     stage = apply_event(
         s,
         unit_id,
         Event.SCOPE_SUBMITTED,
         actor_id=actor_id,
-        ctx=TransitionContext(scope_total=total, approval_threshold=settings.approval_threshold),
+        ctx=TransitionContext(scope_total=total, approval_threshold=limit),
     )
     auto = stage is Stage.APPROVED
     approval = Approval(
@@ -476,6 +499,7 @@ def submit_scope(
         decision="auto" if auto else "pending",
         decided_by=actor_id if auto else None,
         decided_at=utcnow() if auto else None,
+        budget=budget,
     )
     s.add(approval)
     s.flush()
@@ -508,14 +532,44 @@ def save_scope_draft(
     _check_ids(lines, selection)
     approved_items = {item.sku: item for item in ref.catalog.active(today)}
     costs = _checked_choices(lines, selection, approved_items, ref)
+    before = _snapshots(lines)
     _write_choices(lines, selection, costs, approved_items, ref)
     for line in lines.values():  # blanked on a line the PM left out (included ones: done above)
         if not line.included and line.id not in selection.estimates:
             _clear_estimate(line)
+    _mark_touched(s, unit_id, lines, before, actor_id=actor_id)
     s.flush()
 
 
-def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
+def _snapshots(lines: Mapping[str, ScopeLine]) -> dict[str, dict[str, str | bool | None]]:
+    return {line_id: snapshot(line) for line_id, line in lines.items()}
+
+
+def _mark_touched(
+    s: Session,
+    unit_id: str,
+    lines: Mapping[str, ScopeLine],
+    before: Mapping[str, Mapping[str, str | bool | None]],
+    *,
+    actor_id: str,
+) -> None:
+    """Mark every line the choices changed as touched, and log what was included or left out."""
+    now = utcnow()
+    included: dict[str, list[bool]] = {}
+    for line_id, line in lines.items():
+        was = before[line_id]
+        if snapshot(line) == was:
+            continue
+        line.edited_by, line.edited_at = actor_id, now
+        if line.included != was["included"]:
+            included[line_id] = [bool(was["included"]), line.included]
+    if included:
+        log_activity(
+            s, unit_id, actor_id=actor_id, action=LINES_INCLUDED, detail={"changes": included}
+        )
+
+
+def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> Unit:
     """The actor may change the unit's scope now: its PM, while the unit can be submitted.
 
     The unit row is locked and re-read, so a draft save and a submit cannot overtake each other:
@@ -526,6 +580,7 @@ def _require_scope_pm(s: Session, unit_id: str, actor_id: str) -> None:
     if actor is None or unit.pm_user_id != actor.id:
         raise PermissionError("only the unit's PM can submit its scope")
     _require_event(unit, Event.SCOPE_SUBMITTED)
+    return unit
 
 
 def _proposed_lines(s: Session, unit_id: str) -> dict[str, ScopeLine]:
@@ -699,6 +754,70 @@ def _check_roadmap(
     from reno_agents.services.coordination import check_schedule  # see _build_roadmap
 
     check_schedule(lines, start=start, settings=settings, ref=ref, skus=skus)
+
+
+# --- the unit budget ---------------------------------------------------------------------------
+
+
+class BudgetLocked(ValueError):
+    """The PM tried to raise or clear the budget after the scope was first submitted."""
+
+
+def set_budget(s: Session, unit_id: str, budget: Decimal | None, *, actor_id: str) -> None:
+    """Set or clear the unit's budget (None clears it).
+
+    The unit's PM may in ``BUDGET_STAGES_PM``; once the scope has been submitted they may only
+    lower it, or set one where there was none (``BudgetLocked``), so a scope turned down for
+    being over budget can't come back approved automatically. An asset manager who may decide
+    the pending approval may change it either way. ``PermissionError`` for anyone else,
+    ``ValueError`` in any other stage or for a value that isn't above 0.
+    """
+    unit = lock_unit(s, unit_id)
+    stage = Stage(unit.stage)
+    is_pm = active_user_with_role(s, actor_id, PM_ROLE) is not None and unit.pm_user_id == actor_id
+    if not is_pm and active_user_with_role(s, actor_id, AM_ROLE) is None:
+        raise PermissionError("only the unit's PM or an asset manager can set its budget")
+    if stage is Stage.AWAITING_AM_APPROVAL:
+        # Imported here: scope_edit imports this module (see _build_roadmap).
+        from reno_agents.services.scope_edit import editor_role
+
+        editor_role(s, unit_id, actor_id)  # the rule for editing a waiting scope
+    elif stage not in BUDGET_STAGES_PM:
+        name = stage.value.replace("_", " ")
+        raise ValueError(f"the budget can't be changed while the unit is {name}")
+    elif not is_pm:
+        raise PermissionError("only the unit's PM can set its budget now")
+
+    if budget is not None:
+        if not isinstance(budget, Decimal) or not budget.is_finite() or budget > MAX_SCOPE_TOTAL:
+            raise ValueError(f"the budget must be an amount up to {MAX_SCOPE_TOTAL}")
+        budget = to_money(budget)
+        if budget <= 0:
+            raise ValueError("the budget must be more than 0")
+    if budget == unit.budget:
+        return
+    if stage in BUDGET_STAGES_PM and _was_submitted(s, unit_id):
+        raised = budget is None or (unit.budget is not None and budget > unit.budget)
+        if raised:
+            raise BudgetLocked(
+                "After the scope has been submitted, the budget can only be lowered."
+            )
+    old, unit.budget = unit.budget, budget
+    s.flush()
+    log_activity(
+        s,
+        unit_id,
+        actor_id=actor_id,
+        action=BUDGET_CHANGED,
+        detail={"old": _amount(old), "new": _amount(budget)},
+    )
+
+
+def _was_submitted(s: Session, unit_id: str) -> bool:
+    first = s.scalars(
+        select(Approval.id).where(Approval.unit_id == unit_id, Approval.kind == "scope")
+    ).first()
+    return first is not None
 
 
 # --- helpers -----------------------------------------------------------------------------------

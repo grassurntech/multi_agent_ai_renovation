@@ -94,6 +94,8 @@ def make_line(
         tier=tier,
         description=description or issue.description,
         task_code=task,
+        # a line with no task has no company rate: submit needs one typed, and 0 counts
+        labor_rate=None if task else Decimal("0"),
         substitution_group=group if pick else None,
         primary_sku=pick.primary.sku if pick else None,
         fallback_skus=[i.sku for i in pick.fallbacks] if pick else [],

@@ -165,6 +165,7 @@ def _line(
         flags=[],
         included=True,
         status="proposed",
+        labor_rate=None if task else Decimal("0"),  # submit needs a rate on every line
     )
     s.add(line)
     s.flush()
@@ -1276,7 +1277,12 @@ def test_remaining_hours_stay_schedulable(
 
 
 def _activity(s: Session, unit: Unit) -> list[Activity]:
-    rows = s.scalars(select(Activity).where(Activity.unit_id == unit.id))
+    """The unit's activity since the scope was submitted (which logs what it left out)."""
+    rows = s.scalars(
+        select(Activity).where(
+            Activity.unit_id == unit.id, Activity.action != "scope_lines_included"
+        )
+    )
     return sorted(rows, key=lambda a: (a.at, a.id))
 
 

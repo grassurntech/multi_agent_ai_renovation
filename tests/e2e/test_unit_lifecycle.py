@@ -59,6 +59,7 @@ from reno_agents.services.coordination import (
 from reno_agents.services.daily import SUMMARY_SUBJECT
 from reno_agents.services.planning import ScopeSelection, decide_am_approval, submit_scope
 from reno_agents.services.qa_review import decide_qa
+from reno_agents.services.scope_edit import LineEdit, edit_line, line_version
 from reno_agents.services.units import create_unit
 
 REPO = Path(__file__).resolve().parents[2]
@@ -294,6 +295,30 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     assert paint.primary_sku is not None and not paint.procurement_needed
     assert paint.total > 0  # priced by code from the sample inventory and labor rates
     assert subfloor.procurement_needed and subfloor.total == 0
+
+    # The model gave the subfloor no labor task, so the PM types its rate (0 counts).
+    edit_line(
+        s,
+        subfloor.id,
+        LineEdit(
+            description=subfloor.description,
+            room=subfloor.room,
+            tier=subfloor.tier,
+            task_code=None,
+            measured_qty=subfloor.measured_qty,
+            qty_unit=subfloor.qty_unit,
+            supply_install=False,
+            sku=None,
+            estimate=None,
+            labor_rate=Decimal("0"),
+            si_price=None,
+            included=True,
+        ),
+        actor_id=pm.id,
+        expected=line_version(subfloor),
+        ref=ref,
+        today=APPROVED_ON,
+    )
 
     # 5. Scope over 15,000 → asset manager approval → baseline and a draft PO.
     stage = submit_scope(

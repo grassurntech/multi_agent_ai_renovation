@@ -125,6 +125,7 @@ def _line(
         tier=Tier.HIGH.value,
         description=issue.description,
         task_code=task,
+        labor_rate=None if task else Decimal("0"),
         substitution_group=group if pick else None,
         primary_sku=pick.primary.sku if pick else None,
         fallback_skus=[i.sku for i in pick.fallbacks] if pick else [],

@@ -6,7 +6,7 @@
 | ``LookupError`` (not ``KeyError``/``IndexError``), HTTP 404 | 404 | a fixed message (no ids) |
 | ``InvalidTransition``, ``GuardFailed`` | 409 | the reason, escaped |
 | ``IntegrityError`` at commit (two people acted at once) | 409 | a fixed "reload" message |
-| ``ValueError`` (not a parsing error), ``MissingEstimate``, form validation | 422 | the reason |
+| ``ValueError`` (not a parsing one), a missing price or rate, form validation | 422 | the reason |
 | database busy past its timeout (``OperationalError``, "locked") | 503 | "busy, try again" |
 | anything else, including the built-ins excluded above | 500 | an error id; details logged |
 
@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
-from reno_agents.calc.costing import MissingEstimate
+from reno_agents.calc.costing import MissingEstimate, MissingLaborRate, MissingPrice
 from reno_agents.domain.lifecycle import GuardFailed, InvalidTransition
 from reno_agents.web.deps import LoginRequired, login_redirect_target, return_path
 from reno_agents.web.security import CsrfFailed
@@ -209,4 +209,6 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(IntegrityError, _integrity)
     app.add_exception_handler(ValueError, _invalid)
     app.add_exception_handler(MissingEstimate, _invalid)
+    app.add_exception_handler(MissingPrice, _invalid)
+    app.add_exception_handler(MissingLaborRate, _invalid)
     app.add_exception_handler(Exception, _unexpected)

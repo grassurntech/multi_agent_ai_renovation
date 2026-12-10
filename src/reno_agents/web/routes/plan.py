@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.calc.costing import MissingEstimate, line_cost
+from reno_agents.calc.costing import MissingEstimate, MissingLaborRate, MissingPrice, line_cost
 from reno_agents.calc.money import to_money
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, ScopeLine, Unit, User
@@ -470,7 +470,7 @@ def plan_total(
         if saving:
             save_scope_draft(s, unit.id, selection, actor_id=user.id, ref=ref, today=today)
             saved = True
-    except (ValueError, MissingEstimate) as exc:
+    except (ValueError, MissingEstimate, MissingPrice, MissingLaborRate) as exc:
         total = _total_error(str(exc), settings)
     return render(
         request,
