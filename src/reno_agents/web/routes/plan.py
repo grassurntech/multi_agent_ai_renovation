@@ -61,6 +61,7 @@ FLAG_LABELS = {
     "lines_capped": "Extra lines for this issue were dropped",
     "estimate_changed": "Linked item costs more or less than the estimate",
     "item_not_in_inventory": "Item is no longer in the inventory",
+    "issue_removed": "Its issue was removed",
 }
 _ZERO = Decimal("0")
 

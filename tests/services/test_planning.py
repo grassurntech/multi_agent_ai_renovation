@@ -26,7 +26,7 @@ from reno_agents.agents.planner import (
 from reno_agents.agents.runtime import SAFETY_PREAMBLE, AgentOutputError
 from reno_agents.calc.costing import MissingEstimate, MissingPrice, line_cost
 from reno_agents.config import Settings
-from reno_agents.db.base import Base, make_engine, make_session_factory
+from reno_agents.db.base import Base, make_engine, make_session_factory, utcnow
 from reno_agents.db.models import Approval, Issue, Job, ScopeLine, StageEvent, Unit, User
 from reno_agents.domain.enums import Event, Severity, Stage, Tier
 from reno_agents.domain.lifecycle import InvalidTransition
@@ -42,6 +42,7 @@ from reno_agents.services.planning import (
     save_scope_draft,
     submit_scope,
 )
+from reno_agents.services.scope_edit import LineEdit, add_line
 from reno_agents.services.units import apply_event
 
 REPO = Path(__file__).resolve().parents[2]
@@ -2057,3 +2058,187 @@ def test_reconcile_sets_source_original_and_rate(
     assert original is not None
     assert original["measured_qty"] == "420"
     assert original["description"] == "Repaint kitchen walls"
+
+
+# --- re-running the Planner keeps what people touched ------------------------------------------
+
+
+def _touch(s: Session, line: ScopeLine, user: User) -> None:
+    line.edited_by, line.edited_at = user.id, utcnow()
+    s.flush()
+
+
+def _manual(issue_id: str | None = None) -> LineEdit:
+    return LineEdit(
+        description="Deep clean the oven",
+        room="Kitchen",
+        tier="low",
+        task_code=None,
+        measured_qty=Decimal("1"),
+        qty_unit="each",
+        supply_install=True,
+        sku=None,
+        estimate=None,
+        labor_rate=None,
+        si_price=Decimal("120"),
+        included=True,
+        issue_id=issue_id,
+    )
+
+
+def test_rerun_keeps_touched_and_siblings_replans_rest(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+    pm: User,
+) -> None:
+    a = _issue(session, assessed, description="Kitchen walls are scuffed")
+    b = _issue(session, assessed, description="Hallway trim is chipped")
+    first = _plan(
+        session,
+        assessed,
+        settings,
+        ref,
+        model_override,
+        _line(a.id, description="Repaint walls"),
+        _line(a.id, description="Repaint ceiling", qty="100"),
+        _line(b.id, group="PAINT-TRIM", task="L-PNT-TRIM", description="Repaint trim", qty="100"),
+    )
+    edited, sibling, other = first
+    _touch(session, edited, pm)
+    before = {ln.id: planning.snapshot(ln) for ln in (edited, sibling)}
+
+    fake = model_override(
+        [
+            _answer(
+                _line(a.id, description="A line nobody asked for"),
+                _line(b.id, group="PAINT-TRIM", task="L-PNT-TRIM", qty="80"),
+            )
+        ]
+    )
+    new = run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
+
+    stored = {ln.id: ln for ln in _lines_for(session, assessed)}
+    assert {i: planning.snapshot(stored[i]) for i in before} == before
+    assert [ln.issue_id for ln in new] == [b.id]
+    assert set(stored) == {edited.id, sibling.id, new[0].id}
+    assert other.id not in stored
+    sent = "".join(request_texts(fake.requests[0]))
+    assert "Hallway trim is chipped" in sent
+    assert "Kitchen walls are scuffed" not in sent
+
+
+def test_rerun_keeps_manual_lines(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+    pm: User,
+) -> None:
+    issue = _issue(session, assessed)
+    [planned_line] = _plan(session, assessed, settings, ref, model_override, _line(issue.id))
+    manual = add_line(session, assessed.id, _manual(), actor_id=pm.id, ref=ref, today=TODAY)
+
+    new = _plan(session, assessed, settings, ref, model_override, _line(issue.id, qty="300"))
+
+    assert {ln.id for ln in _lines_for(session, assessed)} == {manual.id, new[0].id}
+    assert planned_line.id not in {ln.id for ln in _lines_for(session, assessed)}
+
+
+def test_rerun_with_everything_kept_makes_no_model_call(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+    pm: User,
+) -> None:
+    issue = _issue(session, assessed)
+    [line] = _plan(session, assessed, settings, ref, model_override, _line(issue.id))
+    _touch(session, line, pm)
+
+    fake = model_override([])
+    new = run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
+
+    assert new == []
+    assert fake.requests == []
+    assert [ln.id for ln in _lines_for(session, assessed)] == [line.id]
+    runs = list(
+        session.scalars(
+            select(StageEvent).where(
+                StageEvent.unit_id == assessed.id, StageEvent.event == Event.PLANNER_RUN.value
+            )
+        )
+    )
+    assert len(runs) == 2
+
+
+def test_kept_line_of_removed_issue_flagged(
+    session: Session,
+    assessed: Unit,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+    pm: User,
+) -> None:
+    issue = _issue(session, assessed)
+    [line] = _plan(session, assessed, settings, ref, model_override, _line(issue.id))
+    _touch(session, line, pm)
+    issue.removed = True
+    session.flush()
+
+    model_override([])
+    run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
+    assert planning.FLAG_ISSUE_REMOVED in line.flags
+
+    issue.removed = False  # restored: the flag goes away again
+    session.flush()
+    run_planning(session, assessed.id, settings=settings, ref=ref, today=TODAY)
+    assert planning.FLAG_ISSUE_REMOVED not in line.flags
+
+
+def test_edit_saved_while_the_planner_is_running_is_kept(
+    tmp_path: Path,
+    settings: Settings,
+    ref: Reference,
+    model_override: Callable[[list[str]], FakeLlm],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = make_engine(f"sqlite:///{tmp_path / 'race.db'}")
+    Base.metadata.create_all(engine)
+    worker_sessions = make_session_factory(engine, lazy=True)
+    web_sessions = make_session_factory(engine)
+    with web_sessions() as s:
+        unit = Unit(code="U-RACE", label="race")
+        s.add(unit)
+        s.flush()
+        user = _user(s, "pm@example.com", ["pm"])
+        unit.pm_user_id = user.id
+        apply_event(s, unit.id, Event.ASSESSOR_RUN, actor_id=None)
+        issue = _issue(s, unit)
+        [line] = _plan(s, unit, settings, ref, model_override, _line(issue.id))
+        s.commit()
+        unit_id, issue_id, line_id, pm_id = unit.id, issue.id, line.id, user.id
+
+    real = planning.run_with_retry
+
+    async def leave_the_line_out_then_answer(*args: Any, **kwargs: Any) -> Any:
+        with web_sessions() as other:
+            nothing = ScopeSelection(frozenset(), {}, {})
+            save_scope_draft(other, unit_id, nothing, actor_id=pm_id, ref=ref, today=TODAY)
+            other.commit()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(planning, "run_with_retry", leave_the_line_out_then_answer)
+    model_override([_answer(_line(issue_id, qty="300"))])
+    with worker_sessions() as s:
+        new = run_planning(s, unit_id, settings=settings, ref=ref, today=TODAY)
+        s.commit()
+        assert new == []
+    with web_sessions() as s:
+        [stored] = s.scalars(select(ScopeLine).where(ScopeLine.unit_id == unit_id))
+        assert (stored.id, stored.included) == (line_id, False)
+    engine.dispose()

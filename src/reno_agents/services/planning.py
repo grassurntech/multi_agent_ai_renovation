@@ -62,6 +62,7 @@ FLAG_FALLBACK_SHORTFALL = "fallback_shortfall"
 FLAG_NOT_PLANNED = "not_planned_by_agent"
 FLAG_QTY_DIFFERS = "qty_differs_from_issue"
 FLAG_LINES_CAPPED = "lines_capped"
+FLAG_ISSUE_REMOVED = "issue_removed"  # a line people kept, whose issue is gone
 
 PM_ROLE = "pm"
 AM_ROLE = "asset_manager"
@@ -104,19 +105,22 @@ def run_planning(
     today: date,
     actor_id: str | None = None,
 ) -> list[ScopeLine]:
-    """Plan the unit's open issues and replace its previous proposed lines. Returns the new lines.
+    """Plan the unit's open issues and replace the proposed lines nobody touched. Returns the
+    new lines.
+
+    A line a person edited or added is kept, and so are the other lines of its issue; the
+    Planner is only asked about the issues with no kept line. A kept line whose issue has been
+    removed is flagged.
 
     Raises ``LookupError`` for an unknown unit and ``InvalidTransition`` if the unit cannot be
-    planned in its stage, both before the model is called. A unit with no open issues gets no
-    lines and no model call. The model call happens before the first write (SQLite holds the
-    write lock from the first flush until the caller commits).
+    planned in its stage, both before the model is called. With no issue to plan there is no
+    model call. The model call happens before the first write (SQLite holds the write lock from
+    the first flush until the caller commits).
     """
     unit = _unit(s, unit_id)
     _require_event(unit, Event.PLANNER_RUN)
-    issues = list(
-        s.scalars(select(Issue).where(Issue.unit_id == unit_id, Issue.removed.is_(False)))
-    )
-    issues.sort(key=lambda i: (i.created_at, i.id))
+    held = _held_issues(_proposed_lines(s, unit_id).values())
+    issues = [issue for issue in _open_issues(s, unit_id) if issue.id not in held]
     lines: list[ScopeLine] = []
     if issues:
         parts = planner_message(issues, ref, today)
@@ -129,18 +133,41 @@ def run_planning(
 
     # First write: lock the unit and re-check its stage, then replace the proposed lines.
     apply_event(s, unit_id, Event.PLANNER_RUN, actor_id=actor_id)
-    old = s.scalars(
-        select(ScopeLine).where(
-            ScopeLine.unit_id == unit_id,
-            ScopeLine.status == "proposed",
-            ScopeLine.is_change_request.is_(False),
-        )
-    ).all()
-    for line in old:
-        s.delete(line)
+    # Someone may have edited while the model was answering: decide on what is stored now.
+    old = _proposed_lines(s, unit_id)
+    held = _held_issues(old.values())
+    still_open = {issue.id for issue in _open_issues(s, unit_id)}
+    planned = {issue.id for issue in issues}
+    for line in old.values():
+        if _touched(line) or line.issue_id in held:
+            gone = line.issue_id is not None and line.issue_id not in still_open
+            line.flags = with_flag(line.flags, FLAG_ISSUE_REMOVED, gone)
+        elif line.issue_id in planned or line.issue_id not in still_open:
+            s.delete(line)
+    lines = [line for line in lines if line.issue_id not in held]
     s.add_all(lines)
     s.flush()
     return lines
+
+
+def _open_issues(s: Session, unit_id: str) -> list[Issue]:
+    """The unit's issues that have not been removed, as stored now, oldest first."""
+    rows = s.scalars(
+        select(Issue)
+        .where(Issue.unit_id == unit_id, Issue.removed.is_(False))
+        .execution_options(populate_existing=True)
+    )
+    return sorted(rows, key=lambda i: (i.created_at, i.id))
+
+
+def _touched(line: ScopeLine) -> bool:
+    """A person added or changed this line, so the Planner must not replace it."""
+    return line.source == "manual" or line.edited_at is not None
+
+
+def _held_issues(lines: Iterable[ScopeLine]) -> set[str]:
+    """The issues with a touched line: all their lines are kept."""
+    return {line.issue_id for line in lines if line.issue_id is not None and _touched(line)}
 
 
 @register("plan_unit")

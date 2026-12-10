@@ -24,6 +24,7 @@ from reno_agents.calc.costing import (
     MissingEstimate,
     change_request_needs_asset_manager,
     line_cost,
+    line_cost_at_rate,
 )
 from reno_agents.calc.money import to_money
 from reno_agents.calc.schedule import (
@@ -63,6 +64,7 @@ from reno_agents.services.planning import (
     MAX_SCOPE_TOTAL,
     PM_ROLE,
     clean_text,
+    effective_labor_rate,
     issue_room,
     norm_unit,
     unit_mismatch,
@@ -577,7 +579,7 @@ def link_procurement_line(
             f"{line.qty_unit}"
         )
     labor = ref.labor.get(line.task_code) if line.task_code else None
-    cost = line_cost(line.measured_qty, item, labor)
+    cost = line_cost_at_rate(line.measured_qty, item, effective_labor_rate(line, ref))
     if stage in (Stage.APPROVED, Stage.IN_PROGRESS):
         # Only materials change. The approved labor is what the scope was approved at: a labor
         # upload since then (or a dropped task code) must not move an approved price (TD-014).
@@ -593,6 +595,8 @@ def link_procurement_line(
     old_total = line.total
 
     # Everything is valid: write.
+    if stage is Stage.PLANNED:
+        line.edited_by, line.edited_at = actor_id, utcnow()  # a Planner re-run keeps the link
     line.primary_sku = item.sku
     line.substitution_group = item.substitution_group
     line.fallback_skus = []

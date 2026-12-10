@@ -1850,3 +1850,23 @@ def test_allowed_link_rebaselines_so_a_later_change_request_counts_it(
         session, unit.id, [_change()], actor_id=pm.id, settings=settings, ref=ref, today=later
     )
     assert approval.decision == "pending" and approval.total == Decimal("3405.00")
+
+
+def test_linking_on_a_planned_unit_keeps_the_lines_rate_and_marks_it_touched(
+    session: Session,
+    unit: Unit,
+    planned: dict[str, ScopeLine],
+    pm: User,
+    settings: Settings,
+    ref: Reference,
+) -> None:
+    odd = planned["odd"]
+    odd.labor_rate, odd.labor_rate_overridden = Decimal("40"), True
+    session.flush()
+
+    link_procurement_line(
+        session, odd.id, "APL-002", actor_id=pm.id, today=TODAY, ref=ref, settings=settings
+    )
+
+    assert (odd.labor, odd.total) == (Decimal("40"), Decimal("569"))
+    assert odd.edited_by == pm.id and odd.edited_at is not None  # a Planner re-run keeps it
