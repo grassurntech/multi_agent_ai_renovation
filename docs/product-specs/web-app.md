@@ -1,6 +1,6 @@
 # Web app screens
 
-**Status:** In build · **Last updated:** 2026-12-08
+**Status:** In build · **Last updated:** 2026-12-10
 
 The screens are built; deploy and an end-to-end test over HTTP are still open. Roles and the unit
 lifecycle are in the [system design](../design-docs/reno-agents-system.md) §2–§3. Which units each
@@ -14,14 +14,14 @@ limited to the units that are theirs.
 | Portfolio dashboard | Unit-working roles | Own units (admins: all): counts by stage, budget, pending decisions (the daily summary's own figures); filter by stage, PM, at risk; for admins also the latest daily summary and a "Needs people" filter |
 | Unit page | Unit-working roles | People box (PM, inspector, QA reviewer), media, issues, plan, approvals, roadmap, POs, budget, timeline, audit log, job status; buttons to Issues and the plan |
 | New unit | PM, admin | Create a unit; also offered on the dashboard and the upload page |
-| Upload | Unit's inspector or PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed; one button at a time (Upload, then Assess the unit); "Not being renovated" |
+| Upload | Unit's inspector or PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed; one button at a time (Upload, then Assess the unit); "Not being renovated"; the PM may set a unit budget |
 | Issue review | Unit's inspector or PM | Edit, add, remove issues; yellow boxes on evidence; "Not being renovated" (rooms, categories, a note) and "Left out"; mark a photo on a hand-added issue; queue the Assessor or Planner |
-| Plan | Unit's PM submits; asset manager and admin may view | Tiers side by side, include or drop lines, swap to a fallback, enter estimates, submit; choices are saved as they are made |
+| Plan | Unit's PM edits and submits; asset manager edits a scope waiting for them; admin may view | Tiers side by side; include or drop lines; edit any field of a line; add lines and delete hand-added ones; set the unit budget; submit |
 | Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from |
-| Approvals inbox | Asset manager, PM | Decide scopes and change requests; sign draft POs |
+| Approvals inbox | Asset manager, PM | Decide scopes and change requests (an over-budget one says by how much); sign draft POs |
 | Purchase order | Unit's PM signs; asset manager and admin may view | Sign, record delivery date, download PDF |
 | Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work |
-| Change request | Unit's PM | Add scope while in progress |
+| Change request | Unit's PM | Add scope while in progress, priced either way (below) |
 | QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
 | Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos |
 | Admin | Admin | Users and roles, read-only settings, reference uploads with rollback, email outbox, jobs |
@@ -30,15 +30,29 @@ limited to the units that are theirs.
 
 - Model work is queued; the page shows the job's status.
 - If a unit changed since the page was loaded (someone else submitted or decided, QA re-ran), the
-  action is refused with "reload" and nothing is written. On the plan page this includes choices
-  saved from another tab.
-- Only the unit's PM's plan choices are saved, while the unit is planned. A form that doesn't
-  validate saves nothing and says why. Submit waits for a save still on its way. A save that never
-  reaches the server is not reported (TD-030).
-- An included line that still needs a price is outlined and listed in the total box.
+  action is refused with "reload" and nothing is written. On the plan page this includes anything
+  saved from another tab, and an asset manager's decision on a scope edited since their page
+  showed it.
+- Include ticks are saved as they are made; other changes to a line with its **Save line** button.
+  A form that doesn't validate saves nothing and says why. Submit waits for a save still on its
+  way. A tick that never reaches the server is not reported (TD-030).
+- A line is **install only** (we order the item or estimate its materials; labor is rate ×
+  quantity, at the company rate unless one is typed) or **supply and install** (one price, no
+  purchase order).
+- An included line missing a price or a labor rate is outlined, listed in the total box and blocks
+  submit. A typed rate of 0 counts. An asset manager's save must leave an included line priced.
+- Every saved change to a line is recorded with old and new values. Re-running the Planner keeps
+  lines a person edited or added, and the other lines of those issues.
+- A line can't sit below the priority its issue's severity requires: a re-plan raises it, and
+  submit refuses it.
+- The unit budget is optional and only tightens approval: a scope is approved automatically only
+  at or under both the budget and the company limit. Once the scope has been submitted the PM can
+  only lower it; an asset manager deciding it can change it; after approval nobody can. A change
+  request goes to the asset manager whenever the unit's total with it would be over budget.
 - Sending a file again with a room fills in a missing room; it never replaces one.
 - Uploads stop at the per-phase limit and once a unit is Ready to lease.
-- Work can't be marked complete while a room with approved scope has no after photo.
+- Work can't be marked complete while a room with approved scope has no after photo. A line
+  moved to another room needs one there and in its issue's room.
 - A line whose room has no after media (and there is none without a room) is "not verifiable", so a
   mis-tagged photo means the reviewer asks for evidence again.
 - Nobody reviews QA on a unit they acted on as PM. A very small team may have no eligible reviewer.
