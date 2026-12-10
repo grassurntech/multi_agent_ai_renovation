@@ -36,6 +36,30 @@
   // The one send waiting its turn. Only one: a browser keeps just the last of two forms sent
   // together, so a Submit could overtake the save pressed before it.
   var held = null;
+  var off = []; // the submit buttons this script has switched off
+
+  function switchOff() {
+    Array.prototype.forEach.call(
+      document.querySelectorAll('button[type="submit"]'),
+      function (button) {
+        if (button.disabled) return;
+        button.disabled = true;
+        off.push(button);
+      }
+    );
+  }
+
+  function switchOn() {
+    off.forEach(function (button) {
+      button.disabled = false;
+    });
+    off = [];
+  }
+
+  // A line's form, as opposed to the plan form that saves the ticks.
+  function savesALine(element) {
+    return String(element.id).indexOf("edit-") === 0;
+  }
 
   // htmx marks a form with this class from the moment its save leaves until it has answered:
   // the plan form for a tick, a line's form for a line saved in place.
@@ -45,16 +69,8 @@
 
   // Keeps `send` until the saving is done. Every submit button waits with it.
   function hold(send, leavesThePage) {
-    var buttons = Array.prototype.filter.call(
-      document.querySelectorAll('button[type="submit"]'),
-      function (button) {
-        return !button.disabled;
-      }
-    );
-    buttons.forEach(function (button) {
-      button.disabled = true;
-    });
-    held = { send: send, buttons: buttons, leavesThePage: leavesThePage, over: false };
+    switchOff();
+    held = { send: send, leavesThePage: leavesThePage, over: false };
     look(held, Date.now() + GIVE_UP_MS, 0);
   }
 
@@ -78,11 +94,8 @@
   }
 
   function release() {
-    if (!held) return;
-    held.buttons.forEach(function (button) {
-      button.disabled = false;
-    });
     held = null;
+    switchOn();
   }
 
   // What was waiting is not sent: it was pressed on the understanding that the save worked.
@@ -121,12 +134,22 @@
     }, false);
   });
 
+  // A line saved in place can answer by reloading the page, which would throw away anything
+  // pressed meanwhile. So nothing can be pressed until it has answered.
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    if (savesALine(event.detail.elt)) switchOff();
+  });
+
   document.addEventListener("htmx:afterRequest", function (event) {
-    if (!held || held.over) return;
     var xhr = event.detail.xhr;
-    // The answer reloads the page (another tab saved first), so what is waiting is dropped.
-    if (xhr && xhr.getResponseHeader("HX-Refresh")) held.over = true;
-    else if (!event.detail.successful) giveUp();
+    if (xhr && xhr.getResponseHeader("HX-Refresh")) {
+      // The page is reloading: the buttons stay off, and what was waiting is dropped.
+      if (held) held.over = true;
+    } else if (held) {
+      if (!held.over && !event.detail.successful) giveUp();
+    } else if (savesALine(event.detail.elt)) {
+      switchOn();
+    }
   });
 
   // Coming back with the browser's Back button can restore the page as it was left.

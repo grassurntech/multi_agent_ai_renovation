@@ -27,7 +27,9 @@ function page() {
   }
   function element(name) {
     const listeners = {};
-    const form = { name, listeners, dataset: {}, saving: false, button: { disabled: false },
+    // A line's own form is the one saved in place; its id starts "edit-".
+    const form = { name, id: name.startsWith("card") ? "edit-" + name : "", listeners, dataset: {},
+      saving: false, button: { disabled: false },
       addEventListener: listen(listeners),
       submit() { sent.push(name); } };
     form.querySelector = () => form.button;
@@ -64,7 +66,11 @@ function page() {
   }
   /* htmx about to send a request for a form. */
   function request(form) {
-    const go = () => { form.saving = true; sent.push("htmx " + form.name); };
+    const go = () => {
+      fire(onDocument, "htmx:beforeRequest", { detail: { elt: form } });
+      form.saving = true;
+      sent.push("htmx " + form.name);
+    };
     const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
       detail: { elt: form, issueRequest: go } };
     fire(onDocument, "htmx:confirm", e);
@@ -141,13 +147,31 @@ check("a card saved in place waits too", p.sent, []);
 p.submit(p.plan);
 p.saved();
 check("and goes alone, ahead of a Submit pressed after it", p.sent, ["htmx card"]);
-check("its buttons come back, as the page stays", p.disabled().some(Boolean), false);
+check("and nothing else can be pressed until it answers", p.disabled().every(Boolean), true);
 p.submit(p.plan);
 p.wait(5);
 check("Submit waits for a card still saving", p.sent, ["htmx card"]);
 p.answer(card, "ok");
 p.wait(10);
 check("and goes once it is saved", p.sent, ["htmx card", "plan"]);
+
+// An in-place save can answer by reloading the page, throwing away anything pressed meanwhile.
+for (const [how, off] of [["ok", false], ["failed", false], ["refresh", true]]) {
+  p = page();
+  card = p.element("card");
+  p.element("card two");
+  p.request(card);
+  check(how + ": while a line saves, every button is off", p.disabled().every(Boolean), true);
+  p.answer(card, how);
+  p.wait(10);
+  check(how + ": buttons after the answer are " + (off ? "still off" : "back"),
+    off ? p.disabled().every(Boolean) : p.disabled().some(Boolean), off);
+}
+
+p = page();
+p.element("card");
+p.request(p.plan);
+check("a tick saving leaves the buttons alone", p.disabled().some(Boolean), false);
 
 p = page();
 controls = p.element("controls");
