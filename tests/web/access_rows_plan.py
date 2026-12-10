@@ -215,6 +215,14 @@ ROWS: list[Row] = [
         data={"line_seen": line_version(_manual_line(""))},
         params=_delete_target,
     ),
+    Row(
+        "POST",
+        "/units/{unit_id}/budget",
+        PM | AM,
+        ok=frozenset({303}),
+        data={"budget": "9000"},
+        params=_as_editor,
+    ),
     Row("GET", "/approvals", PM | AM, ok=frozenset({200})),
     Row(
         "POST",

@@ -104,6 +104,7 @@
 .line-edit:has(.supply-select option[value="supply_install"]:checked) .only-install { display: none; }
 .line-edit:not(:has(.supply-select option[value="supply_install"]:checked)) .only-supply-install { display: none; }
 .plan-add { margin-top: var(--space-5); max-width: 420px; }
+.plan-budget { margin-bottom: var(--space-5); max-width: 420px; }
 
 /* Stuck to the bottom only where there is room: on a phone it would cover most of the screen. */
 .plan-summary {

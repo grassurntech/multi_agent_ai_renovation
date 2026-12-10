@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
+from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, PurchaseOrder, Unit, User
 from reno_agents.services.coordination import decide_change_request
@@ -67,6 +68,7 @@ def inbox(
             change = ""
             if approval.original_total is not None:
                 change = f"first approved at {_money(approval.original_total)}"
+            over = over_budget(approval.total, approval.budget)
             approvals.append(
                 {
                     "id": approval.id,
@@ -79,6 +81,7 @@ def inbox(
                     "requested_by": names.get(approval.requested_by or "", "someone"),
                     "requested_on": approval.created_at.date().isoformat(),
                     "change": change,
+                    "over": _money(over) if over is not None else "",
                     "can_decide": approval.requested_by != user.id,
                 }
             )

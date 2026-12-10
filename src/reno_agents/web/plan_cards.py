@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
-from reno_agents.db.models import Activity, Issue, ScopeLine, User
+from reno_agents.db.models import Activity, Issue, ScopeLine, Unit, User
 from reno_agents.domain.enums import Tier
 from reno_agents.inventory.schema import InventoryItem
 from reno_agents.media.intake import ROOMS
@@ -87,6 +87,12 @@ _LABELS = {
     "included": "In the scope",
     "labor_rate_overridden": "Rate overridden",
 }
+
+
+def budget_form(unit: Unit, back: str, refused: tuple[str, str] | None = None) -> dict[str, str]:
+    """What ``plan/_budget_form.html`` shows. ``refused`` is (what was typed, why not)."""
+    typed, error = refused or (_amount_text(unit.budget), "")
+    return {"unit_id": unit.id, "back": back, "value": typed, "error": error}
 
 
 # --- text --------------------------------------------------------------------------------------

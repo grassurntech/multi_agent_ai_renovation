@@ -32,7 +32,9 @@ from reno_agents.calc.costing import (
     MissingEstimate,
     MissingLaborRate,
     MissingPrice,
+    approval_limit,
     line_cost_at_rate,
+    over_budget,
 )
 from reno_agents.calc.money import to_money
 from reno_agents.config import Settings
@@ -58,6 +60,7 @@ from reno_agents.web.errors import error_response
 from reno_agents.web.plan_cards import (
     TIERS,
     FailedEdit,
+    budget_form,
     items_today,
     line_view,
     money,
@@ -210,8 +213,11 @@ def price_selection(
     *,
     today: date,
     settings: Settings,
+    budget: Decimal | None = None,
 ) -> PlanTotal:
     """What ``submit_scope`` would total for ``selection``, priced the same way.
+
+    The asset manager is needed over the company limit, or the unit's ``budget`` if lower.
 
     Nothing is stored. Ids that aren't in ``lines`` are ignored. A swap that isn't one of the
     line's options, or an item no longer approved, raises ``ValueError``.
@@ -254,13 +260,14 @@ def price_selection(
     column = {key: i for i, (key, _) in enumerate(TIERS)}
     unpriced.sort(key=lambda found: column.get(found[0].tier, len(column)))  # stable
     missing = len(unpriced)
+    limit = approval_limit(settings.approval_threshold, budget)
     return PlanTotal(
         total=total,
         by_tier={k: to_money(v) for k, v in by_tier.items()},
         included=included,
         missing=missing,
-        needs_asset_manager=total > settings.approval_threshold,
-        threshold=settings.approval_threshold,
+        needs_asset_manager=total > limit,
+        threshold=limit,
         currency=settings.currency,
         missing_lines=tuple(
             (line.id, short_name(line), ", ".join(_NEEDS[name] for name in needs))
@@ -306,10 +313,14 @@ def render_plan(
     user: User,
     *,
     failed: FailedEdit | None = None,
+    refused: tuple[str, str] | None = None,
     status_code: int = 200,
 ) -> Response:
-    """The whole plan page; ``failed`` reopens the panel whose save was refused."""
+    """The whole plan page. ``failed`` reopens the panel whose save was refused; ``refused``
+    is a budget that was (what was typed, why not)."""
     context = plan_context(request, s, unit, user, failed=failed)
+    if refused is not None or context["panels"] or context["add_panel"] is not None:
+        context["budget_form"] = budget_form(unit, "plan", refused)
     return render(request, "plan/plan.html", context, status_code=status_code)
 
 
@@ -327,7 +338,14 @@ def plan_context(
     # As whom this person may edit lines now; the routes and the service check it again.
     role = editing_as(s, unit, user.id)
 
-    total = price_selection(lines, selection_from_rows(lines), ref, today=today, settings=settings)
+    total = price_selection(
+        lines,
+        selection_from_rows(lines),
+        ref,
+        today=today,
+        settings=settings,
+        budget=unit.budget,
+    )
     columns = []
     views = {line.id: line_view(line, items, ref) for line in lines}
     for key, label in TIERS:
@@ -369,6 +387,7 @@ def plan_context(
         "add_panel": add_panel,
         "choices": choices,
         "currency": settings.currency,
+        "budget_form": None,  # render_plan sets it for whoever may change the budget
         "stage_seen": unit.stage,
         "lines_seen": lines_digest(
             (line.id for line in editable_lines), approval.id if approval else ""
@@ -391,10 +410,12 @@ def plan_context(
 def _approval_view(approval: Approval | None) -> dict[str, Any] | None:
     if approval is None:
         return None
+    over = over_budget(approval.total, approval.budget)
     return {
         "decision": approval.decision,
         "note": approval.note or "",
         "total": money(approval.total),
+        "over": money(over) if over is not None else "",
         "decided": approval.decided_at.date().isoformat() if approval.decided_at else "",
     }
 
@@ -439,7 +460,9 @@ def plan_total(
         selection = selection_from_form(form, lines)
         if saving:
             _refuse_unknown_lines(selection, lines)
-        total = price_selection(lines, selection, ref, today=today, settings=settings)
+        total = price_selection(
+            lines, selection, ref, today=today, settings=settings, budget=unit.budget
+        )
         if saving:
             before = {line.id: line_version(line) for line in lines}
             save_scope_draft(s, unit.id, selection, actor_id=user.id, ref=ref, today=today)

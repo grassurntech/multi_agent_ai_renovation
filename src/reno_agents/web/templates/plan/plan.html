@@ -24,6 +24,14 @@
   {% endif %}
 {% endif %}
 
+{% if approval and approval.over %}
+<p class="alert alert-warn">Over budget by {{ currency }} {{ approval.over }}.</p>
+{% endif %}
+
+{% if budget_form %}
+<div class="plan-budget">{% include "plan/_budget_form.html" %}</div>
+{% endif %}
+
 {% if not has_lines %}
 <div class="card">
   <p>This unit has no plan yet (stage: {{ stage.replace("_", " ") }}). The plan appears here once the Planner has run.</p>
