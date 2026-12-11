@@ -86,6 +86,9 @@ class World:
             "report_id": u.report_id, "approval_id": u.approval_id, "job_id": u.job_id,
             "user_id": self.user_id, "upload_id": "00000000-0000-0000-0000-000000000000",
             "outbox_id": self.unit.extra["outbox_id"], "kind": "inventory", "section": "budget",
+            # CSRF is checked before anything is looked up, so these need not exist.
+            "vendor_id": "00000000-0000-0000-0000-000000000000",
+            "commission_id": "00000000-0000-0000-0000-000000000000",
         }  # fmt: skip
         return template.format(**values)
 

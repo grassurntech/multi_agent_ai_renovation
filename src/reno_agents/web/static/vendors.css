@@ -4,7 +4,7 @@
 .vendor + .vendor { margin-top: var(--space-4); }
 .vendor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .vendor-head h2 { margin: 0; font-size: var(--text-h3); font-weight: 500; }
-.vendor summary, .vendor-add summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 500; }
+.vendor summary, .vendor-add summary { cursor: pointer; padding: var(--space-3) 0; color: var(--teal-dark); font-weight: 500; }
 .vendor-form { display: grid; grid-template-columns: 1fr; gap: var(--space-3); margin-top: var(--space-3); align-items: start; }
 .vendor-form .field { margin: 0; }
 .vendor-form .btn { justify-self: start; }
