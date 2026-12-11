@@ -62,6 +62,7 @@ from reno_agents.timeutil import local_today
 from reno_agents.web.commission_view import commission_context
 from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
 from reno_agents.web.forms import parse_money
+from reno_agents.web.link_view import link_context
 from reno_agents.web.routes.plan import form_data, require_unit_pm
 from reno_agents.web.templating import render
 from reno_agents.web.unit_view import date_text, label, money, number, stage_title
@@ -84,6 +85,8 @@ NOTICES = {
     "quote_pending": "The quote is over plan, so it was sent to the asset manager.",
     "commission_cancelled": "The work was taken back from the vendor.",
     "vendor_invoice": "Vendor invoice recorded and split across its lines.",
+    "link_added": "Task order saved.",
+    "link_removed": "Task order saved: that wait was removed.",
     "change_auto": "Change request applied: it was small enough to approve at once.",
     "change_pending": "Change request sent to the asset manager, who decides it in their inbox.",
 }
@@ -348,6 +351,7 @@ def page_context(
     waiting = pending_change is not None or vendors["quote_pending"]
     return {
         **vendors,
+        **link_context(s, unit, user, tasks),
         "unit": {
             "id": unit.id,
             "code": unit.code,

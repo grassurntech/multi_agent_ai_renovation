@@ -874,9 +874,19 @@ def _commission_text(detail: Any) -> str | None:
     return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
 
 
+def _link_text(action: str, detail: Any) -> str | None:
+    """``Paint walls must finish before Lay floor``: the work, never task ids."""
+    if not isinstance(detail, dict) or "before" not in detail or "after" not in detail:
+        return detail_text(detail)
+    verb = "no longer has to" if action == "task_link_removed" else "must"
+    return " ".join(f"{detail['before']} {verb} finish before {detail['after']}".split())
+
+
 def _activity_text(action: str, detail: Any, names: Mapping[str, str]) -> str | None:
     if action == PEOPLE_CHANGED:
         return _people_text(detail, names)
+    if action.startswith("task_link_"):
+        return _link_text(action, detail)
     if action.startswith("commission_"):
         return _commission_text(detail)
     return detail_text(detail)
