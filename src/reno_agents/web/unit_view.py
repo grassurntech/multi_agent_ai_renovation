@@ -54,6 +54,7 @@ from reno_agents.services.overview import Overview, unit_overview
 from reno_agents.services.qa_review import barred_reviewers
 from reno_agents.services.task_links import unit_links
 from reno_agents.timeutil import local_today
+from reno_agents.web.templating import ALL_BOXES
 
 PHASES: tuple[tuple[str, str], ...] = (
     ("before", "Before"),
@@ -240,6 +241,7 @@ class MediaItem:
     alt: str
     duration: str | None
     has_thumb: bool  # a photo always; a video once the Assessor has extracted a frame from it
+    ev: str = ""  # ``ALL_BOXES`` for a photo with something marked on it
 
 
 @dataclass(frozen=True)
@@ -256,6 +258,18 @@ class PhaseGroup:
     rooms: list[RoomGroup]
 
 
+def boxed_media(s: Session, unit_id: str) -> set[str]:
+    """The unit's media with a box from at least one issue that hasn't been removed."""
+    rows = s.scalars(
+        select(IssueEvidence.media_id)
+        .join(Issue, Issue.id == IssueEvidence.issue_id)
+        .where(
+            Issue.unit_id == unit_id, Issue.removed.is_(False), IssueEvidence.box_x1.is_not(None)
+        )
+    )
+    return set(rows)
+
+
 def media_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[str, Any]:
     rows = list(s.scalars(select(Media).where(Media.unit_id == unit.id)))
     rows.sort(key=lambda m: (room_rank(m.room), m.created_at, m.id))
@@ -265,6 +279,7 @@ def media_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
         if videos
         else set()
     )
+    boxed = boxed_media(s, unit.id)
     by_phase: dict[str, dict[str, list[MediaItem]]] = defaultdict(lambda: defaultdict(list))
     for m in rows:
         room = m.room or "No room"
@@ -276,6 +291,7 @@ def media_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
                 f"{m.phase} {m.kind}, {room}",
                 duration,
                 has_thumb=m.kind == "photo" or m.id in framed,
+                ev=ALL_BOXES if m.kind == "photo" and m.id in boxed else "",
             )
         )
     known = [key for key, _ in PHASES]
@@ -304,6 +320,7 @@ class EvidenceLink:
     media_id: str
     text: str
     fragment: str  # "" or "#t=12.5"
+    ev: str = ""  # the evidence id, if it has a box to draw
 
 
 @dataclass(frozen=True)
@@ -352,7 +369,8 @@ def issues_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict
             else:
                 text = m.kind
                 fragment = ""
-            links_out.append(EvidenceLink(m.id, f"{text} ({m.room or 'no room'})", fragment))
+            box = e.id if e.box_x1 is not None else ""
+            links_out.append(EvidenceLink(m.id, f"{text} ({m.room or 'no room'})", fragment, box))
         quantity = None
         shown = i.confirmed_quantity if i.confirmed_quantity is not None else i.est_quantity
         if shown is not None:

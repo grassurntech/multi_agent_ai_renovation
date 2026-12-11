@@ -32,7 +32,7 @@ from reno_agents.services.qa_review import (
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
 from reno_agents.web.bundle import qa_bundle_zip
-from reno_agents.web.deps import DB, owned, require_roles, unit_for
+from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
 from reno_agents.web.pdf import qa_report_pdf
 from reno_agents.web.qa_view import (
     EARLIER_LIMIT,
@@ -49,6 +49,8 @@ router = APIRouter()
 
 # Admin is not listed: the plan names the QA reviewer, the PM and the asset manager.
 VIEWERS = ("qa_reviewer", "pm", "asset_manager")
+# An admin may also read the page (they see every unit and its photos), but not download the files.
+PAGE_VIEWERS = (*VIEWERS, "admin")
 NOTE_MAX = 2000  # the service's REVIEW_NOTE_MAX; a longer note is refused before the service
 
 
@@ -74,7 +76,7 @@ def _unit_ref(unit: Unit) -> dict[str, str]:
 @router.get("/units/{unit_id}/qa")
 def qa_page(
     request: Request,
-    user: User = Depends(require_roles(*VIEWERS)),  # before the unit: a 403 never says "exists"
+    user: User = Depends(require_roles(*PAGE_VIEWERS)),  # first: a 403 never says "exists"
     unit: Unit = Depends(unit_for),
     s: Session = DB,
 ) -> Response:
@@ -96,6 +98,7 @@ def qa_page(
         "can_decide": reviewer_here and user.id not in barred_reviewers(s, unit),
         "completed_by_you": completed_by_you,
         "can_rerun": in_review and (assigned or is_pm(unit, user)),
+        "can_download": any(has_role(user, role) for role in VIEWERS),
     }
     return render(request, "qa/page.html", context)
 
