@@ -202,8 +202,7 @@ def test_a_removed_issues_box_is_not_drawn_by_its_evidence_id(
 ) -> None:
     """The unit page linked ``ev=<id>``; the issue is then removed; the link is followed.
 
-    The change says removed issues' boxes are never drawn. ``_evidence_box`` doesn't look at
-    ``Issue.removed``, so the old link still draws the removed issue's box.
+    Removed issues' boxes are never drawn, so the old link opens the plain photo.
     """
     u = add_unit(factory, "QF-RM-LATE", stage="assessed")
     m = add_media(factory, store, u)
