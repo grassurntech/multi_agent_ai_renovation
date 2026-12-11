@@ -29,10 +29,9 @@ admin.
   section. The daily run escalates a slip of more than 7 days, a projected overspend of more than
   10%, and a task blocked for more than 2 days.
 - Leasing ends at "Ready to lease". The app stores no rent, leased status or move-in date.
-- "Starting a unit" (`start-unit.md`, accepted but not yet on main when this was written) adds a
-  **Start unit** button and dates the schedule from it. *Builder's call:* batch 4 is built after
-  it merges. "Work started" means its Start event, and migration numbers below are "the next
-  free ones" if it takes 0008.
+- "Work started" means the unit's first `FIRST_PO_SIGNED` stage event. Today that's the first
+  signed PO, or **Start work** for a unit with no PO. (A separate "Start unit" design was
+  dropped by the owner on 2026-12-11.)
 
 ## Goals, non-goals, anti-goals
 
@@ -304,5 +303,4 @@ unique per pair.
   - "handover" defined (§3);
   - the plan cost is what's left of the plan, and rework is 0 (§6);
   - supply-and-install invoices stay `materials`, and projected spend is worked out per line (§7);
-  - reversals across non-neighbouring steps are refused (§8);
-  - batch 4 is built after Start unit.
+  - reversals across non-neighbouring steps are refused (§8).

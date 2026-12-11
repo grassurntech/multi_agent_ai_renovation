@@ -30,11 +30,11 @@ ruff, mypy, uv.
 **Spec:** [docs/design-docs/delivery-and-oversight.md](../../design-docs/delivery-and-oversight.md)
 
 **Before Task 1:**
-- Build after "Starting a unit" (`start-unit.md`) has merged to `main`.
-- Run `uv run alembic heads`. The migrations below are named 0008, 0009 and 0010; if Start unit
-  took 0008, use the next free numbers and chain `down_revision` from the head.
-- "Work started" is Start unit's event. Look up its name in `domain/enums.py:Event`. It is
-  `FIRST_PO_SIGNED` if Start unit didn't add one.
+- Branch `user-testing-batch-4-overview` from `design/user-testing-batch-4`, so the design and
+  this plan travel with PR 1.
+- Run `uv run alembic heads`. It should be `0007`, and the migrations here are 0008, 0009 and
+  0010.
+- "Work started" is the unit's first `Event.FIRST_PO_SIGNED` stage event.
 
 ## Global Constraints
 
