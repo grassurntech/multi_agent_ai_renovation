@@ -9,7 +9,7 @@
 <figure class="evidence">
   {% if rects %}
   <span class="boxed">
-    <img src="{{ picture }}" alt="{% if is_video %}Video frame at {{ at }} s{% else %}{{ phase }} photo{% endif %}, {{ room }}, with {% if rects|length == 1 %}the issue{% else %}{{ rects|length }} issues{% endif %} marked">
+    <img src="{{ picture }}" alt="{% if is_video %}Video frame at {{ at }} s{% else %}{{ phase }} photo{% endif %}, {{ room }}, with {% if rects|length == 1 %}the issue marked{% else %}{{ rects|length }} areas marked{% endif %}">
     {% for rect in rects %}{{ box_layer(rect) }}{% endfor %}
   </span>
   {% elif is_video %}

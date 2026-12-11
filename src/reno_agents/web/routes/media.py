@@ -247,7 +247,7 @@ def _photo_boxes(s: Session, unit_id: str, media_id: str) -> list[Box]:
 def _evidence_box(
     s: Session, unit_id: str, media: Media, evidence_id: str
 ) -> tuple[IssueEvidence, Box] | None:
-    """The box of ``evidence_id``, only if it is on this media and its issue is in this unit."""
+    """The box of ``evidence_id``, if it is on this media and its issue is live in this unit."""
     row = s.scalar(
         select(IssueEvidence)
         .join(Issue, Issue.id == IssueEvidence.issue_id)
@@ -255,6 +255,7 @@ def _evidence_box(
             IssueEvidence.id == evidence_id,
             IssueEvidence.media_id == media.id,
             Issue.unit_id == unit_id,
+            Issue.removed.is_(False),
         )
     )
     box = None if row is None else stored_box(row)

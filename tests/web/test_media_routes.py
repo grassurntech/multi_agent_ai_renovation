@@ -620,7 +620,7 @@ def test_unit_page_links_open_with_the_issue_boxes(
     every = client.get(f"/units/{u}/media/{m}/view?back=unit&ev=all").text
     assert every.count(LAYER) == 2  # not the removed issue's
     assert 'x="600" y="600"' in every and 'x="100" y="100"' not in every
-    assert "with 2 issues marked" in every
+    assert "with 2 areas marked" in every
 
 
 def test_leasing_never_sees_the_boxes_even_asking_for_all(
