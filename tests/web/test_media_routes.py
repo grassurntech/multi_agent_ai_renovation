@@ -22,7 +22,7 @@ from seed_units import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.db.models import IssueEvidence, User
+from reno_agents.db.models import Issue, IssueEvidence, User
 from reno_agents.media.store import MediaStore
 from reno_agents.services.media_sweep import sweep_orphans
 
@@ -587,3 +587,50 @@ def test_leasing_sees_after_photos_of_a_ready_unit_only(
     assert login(client, make_user(*roles).email) == 303
     assert client.get(f"/units/{ready}/media/{after}").status_code == 200
     assert client.get(f"/units/{ready}/media/{before}").status_code == 404
+
+
+@pytest.mark.parametrize("role", ["pm", "admin"])
+def test_unit_page_links_open_with_the_issue_boxes(
+    client: TestClient,
+    login_as: LoginAs,
+    factory: sessionmaker[Session],
+    store: MediaStore,
+    role: str,
+) -> None:
+    u = add_unit(factory, "B-UNIT", stage="assessed")
+    m = add_media(factory, store, u)
+    ev = _boxed(factory, u, m)
+    _boxed(factory, u, m, box=(0.6, 0.6, 0.9, 0.9))
+    removed = _boxed(factory, u, m, box=(0.1, 0.1, 0.2, 0.2))
+    with factory() as s:
+        row = s.get(IssueEvidence, removed)
+        assert row is not None
+        issue = s.get(Issue, row.issue_id)
+        assert issue is not None
+        issue.removed = True
+        s.commit()
+    login_as(role)
+
+    page = client.get(f"/units/{u}").text
+
+    # an issue's own evidence link draws that issue's box; the gallery draws every box
+    assert f'href="/units/{u}/media/{m}/view?back=unit&amp;ev={ev}"' in page
+    assert f'href="/units/{u}/media/{m}/view?back=unit&amp;ev=all"' in page
+    assert client.get(f"/units/{u}/media/{m}/view?back=unit&ev={ev}").text.count(LAYER) == 1
+    every = client.get(f"/units/{u}/media/{m}/view?back=unit&ev=all").text
+    assert every.count(LAYER) == 2  # not the removed issue's
+    assert 'x="600" y="600"' in every and 'x="100" y="100"' not in every
+    assert "with 2 issues marked" in every
+
+
+def test_leasing_never_sees_the_boxes_even_asking_for_all(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session], store: MediaStore
+) -> None:
+    u = add_unit(factory, "B-LEASE", stage="ready_to_lease")
+    m = add_media(factory, store, u, phase="after")
+    _boxed(factory, u, m)
+    login_as("leasing")
+
+    resp = client.get(f"/units/{u}/media/{m}/view?ev=all")
+
+    assert resp.status_code == 200 and LAYER not in resp.text

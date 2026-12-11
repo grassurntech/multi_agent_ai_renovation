@@ -25,7 +25,13 @@ def _qa_unit(world: World, user: User | None) -> Mapping[str, str]:
 
 
 ROWS: list[Row] = [
-    Row("GET", "/units/{unit_id}/qa", QA_VIEWERS, ok=frozenset({200}), params=_qa_unit),
+    Row(
+        "GET",
+        "/units/{unit_id}/qa",
+        QA_VIEWERS | {"admin"},
+        ok=frozenset({200}),
+        params=_qa_unit,
+    ),
     Row(
         "POST",
         "/units/{unit_id}/qa/decide",

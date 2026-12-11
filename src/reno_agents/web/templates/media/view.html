@@ -7,10 +7,10 @@
 <p class="muted">{{ unit_code }} · {{ room }} · {{ phase }} · {{ taken }}</p>
 <p><a class="btn btn-primary" href="{{ back_href }}">{{ back_text }}</a></p>
 <figure class="evidence">
-  {% if rect %}
+  {% if rects %}
   <span class="boxed">
-    <img src="{{ picture }}" alt="{% if is_video %}Video frame at {{ at }} s{% else %}{{ phase }} photo{% endif %}, {{ room }}, with the issue marked">
-    {{ box_layer(rect) }}
+    <img src="{{ picture }}" alt="{% if is_video %}Video frame at {{ at }} s{% else %}{{ phase }} photo{% endif %}, {{ room }}, with {% if rects|length == 1 %}the issue{% else %}{{ rects|length }} issues{% endif %} marked">
+    {% for rect in rects %}{{ box_layer(rect) }}{% endfor %}
   </span>
   {% elif is_video %}
   <video controls preload="metadata" src="{{ src }}">Your browser can't play this video. Open the original file instead.</video>

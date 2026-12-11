@@ -14,7 +14,7 @@
           <span class="tag">Video{% if item.duration %} · {{ item.duration }}{% endif %}</span>
         </a>
         {% else %}
-        <a class="media-tile" href="{{ evidence_url(unit.id, item.id, "unit") }}">
+        <a class="media-tile" href="{{ evidence_url(unit.id, item.id, "unit", ev=item.ev) }}">
           <img src="/units/{{ unit.id }}/media/{{ item.id }}/thumb" alt="{{ item.alt }}" loading="lazy" width="160" height="120">
         </a>
         {% endif %}

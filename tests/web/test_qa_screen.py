@@ -15,7 +15,17 @@ from qa_support import HOSTILE, QaWorld, make_qa_unit
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from reno_agents.db.models import Job, Media, QaReport, ScopeLine, StageEvent, Task, Unit, User
+from reno_agents.db.models import (
+    IssueEvidence,
+    Job,
+    Media,
+    QaReport,
+    ScopeLine,
+    StageEvent,
+    Task,
+    Unit,
+    User,
+)
 
 
 @pytest.fixture
@@ -85,7 +95,7 @@ def test_qa_page_roles_that_may_see_it(
     assert client.get(f"/units/{world.unit_id}/qa").status_code == 200
 
 
-@pytest.mark.parametrize("role", ["field_inspector", "leasing", "admin"])
+@pytest.mark.parametrize("role", ["field_inspector", "leasing"])
 def test_qa_page_other_roles_403(client: TestClient, login_as: LoginAs, world: QaWorld,
                                  role: str) -> None:  # fmt: skip
     login_as(role)
@@ -613,3 +623,39 @@ def test_rerun_for_other_roles_is_403(
     login_as("asset_manager")
     resp = client.post(f"/units/{world.unit_id}/qa/rerun", data={"csrf_token": csrf(client)})
     assert resp.status_code == 403
+
+
+@pytest.mark.parametrize("role", ["qa_reviewer", "admin"])
+def test_before_links_open_with_the_issue_box(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    login_as: LoginAs,
+    world: QaWorld,
+    role: str,
+) -> None:
+    photo = world.media["before_kitchen"]
+    with factory() as s:
+        row = s.scalars(select(IssueEvidence).where(IssueEvidence.media_id == photo)).one()
+        row.box_x1, row.box_y1, row.box_x2, row.box_y2 = (0.25, 0.25, 0.5, 0.5)
+        s.commit()
+        ev = row.id
+    login_as(role)
+
+    page = client.get(f"/units/{world.unit_id}/qa")
+
+    assert page.status_code == 200
+    assert f'href="/units/{world.unit_id}/media/{photo}/view?back=qa&amp;ev={ev}"' in page.text
+    unit_page = client.get(f"/units/{world.unit_id}").text
+    assert f'href="/units/{world.unit_id}/qa"' in unit_page
+
+
+def test_an_admin_reads_the_qa_review_but_is_offered_no_decision(
+    client: TestClient, login_as: LoginAs, world: QaWorld
+) -> None:
+    login_as("admin")
+
+    html = client.get(f"/units/{world.unit_id}/qa").text
+
+    assert "Line verdicts" in html
+    assert 'name="decision"' not in html and "/qa/rerun" not in html
+    assert "/pdf" not in html and "bundle.zip" not in html  # the files stay as they were

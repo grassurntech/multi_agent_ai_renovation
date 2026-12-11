@@ -24,10 +24,12 @@
     </p>
   </div>
   <p class="hint">{{ r.created }} · checked by {{ r.model }}{% if r.reviewer %} · reviewed by {{ r.reviewer }}{% endif %}</p>
+  {% if can_download %}
   <p class="qa-downloads">
     <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ r.id }}/pdf">Open PDF</a>
     <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ r.id }}/bundle.zip">Download bundle (zip)</a>
   </p>
+  {% endif %}
 
   <dl class="qa-figures">
     {% for f in r.figures %}
@@ -68,13 +70,13 @@
       <div>
         <p class="qa-evidence-title">Before</p>
         <ul class="qa-links">
-          {% for m in line.before %}<li><a href="{{ evidence_url(unit.id, m.media_id, "qa", m.fragment) }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
+          {% for m in line.before %}<li><a href="{{ evidence_url(unit.id, m.media_id, "qa", m.fragment, ev=m.ev) }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
         </ul>
       </div>
       <div>
         <p class="qa-evidence-title">After</p>
         <ul class="qa-links">
-          {% for m in line.after %}<li><a href="{{ evidence_url(unit.id, m.media_id, "qa", m.fragment) }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
+          {% for m in line.after %}<li><a href="{{ evidence_url(unit.id, m.media_id, "qa", m.fragment, ev=m.ev) }}">{{ m.text }}</a></li>{% else %}<li class="muted">None</li>{% endfor %}
         </ul>
       </div>
     </div>
@@ -153,8 +155,10 @@
   </dl>
   {% if e.summary %}<p class="qa-text">{{ e.summary }}</p>{% endif %}
   {% if e.review_note %}<p class="qa-text">Reviewer's note: {{ e.review_note }}</p>{% endif %}
+  {% if can_download %}
   <p><a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ e.id }}/pdf">Open PDF</a>
   <a class="btn btn-ghost btn-sm" href="/units/{{ unit.id }}/qa/{{ e.id }}/bundle.zip">Download bundle (zip)</a></p>
+  {% endif %}
 </details>
 {% endfor %}
 {% if earlier_total > earlier|length %}<p class="muted">Showing the {{ earlier|length }} most recent of {{ earlier_total }} earlier reports.</p>{% endif %}
