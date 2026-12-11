@@ -20,7 +20,7 @@
     </div>
     <p class="muted">Requested by {{ item.requested_by }}{% if item.requested_on %} on {{ item.requested_on }}{% endif %}{% if item.change %} · {{ item.change }}{% endif %}</p>
     {% if item.over %}<p class="alert alert-warn">Over budget by {{ item.currency }} {{ item.over }}.</p>{% endif %}
-    {% if item.quote_over %}<p class="alert alert-warn">Quote over plan by {{ item.currency }} {{ item.quote_over }}. Approving adds that to the approved budget.</p>{% endif %}
+    {% if item.quote_over %}<p class="alert alert-warn">Quote over plan by {{ item.currency }} {{ item.quote_over }}. {{ item.quote_effect }}</p>{% endif %}
     {% if item.can_decide %}
     <form class="stack" method="post" action="/approvals/{{ item.id }}/decide">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

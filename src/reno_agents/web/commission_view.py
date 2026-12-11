@@ -22,6 +22,7 @@ _STATUS_WORDS = {
     "committed": "committed",
     "rejected": "rejected",
     "cancelled": "cancelled",
+    "superseded": "replaced",
 }
 
 
@@ -72,9 +73,10 @@ def commission_context(s: Session, unit: Unit, user: User, tasks: Sequence[Task]
     shown = []
     for c in rows:
         spent = invoiced(s, c.id)
-        if c.status == "superseded" or (c.status == "cancelled" and not spent):
-            continue
         over = over_quote(s, c)
+        # A replaced version is shown only while it carries a warning.
+        if (c.status == "superseded" and over is None) or (c.status == "cancelled" and not spent):
+            continue
         choices = [(i, described.get(i, ""), True) for i in members[c.id]]
         choices += [(t.id, described[t.id], False) for t in free]
         shown.append(

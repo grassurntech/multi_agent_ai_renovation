@@ -337,8 +337,10 @@ class Commission(Base):
     status: Mapped[str]  # pending | committed | rejected | cancelled | superseded
     approval_id: Mapped[str | None] = _fk_opt("approvals.id")
     replaces_id: Mapped[str | None] = _fk_opt("commissions.id")
-    # What approving this quote added to the approved budget.
+    # What this quote still adds to the approved budget.
     budget_raise: Mapped[Decimal] = mapped_column(default=Decimal("0"))
+    # What had been invoiced when it was cancelled; anything billed later is over quote.
+    invoiced_at_cancel: Mapped[Decimal | None]
     created_by: Mapped[str | None] = _fk_opt("users.id")
     created_at: Mapped[datetime] = _now()
     decided_by: Mapped[str | None] = _fk_opt("users.id")

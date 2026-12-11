@@ -13,6 +13,7 @@ together get one effect.
 """
 
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -23,7 +24,7 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, Commission, PurchaseOrder, Unit, User, Vendor
-from reno_agents.services.commissions import decide_commission
+from reno_agents.services.commissions import budget_change, decide_commission
 from reno_agents.services.coordination import decide_change_request
 from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
 from reno_agents.services.reference_admin import active_reference
@@ -45,6 +46,15 @@ CHANGED_SINCE_SEEN = (
 
 def _money(amount: Any) -> str:
     return f"{amount:,.2f}"
+
+
+def _budget_effect(change: Decimal, currency: str) -> str:
+    """What approving a vendor quote will do to the approved budget, in words."""
+    if change > 0:
+        return f"Approving adds {currency} {_money(change)} to the approved budget."
+    if change < 0:
+        return f"Approving takes {currency} {_money(-change)} off the approved budget."
+    return "Approving leaves the approved budget as it is."
 
 
 @router.get("/approvals")
@@ -70,22 +80,30 @@ def inbox(
                 select(User).where(User.id.in_({a.requested_by for a, _ in rows if a.requested_by}))
             )
         }
-        vendors = dict(
-            s.execute(
-                select(Commission.approval_id, Vendor.name)
+        quotes = {
+            commission.approval_id: (commission, vendor)
+            for commission, vendor in s.execute(
+                select(Commission, Vendor)
                 .join(Vendor, Vendor.id == Commission.vendor_id)
                 .where(Commission.approval_id.in_([a.id for a, _ in rows]))
             ).all()
-        )
+        }
         for approval, unit in rows:
-            change = quote_over = ""
+            change = quote_over = quote_effect = vendor_name = ""
             quoted = approval.kind == "commission"
-            if approval.original_total is not None:
-                if quoted:  # the original total is what the plan had left for these tasks
-                    quote_over = _money(approval.total - approval.original_total)
-                    change = f"plan {_money(approval.original_total)}"
-                else:
-                    change = f"first approved at {_money(approval.original_total)}"
+            if quoted and approval.id in quotes:
+                commission, vendor = quotes[approval.id]
+                vendor_name = vendor.name + ("" if vendor.active else " (deactivated)")
+                # The original total is what the plan had left for these tasks.
+                plan = approval.original_total or Decimal("0")
+                quote_over = _money(approval.total - plan)
+                change = f"plan {_money(plan)}"
+                old = s.get(Commission, commission.replaces_id) if commission.replaces_id else None
+                if old is not None and old.status == "committed":
+                    change += f" · committed now at {_money(old.quote)}"
+                quote_effect = _budget_effect(budget_change(s, commission), settings.currency)
+            elif approval.original_total is not None:
+                change = f"first approved at {_money(approval.original_total)}"
             over = None if quoted else over_budget(approval.total, approval.budget)
             approvals.append(
                 {
@@ -95,8 +113,9 @@ def inbox(
                     "unit_code": unit.code,
                     "unit_label": unit.label,
                     "href": f"/units/{unit.id}/{'tracking' if quoted else 'plan'}",
-                    "vendor": vendors.get(approval.id, ""),
+                    "vendor": vendor_name,
                     "quote_over": quote_over,
+                    "quote_effect": quote_effect,
                     "total": _money(approval.total),
                     "currency": settings.currency,
                     "requested_by": names.get(approval.requested_by or "", "someone"),

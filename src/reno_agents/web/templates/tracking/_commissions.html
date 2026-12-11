@@ -30,7 +30,7 @@
       <h3 class="trk-title">{{ c.vendor }}</h3>
       <span class="tag{% if c.status == 'committed' %} teal{% elif c.status == 'pending' %} warn{% endif %}">{{ c.status_word }}</span>
     </div>
-    <p class="trk-meta">Quote {{ currency }} {{ c.quote }} · plan {{ currency }} {{ c.plan }}{% if c.invoiced %} · invoiced {{ currency }} {{ c.invoiced }}{% endif %}{% if c.over %} <span class="tag danger">{{ c.over }} over quote</span>{% endif %}</p>
+    <p class="trk-meta">Quote {{ currency }} {{ c.quote }} · plan {{ currency }} {{ c.plan }}{% if c.invoiced %} · invoiced {{ currency }} {{ c.invoiced }}{% endif %}{% if c.over %} <span class="tag danger">Invoiced {{ currency }} {{ c.over }} over quote</span>{% endif %}</p>
     <ul class="trk-meta">
       {% for name in c.tasks %}<li>{{ name }}</li>{% endfor %}
     </ul>

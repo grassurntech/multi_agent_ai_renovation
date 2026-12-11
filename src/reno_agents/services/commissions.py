@@ -2,7 +2,9 @@
 oversight §6).
 
 A quote at or under what is left of the plan for those tasks is committed at once. Over it, an
-asset manager decides, and approving raises the approved budget by the overage. A new quote or
+asset manager decides, and approving raises the approved budget by the overage. The raise lasts
+as long as the commitment: a lower quote or a cancelled commission takes it back out, except what
+has already been spent above plan (``budget_raise`` is what each row still adds). A new quote or
 task list is a new row; the one it replaces stays committed until the new one is. Every figure is
 worked out here, never taken from a caller. These functions flush but never commit.
 """
@@ -161,7 +163,13 @@ def cancel_commission(s: Session, commission_id: str, *, actor_id: str) -> Commi
         waiting = _waiting_change(s, target.id)
         if waiting is not None:
             _withdraw(s, waiting)
-        target.status = "cancelled"
+        kept = _kept_raise(s, target, tasks_of(s, target.id))
+        change = kept - target.budget_raise
+        target.status, target.budget_raise = "cancelled", kept
+        target.invoiced_at_cancel = invoiced(s, target.id)
+        s.flush()
+        if change:
+            _rebudget(s, target.unit_id, change)
     s.flush()
     _log(s, target, CANCELLED, actor_id, old_quote=old_quote)
     return target
@@ -178,8 +186,9 @@ def decide_commission(
 ) -> Baseline | None:
     """The asset manager decides a quote over plan. Returns the new baseline, if approved.
 
-    Approving commits it and raises the approved budget by the overage, with the same dates.
-    ``PermissionError`` unless an active asset manager who didn't ask for it.
+    Approving commits it and moves the approved budget by ``budget_change``, with the same dates.
+    ``PermissionError`` unless an active asset manager who didn't ask for it; ``ValueError`` for
+    approving work to a vendor deactivated while the quote waited.
     """
     approver = s.get(User, approver_id) if isinstance(approver_id, str) else None
     if not holds(approver, ASSET_MANAGER):
@@ -197,14 +206,18 @@ def decide_commission(
 
     baseline = None
     if approve:
+        vendor = s.get_one(Vendor, commission.vendor_id)
+        if not vendor.active:
+            raise ValueError(f"{vendor.name} is deactivated. Send the quote back instead.")
         base = _replaced(s, commission)
-        task_ids = [t.id for t in tasks_of(s, commission.id)]
-        allowance = _allowance(s, commission.plan_cost, task_ids, base)
-        commission.budget_raise = to_money(max(commission.quote - allowance, _ZERO))
+        change = budget_change(s, commission)
+        kept = _ZERO if base is None else _kept_raise(s, base, _dropped(s, base, commission))
+        commission.budget_raise = _over_plan(commission)
         commission.status = "committed"
         if base is not None:
+            base.budget_raise = kept
             _supersede(s, base, commission)
-        baseline = _raise_budget(s, commission.unit_id, commission.budget_raise)
+        baseline = _rebudget(s, commission.unit_id, change)
     else:
         commission.status = "rejected"
     now = utcnow()
@@ -263,8 +276,18 @@ def commissioned_total(s: Session, unit_id: str) -> Decimal:
     return to_money(sum(quotes, _ZERO) + sum(spent, _ZERO))
 
 
+def budget_change(s: Session, commission: Commission) -> Decimal:
+    """What approving a waiting quote would add to the approved budget (negative: take away):
+    its overage, less the raise of the version it replaces that goes with it."""
+    base = _replaced(s, commission)
+    if base is None:
+        return _over_plan(commission)
+    kept = _kept_raise(s, base, _dropped(s, base, commission))
+    return to_money(_over_plan(commission) + kept - base.budget_raise)
+
+
 def budget_raises(s: Session, unit_id: str) -> Decimal:
-    """Everything approved quotes have added to the unit's approved budget."""
+    """What vendor quotes still add to the unit's approved budget."""
     raises = s.scalars(select(Commission.budget_raise).where(Commission.unit_id == unit_id))
     return to_money(sum(raises, _ZERO))
 
@@ -281,10 +304,18 @@ def invoice_split(s: Session, commission: Commission, total: Decimal) -> dict[st
 
 
 def over_quote(s: Session, commission: Commission) -> Decimal | None:
-    """How far the invoices have passed the quote, if they have."""
-    if commission.status not in ("committed", "cancelled"):
+    """How far the invoices have passed what was agreed, if they have.
+
+    A cancelled commission's agreed amount is what had been invoiced by then (spec §6), so
+    anything billed later is over. A replaced version holds only invoices for work its successor
+    dropped; those are still measured against its own quote.
+    """
+    if commission.status not in ("committed", *RELEASED):
         return None
-    extra = invoiced(s, commission.id) - commission.quote
+    agreed = commission.quote
+    if commission.status == "cancelled":
+        agreed = min(agreed, commission.invoiced_at_cancel or _ZERO)
+    extra = invoiced(s, commission.id) - agreed
     return to_money(extra) if extra > 0 else None
 
 
@@ -298,16 +329,20 @@ def vendor_parts(s: Session, unit_id: str) -> dict[str, Decimal]:
     """For each scope line a vendor has or had work on, what that work is expected to cost: the
     labor, or the whole price for supply and install. Lines not listed keep their plan.
 
-    With a vendor committed: its share of the quote, or its invoices where higher, plus anything
-    spent with vendors the work was taken from. Without one: the plan, or what was spent.
+    With a vendor committed to the line's work: its share of the quote, or its invoices where
+    higher, plus anything spent with vendors the work was taken from. Without one: the plan, or
+    what was spent. A vendor committed only to rework comes on top of that, since rework was
+    never in the plan.
     """
     rows = list(s.scalars(select(Commission).where(Commission.unit_id == unit_id)))
     if not rows:  # most units: one query, whatever lists them
         return {}
     shares: dict[str, Decimal] = {}
+    original_work: set[str] = set()  # lines whose planned work a vendor holds
     for commission in (c for c in rows if c.status == "committed"):
         for line_id, share in line_shares(s, commission).items():
             shares[line_id] = shares.get(line_id, _ZERO) + share
+        original_work |= {t.scope_line_id for t in tasks_of(s, commission.id) if not t.rework}
     current: dict[str, Decimal] = {}
     spent_before: dict[str, Decimal] = {}
     entries = s.execute(
@@ -318,14 +353,14 @@ def vendor_parts(s: Session, unit_id: str) -> dict[str, Decimal]:
     for line_id, amount, status in entries:
         into = spent_before if status in RELEASED else current
         into[line_id] = into.get(line_id, _ZERO) + amount
-    parts = {
-        line_id: spent_before.get(line_id, _ZERO) + max(share, current.get(line_id, _ZERO))
-        for line_id, share in shares.items()
-    }
-    for line_id, spent in spent_before.items():
-        if line_id not in parts:
+    parts = {}
+    for line_id in shares.keys() | spent_before.keys():
+        before = spent_before.get(line_id, _ZERO)
+        agreed = max(shares.get(line_id, _ZERO), current.get(line_id, _ZERO))
+        if line_id not in original_work:
             line = s.get_one(ScopeLine, line_id)
-            parts[line_id] = max(line.materials if line.supply_install else line.labor, spent)
+            before = max(line.materials if line.supply_install else line.labor, before)
+        parts[line_id] = before + agreed
     return parts
 
 
@@ -396,7 +431,14 @@ def _create(
     s.add_all(CommissionTask(commission_id=new.id, task_id=task_id) for task_id in task_ids)
     s.flush()
     if new.status == "committed" and base is not None:
+        kept = _kept_raise(s, base, _dropped(s, base, new))
+        # Without the asset manager the budget can go down, never up.
+        new.budget_raise = min(_over_plan(new), max(base.budget_raise - kept, _ZERO))
+        change = new.budget_raise + kept - base.budget_raise
+        base.budget_raise = kept
         _supersede(s, base, new)
+        if change:
+            _rebudget(s, unit.id, change)
     return new
 
 
@@ -407,14 +449,45 @@ def _allowance(
 
     A change that keeps every task of the committed version may use the price already accepted
     for them, plus the plan for any task added. One that drops a task is held to the plan alone:
-    the old price covered work this one no longer does.
+    the old price covered work this one no longer does. One that adds rework gets the accepted
+    price and nothing more from the rest of the plan, because paid rework always goes to the
+    asset manager.
     """
     if base is None:
         return planned
     kept = {t.id for t in tasks_of(s, base.id)}
     if not kept <= set(task_ids):
         return planned
-    return max(planned, base.quote + plan_cost(s, [i for i in task_ids if i not in kept]))
+    added = [i for i in task_ids if i not in kept]
+    accepted = base.quote + plan_cost(s, added)
+    if any(s.get_one(Task, i).rework for i in added):
+        return accepted
+    return max(planned, accepted)
+
+
+def _over_plan(commission: Commission) -> Decimal:
+    return to_money(max(commission.quote - commission.plan_cost, _ZERO))
+
+
+def _dropped(s: Session, old: Commission, new: Commission) -> list[Task]:
+    staying = {t.id for t in tasks_of(s, new.id)}
+    return [t for t in tasks_of(s, old.id) if t.id not in staying]
+
+
+def _kept_raise(s: Session, commission: Commission, released: Sequence[Task]) -> Decimal:
+    """How much of the commission's raise stays in the budget when ``released`` tasks leave it:
+    what has already been invoiced on them above their plan."""
+    lines = {t.scope_line_id for t in released}
+    if not lines or commission.budget_raise <= 0:
+        return _ZERO
+    amounts = s.scalars(
+        select(CostEntry.amount).where(
+            CostEntry.commission_id == commission.id, CostEntry.scope_line_id.in_(lines)
+        )
+    )
+    planned = sum((_task_plan_cost(s, t, ignoring=commission.id) for t in released), _ZERO)
+    over = sum(amounts, _ZERO) - planned
+    return to_money(min(max(over, _ZERO), commission.budget_raise))
 
 
 def _replaced(s: Session, commission: Commission) -> Commission | None:
@@ -435,8 +508,9 @@ def _supersede(s: Session, old: Commission, new: Commission) -> None:
     s.flush()
 
 
-def _raise_budget(s: Session, unit_id: str, by: Decimal) -> Baseline:
-    """A new baseline: the first one's start, the latest one's finish and budget plus ``by``."""
+def _rebudget(s: Session, unit_id: str, by: Decimal) -> Baseline:
+    """A new baseline: the first one's start, the latest one's finish and budget plus ``by``
+    (which may be negative)."""
     rows = sorted(
         s.scalars(select(Baseline).where(Baseline.unit_id == unit_id)), key=lambda b: b.version
     )

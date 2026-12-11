@@ -327,3 +327,60 @@ def test_an_approved_overage_is_not_overspend(
 
     assert (day.projected, day.approved) == (D("5400.00"), D("5400.00"))
     assert "overspend" not in day.reasons
+
+
+# --- rework is on top of the plan ----------------------------------------------------------------
+
+
+def _rework(s: Session, job: Job, original: Task) -> Task:
+    """The task a failed QA adds on a line whose first task had no vendor."""
+    original.status = "done"
+    task = Task(
+        unit_id=job.unit.id,
+        scope_line_id=original.scope_line_id,
+        trade=original.trade,
+        hours=D("2"),
+        remaining_hours=D("2"),
+        status="not_started",
+        planned_start=TODAY,
+        planned_finish=TODAY,
+        rework=True,
+    )
+    s.add(task)
+    s.flush()
+    return task
+
+
+@pytest.mark.parametrize("original", ["paint", "floor"])  # install only, supply and install
+def test_a_free_rework_keeps_the_lines_plan_in_the_projection(
+    session: Session, job: Job, original: str
+) -> None:
+    task = _rework(session, job, getattr(job, original))
+
+    _give(session, job, [task], "0")
+
+    assert _projected(session, job) == D("4400.00")
+
+
+@pytest.mark.parametrize("original", ["paint", "floor"])
+def test_a_paid_rework_is_added_to_the_plan(
+    session: Session, job: Job, original: str, settings: Settings
+) -> None:
+    task = _rework(session, job, getattr(job, original))
+
+    given = _give(session, job, [task], "300")
+
+    assert _projected(session, job) == D("4700.00")
+    day = daily._evaluate(session, job.unit, today=TODAY, settings=settings)
+    assert (day.projected, day.approved) == (D("4700.00"), D("4700.00"))
+    _invoice(session, job, given, "350")
+    assert _projected(session, job) == D("4750.00")
+
+
+def test_rework_by_the_same_vendor_is_on_top_of_its_quote(session: Session, job: Job) -> None:
+    _give(session, job, [job.paint], "1200")
+    task = _rework(session, job, job.paint)
+
+    _give(session, job, [task], "100")
+
+    assert _projected(session, job) == D("4500.00")

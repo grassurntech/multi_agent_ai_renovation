@@ -4,6 +4,7 @@ PMs and admins add and edit vendors; only an admin deactivates one, which keeps 
 stops new work going to it. Vendors never sign in. These functions flush but never commit.
 """
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -70,7 +71,8 @@ def _checked(s: Session, data: VendorInput, *, vendor_id: str | None) -> dict[st
     name = _text(data.name, "name", NAME_MAX)
     if not name:
         raise ValueError("A vendor needs a name")
-    key = name.casefold()
+    # NFKC first, so two spellings that look the same on screen are the same name.
+    key = unicodedata.normalize("NFKC", name).casefold()
     taken = s.scalars(select(Vendor.id).where(Vendor.name_key == key)).first()
     if taken is not None and taken != vendor_id:
         raise ValueError("A vendor with this name already exists")

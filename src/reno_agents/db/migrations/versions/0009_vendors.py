@@ -2,8 +2,8 @@
 
 - ``vendors``: a company-wide list, unique by case-folded name.
 - ``commissions``: one vendor, a unit and a quote, with the plan cost it was measured against, its
-  state, the asset manager's approval if it needed one, the version it replaces and what approving
-  it added to the budget.
+  state, the asset manager's approval if it needed one, the version it replaces, what it adds to
+  the budget and what had been invoiced if it was cancelled.
 - ``commission_tasks``: the tasks a commission covers.
 - ``cost_entries.commission_id``: set on a vendor's invoice.
 
@@ -83,6 +83,7 @@ def upgrade() -> None:
         _id("approval_id", nullable=True),
         _id("replaces_id", nullable=True),
         sa.Column("budget_raise", _decimal(), nullable=False),
+        sa.Column("invoiced_at_cancel", _decimal(), nullable=True),
         _id("created_by", nullable=True),
         sa.Column("created_at", UtcDateTime(), nullable=False),
         _id("decided_by", nullable=True),

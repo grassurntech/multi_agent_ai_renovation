@@ -24,6 +24,7 @@ from reno_agents.domain.enums import Stage
 from reno_agents.services.commissions import (
     MAX_TASKS_PER_COMMISSION,
     TaskTaken,
+    budget_change,
     cancel_commission,
     commission_tasks,
     commissioned_total,
@@ -438,7 +439,8 @@ def test_revision_down_but_still_over_plan_is_committed_without_approval(
     second = _revise(session, job, first, [job.paint, job.trim], "2050")
 
     assert (second.status, second.approval_id) == ("committed", None)
-    assert len(baselines(session, job.unit)) == 2
+    # 50 of the approved 100 is no longer needed.
+    assert baselines(session, job.unit)[-1].approved_budget == D("4450.00")
 
 
 def test_raising_an_approved_quote_only_adds_the_difference(session: Session, job: Job) -> None:
@@ -449,7 +451,7 @@ def test_raising_an_approved_quote_only_adds_the_difference(session: Session, jo
     assert second.status == "pending"
     _decide(session, job, second)
 
-    assert second.budget_raise == D("200.00")
+    assert (first.budget_raise, second.budget_raise) == (D("0"), D("300.00"))
     assert baselines(session, job.unit)[-1].approved_budget == D("4700.00")
 
 
@@ -478,7 +480,8 @@ def test_adding_a_task_at_its_plan_price_needs_no_new_approval(session: Session,
     third = _revise(session, job, second, [job.paint, job.trim, job.floor], "4301")
     assert third.status == "pending"
     _decide(session, job, third)
-    assert third.budget_raise == D("1.00")
+    assert third.budget_raise == D("301.00")
+    assert baselines(session, job.unit)[-1].approved_budget == D("4701.00")
 
 
 def test_invoices_follow_the_version_that_replaces_theirs(session: Session, job: Job) -> None:
@@ -609,3 +612,97 @@ def test_no_cost_entry_is_created_by_commissioning(session: Session, job: Job) -
     _give(session, job, [job.paint], "1200")
 
     assert list(session.scalars(select(CostEntry))) == []
+
+
+# --- the approved budget follows what is still committed -----------------------------------------
+
+
+def _budget(s: Session, job: Job) -> D:
+    return baselines(s, job.unit)[-1].approved_budget
+
+
+def test_budget_comes_down_with_the_quote_and_is_not_added_twice(
+    session: Session, job: Job
+) -> None:
+    first = _give(session, job, [job.paint, job.trim], "2100")
+    _decide(session, job, first)
+    assert _budget(session, job) == D("4500.00")
+
+    second = _revise(session, job, first, [job.paint, job.trim], "2000")
+    assert (second.status, _budget(session, job)) == ("committed", D("4400.00"))
+
+    third = _revise(session, job, second, [job.paint, job.trim], "2100")
+    _decide(session, job, third)
+
+    assert _budget(session, job) == D("4500.00")  # 100 over plan, not 200
+
+
+def test_dropping_a_task_and_reassigning_it_does_not_leave_spare_budget(
+    session: Session, job: Job
+) -> None:
+    first = _give(session, job, [job.paint, job.trim], "2100")
+    _decide(session, job, first)
+    second = _revise(session, job, first, [job.paint], "1300")
+    _decide(session, job, second)
+
+    _give(session, job, [job.trim], "800", vendor=job.floorer)
+
+    assert commissioned_total(session, job.unit.id) == D("2100.00")
+    assert _budget(session, job) == D("4500.00")
+
+
+def test_cancelling_takes_the_raise_back_out_of_the_budget(session: Session, job: Job) -> None:
+    given = _give(session, job, [job.paint], "6200")
+    _decide(session, job, given)
+    assert _budget(session, job) == D("9400.00")
+
+    cancel_commission(session, given.id, actor_id=job.pm.id)
+
+    assert (_budget(session, job), given.budget_raise) == (D("4400.00"), D("0"))
+    _give(session, job, [job.paint], "1200", vendor=job.floorer)
+    assert _budget(session, job) == D("4400.00")
+    assert _rebaseline_to_live_total(session, job.unit.id).approved_budget == D("4400.00")
+
+
+def test_cancelling_keeps_what_was_already_spent_over_plan(session: Session, job: Job) -> None:
+    given = _give(session, job, [job.paint], "1500")  # 300 over, approved
+    _decide(session, job, given)
+    invoice_row(session, job.paint, given.id, "1400")  # 200 of it spent
+
+    cancel_commission(session, given.id, actor_id=job.pm.id)
+
+    assert (_budget(session, job), given.budget_raise) == (D("4600.00"), D("200.00"))
+
+
+def test_a_cheaper_change_never_raises_the_budget(session: Session, job: Job) -> None:
+    first = _give(session, job, [job.paint, job.trim], "2000")
+
+    _revise(session, job, first, [job.paint, job.trim], "1500")
+
+    assert _budget(session, job) == D("4400.00")
+    assert len(baselines(session, job.unit)) == 1  # nothing to change
+
+
+def test_budget_change_says_what_approving_would_do(session: Session, job: Job) -> None:
+    first = _give(session, job, [job.paint, job.trim], "2100")
+    assert budget_change(session, first) == D("100.00")
+    _decide(session, job, first)
+
+    second = _revise(session, job, first, [job.paint, job.trim], "2200")
+
+    assert budget_change(session, second) == D("100.00")  # not 200: 100 is already in
+
+
+def test_a_deactivated_vendors_waiting_quote_can_only_be_sent_back(
+    session: Session, job: Job
+) -> None:
+    given = _give(session, job, [job.paint], "1500")
+    admin = user(session, "admin@example.com", ["admin"])
+    set_vendor_active(session, job.painter.id, False, actor_id=admin.id)
+
+    with pytest.raises(ValueError, match="deactivated"):
+        _decide(session, job, given)
+    assert (given.status, len(baselines(session, job.unit))) == ("pending", 1)
+
+    _decide(session, job, given, approve=False)
+    assert given.status == "rejected"

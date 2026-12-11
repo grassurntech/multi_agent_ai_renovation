@@ -65,6 +65,7 @@ Unique: (unit_id, version)
 | `approval_id` | `String(length=36)` | yes | `approvals.id` |
 | `replaces_id` | `String(length=36)` | yes | `commissions.id` |
 | `budget_raise` | `DecimalType(length=40)` | no |  |
+| `invoiced_at_cancel` | `DecimalType(length=40)` | yes |  |
 | `created_by` | `String(length=36)` | yes | `users.id` |
 | `created_at` | `UtcDateTime(timezone=True)` | no |  |
 | `decided_by` | `String(length=36)` | yes | `users.id` |
