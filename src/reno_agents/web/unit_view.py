@@ -52,6 +52,7 @@ from reno_agents.services.daily import projected_finish
 from reno_agents.services.overview import Milestone as OverviewMilestone
 from reno_agents.services.overview import Overview, unit_overview
 from reno_agents.services.qa_review import barred_reviewers
+from reno_agents.services.task_links import unit_links
 from reno_agents.timeutil import local_today
 
 PHASES: tuple[tuple[str, str], ...] = (
@@ -509,6 +510,7 @@ def roadmap_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dic
                 max(today, unit.approved_on or today),
                 WorkCalendar(settings.workdays, settings.holidays),
                 settings.hours_per_day,
+                unit_links(s, unit.id),
             )
             projected = plan.tasks
         except ValueError:

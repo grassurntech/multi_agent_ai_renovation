@@ -348,6 +348,19 @@ Unique: (kind) where (active)
 | `note` | `String()` | yes |  |
 | `at` | `UtcDateTime(timezone=True)` | no |  |
 
+## `task_links`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `before_task_id` | `String(length=36)` | no | `tasks.id` |
+| `after_task_id` | `String(length=36)` | no | `tasks.id` |
+| `created_by` | `String(length=36)` | yes | `users.id` |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (before_task_id, after_task_id)
+
 ## `tasks`
 
 | Column | Type | Nullable | FK |

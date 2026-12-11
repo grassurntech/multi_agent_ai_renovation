@@ -70,6 +70,7 @@ from reno_agents.services.access import ADMIN, holds
 from reno_agents.services.access import PM as PM_ROLE
 from reno_agents.services.commissions import vendor_parts
 from reno_agents.services.planning import clean_text
+from reno_agents.services.task_links import unit_links
 
 log = logging.getLogger(__name__)
 
@@ -138,15 +139,15 @@ def projected_finish(
     open_tasks = [t for t in tasks if t.status != "done"]
     last_done = max((t.done_on for t in tasks if t.status == "done" and t.done_on), default=None)
     approved_on = unit.approved_on or today
-    finish = project_finish(
+    return project_finish(
         [ScheduleTask(t.id, t.trade, t.remaining_hours, t.materials_ready) for t in open_tasks],
         today,
         approved_on,
         last_done,
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
+        unit_links(s, unit.id),
     )
-    return finish
 
 
 def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
