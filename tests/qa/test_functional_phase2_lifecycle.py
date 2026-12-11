@@ -295,6 +295,7 @@ def _in_progress(w: World, settings: Settings) -> None:
     assert s.get(Unit, w.unit_id).stage == Stage.APPROVED
     po = s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == w.unit_id)).one()
     sign_po(s, po.id, pm_id=w.pm.id, expected_delivery=None)
+    s.get(Unit, w.unit_id).ready_by = date(2027, 6, 30)  # work can't be marked complete without it
     s.commit()
 
 

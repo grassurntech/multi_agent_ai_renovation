@@ -131,11 +131,11 @@ def unit_projection(
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
     )
-    _, projected = _spend(s, unit.id)
+    _, projected = unit_spend(s, unit.id)
     return finish, projected
 
 
-def _spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
+def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
     """(spent, projected) over the unit's included approved and done lines, in cents."""
     lines = s.scalars(
         select(ScopeLine).where(
@@ -157,6 +157,9 @@ def _spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
         Decimal("0"),
     )
     return to_money(spent), to_money(projected)
+
+
+_spend = unit_spend
 
 
 # --- the daily run --------------------------------------------------------------------------------
@@ -321,7 +324,7 @@ def _payload_run_date(payload: Any) -> date | None:
 def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _UnitDay:
     """Figures and escalations for one in-progress unit (reads only)."""
     day = _UnitDay(unit=unit, code=_code(unit.code))
-    baseline = _latest_baseline(s, unit.id)
+    baseline = latest_baseline(s, unit.id)
     day.spent, day.projected = _spend(s, unit.id)
     if baseline is None:
         day.reasons.append(FIGURES_UNAVAILABLE)
@@ -625,7 +628,7 @@ def _tasks(s: Session, unit_id: str) -> list[Task]:
     return sorted(s.scalars(select(Task).where(Task.unit_id == unit_id)), key=lambda t: t.id)
 
 
-def _latest_baseline(s: Session, unit_id: str) -> Baseline | None:
+def latest_baseline(s: Session, unit_id: str) -> Baseline | None:
     rows = s.scalars(select(Baseline).where(Baseline.unit_id == unit_id))
     return max(rows, key=lambda b: b.version, default=None)
 

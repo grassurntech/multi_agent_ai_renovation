@@ -27,6 +27,9 @@ from reno_agents.web.unit_view import (
 
 router = APIRouter()
 
+# What the page says after saving a date (``?notice=<key>``); any other value shows nothing.
+NOTICES = {"ready_by": "Ready-to-lease date saved.", "move_in": "Move-in date saved."}
+
 # The unit page is for the people who work on units. Leasing sees the leasing view instead.
 UNIT_ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer", "admin")
 
@@ -34,13 +37,15 @@ UNIT_ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer", "admin")
 @router.get("/units/{unit_id}")
 def unit_page(
     request: Request,
+    notice: str = "",
     user: User = Depends(require_roles(*UNIT_ROLES)),  # before the unit: a 403 never says "exists"
     unit: Unit = Depends(unit_for),
     s: Session = DB,
 ) -> Response:
     settings = request.app.state.settings
-    context = build_sections(s, unit, settings, show_errors=has_role(user, "admin"))
+    context = build_sections(s, unit, settings, show_errors=has_role(user, "admin"), viewer=user)
     context.update({"unit": unit_header(s, unit), "sections": SECTIONS})
+    context["notice"] = NOTICES.get(notice, "")
     context["people"] = people_context(s, unit, user)
     context["plan_is_mine"] = unit.stage == Stage.PLANNED and is_pm(unit, user)
     context["can_work"] = is_worker(unit, user)  # Issues and Upload photos
@@ -59,6 +64,8 @@ def unit_section(
     if spec is None:
         raise HTTPException(status_code=404, detail="Not found")
     settings = request.app.state.settings
-    context = build_sections(s, unit, settings, [spec.name], show_errors=has_role(user, "admin"))
+    context = build_sections(
+        s, unit, settings, [spec.name], show_errors=has_role(user, "admin"), viewer=user
+    )
     context["unit"] = unit_header(s, unit)
     return render(request, spec.partial or f"units/_{spec.name}.html", context)

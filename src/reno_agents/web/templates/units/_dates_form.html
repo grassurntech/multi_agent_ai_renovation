@@ -1,0 +1,23 @@
+<div class="dates-forms" id="overview-dates-form">
+  {% if ov.can_set_ready_by %}
+  <form method="post" action="/units/{{ unit.id }}/ready-by" class="date-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="f-ready-by">Ready-to-lease date</label>
+      <input id="f-ready-by" type="date" name="ready_by" value="{{ ov.ready_by_value }}">
+    </div>
+    <button class="btn btn-ghost btn-sm" type="submit">Save date</button>
+  </form>
+  {% endif %}
+  {% if ov.can_set_move_in %}
+  <form method="post" action="/units/{{ unit.id }}/move-in" class="date-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="move_in_was" value="{{ ov.move_in_value }}">
+    <div class="field">
+      <label for="f-move-in">Move-in date</label>
+      <input id="f-move-in" type="date" name="move_in_on" value="{{ ov.move_in_value }}">
+    </div>
+    <button class="btn btn-ghost btn-sm" type="submit">Save date</button>
+  </form>
+  {% endif %}
+</div>

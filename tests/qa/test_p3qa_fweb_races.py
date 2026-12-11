@@ -201,6 +201,7 @@ def _complete_twice(
             ).one()
         assert post(c, f"/units/{world['unit']}/pos/{po.id}/sign").status_code == 303
     with file_factory() as s:
+        s.get(Unit, world["unit"]).ready_by = date(2027, 6, 30)  # work complete needs it
         for room in ("Kitchen", "Bath 1"):
             s.add(
                 Media(
@@ -307,6 +308,11 @@ def _in_progress(
             ).one()
         world["po"] = po.id
         assert post(c, f"/units/{world['unit']}/pos/{po.id}/sign").status_code == 303
+    with factory() as s:
+        s.get(Unit, world["unit"]).ready_by = date(
+            2027, 6, 30
+        )  # work can't be marked complete without it
+        s.commit()
     return world
 
 

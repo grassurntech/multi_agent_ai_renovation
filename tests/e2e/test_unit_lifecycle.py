@@ -60,6 +60,7 @@ from reno_agents.services.daily import SUMMARY_SUBJECT
 from reno_agents.services.planning import ScopeSelection, decide_am_approval, submit_scope
 from reno_agents.services.qa_review import decide_qa
 from reno_agents.services.scope_edit import LineEdit, edit_line, line_version
+from reno_agents.services.unit_dates import set_ready_by
 from reno_agents.services.units import create_unit
 
 REPO = Path(__file__).resolve().parents[2]
@@ -363,6 +364,8 @@ def test_unit_lifecycle_end_to_end(settings: Settings, engine: Engine, models: M
     sign_po(s, pos[0].id, pm_id=pm.id, expected_delivery=None)
     s.commit()
     assert s.get(Unit, unit_id).stage == Stage.IN_PROGRESS
+    set_ready_by(s, unit_id, date(2027, 6, 30), actor_id=pm.id, today=APPROVED_ON)
+    s.commit()
 
     # The daily run, triggered twice on the same day, sends one summary.
     clock[0] = DAILY_ON

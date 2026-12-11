@@ -14,6 +14,7 @@ This file is the **table of contents** for the project. Read it first, then open
 | [docs/design-docs/reno-agents-system.md](docs/design-docs/reno-agents-system.md) | Full system design: roles, unit lifecycle, the four agents, media, inventory, web app | Building or changing any agent or workflow |
 | [docs/design-docs/user-testing-2026-12.md](docs/design-docs/user-testing-2026-12.md) | User testing round 1: feedback batches, order, batch designs | Acting on user-testing feedback |
 | [docs/design-docs/unit-assignment.md](docs/design-docs/unit-assignment.md) | Who sees and acts on which unit, and who assigns people | Changing access to units, assignments or email recipients |
+| [docs/design-docs/delivery-and-oversight.md](docs/design-docs/delivery-and-oversight.md) | Batch 4: unit overview, milestones, vendors and commissions, task order | Building or changing the overview, vendors, commissions or task links |
 | **Execution plans** | | |
 | [docs/PLANS.md](docs/PLANS.md) | How plans are written and moved | Starting multi-step work |
 | [docs/exec-plans/active/](docs/exec-plans/active/) | Plans in progress | Resuming work |

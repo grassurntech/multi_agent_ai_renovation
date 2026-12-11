@@ -95,7 +95,9 @@ class TestEndToEnd:
         with pytest.raises(GuardFailed):
             transition(st, Event.WORK_COMPLETED)  # no media facts: fails closed
         st = transition(
-            st, Event.WORK_COMPLETED, TransitionContext(rooms_missing_after_media=frozenset())
+            st,
+            Event.WORK_COMPLETED,
+            TransitionContext(rooms_missing_after_media=frozenset(), ready_by_set=True),
         )
         assert transition(transition(st, Event.QA_RUN), Event.QA_FAILED) is Stage.IN_PROGRESS
 

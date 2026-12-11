@@ -198,6 +198,8 @@ def in_progress(
         sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
     session.refresh(unit)
     assert unit.stage == Stage.IN_PROGRESS
+    unit.ready_by = date(2027, 6, 30)  # work can't be marked complete without it
+    session.flush()
     return approved
 
 
@@ -498,6 +500,8 @@ def test_line_room_follows_issue_room_edit_in_planned(
     )
     for po in session.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == unit.id)):
         sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
+    unit.ready_by = TODAY  # work can't be marked complete without it
+    session.flush()
     # The completion guard asks for after media in the issue's (new) room...
     _media(session, unit, "Living")
     with pytest.raises(GuardFailed, match="Bath 1"):

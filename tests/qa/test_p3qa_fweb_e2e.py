@@ -14,6 +14,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -548,6 +549,11 @@ def test_unit_lifecycle_over_http(
         resp = pm.post(f"/units/{unit_id}/pos/{po_id}/sign", {"expected_delivery": ""})
         assert resp.status_code == 303, resp.text[:300]
         assert _stage(factory, unit_id) == "in_progress"
+        with factory() as s:
+            s.get(Unit, unit_id).ready_by = date(
+                2027, 6, 30
+            )  # work can't be marked complete without it
+            s.commit()
         signed_pdf = pdf_text(pm.get(f"/units/{unit_id}/pos/{po_id}/pdf").content)
         assert "Draft" not in signed_pdf
         assert "PAINT" in signed_pdf.upper() or "Kitchen" in signed_pdf

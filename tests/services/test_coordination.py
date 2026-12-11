@@ -261,6 +261,8 @@ def in_progress(
         sign_po(session, po.id, pm_id=pm.id, expected_delivery=None)
     session.refresh(unit)
     assert unit.stage == Stage.IN_PROGRESS
+    unit.ready_by = date(2027, 6, 30)  # work can't be marked complete without it
+    session.flush()
     return approved
 
 
