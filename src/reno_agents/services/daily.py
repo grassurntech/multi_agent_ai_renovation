@@ -114,13 +114,27 @@ class _UnitDay:
 def unit_projection(
     s: Session, unit: Unit, *, today: date, settings: Settings
 ) -> tuple[date, Decimal]:
-    """Projected finish and projected spend (cents) for ``unit``.
+    """Projected finish and projected spend (cents) for ``unit``. See ``projected_finish``."""
+    finish = projected_finish(s, unit, today=today, settings=settings)
+    _, projected = unit_spend(s, unit.id)
+    return finish, projected
 
-    The finish re-schedules the unit's open tasks (remaining hours, materials dates) from today,
-    never before approval; with no open task it is the last day a task was done. Raises
-    ``ValueError`` when the tasks cannot be scheduled.
+
+def projected_finish(
+    s: Session,
+    unit: Unit,
+    *,
+    today: date,
+    settings: Settings,
+    tasks: Sequence[Task] | None = None,
+) -> date:
+    """The projected finish of ``unit``.
+
+    It re-schedules the unit's open tasks (remaining hours, materials dates) from today, never
+    before approval; with no open task it is the last day a task was done. Raises ``ValueError``
+    when the tasks cannot be scheduled. Pass ``tasks`` when the caller has just read them.
     """
-    tasks = _tasks(s, unit.id)
+    tasks = _tasks(s, unit.id) if tasks is None else tasks
     open_tasks = [t for t in tasks if t.status != "done"]
     last_done = max((t.done_on for t in tasks if t.status == "done" and t.done_on), default=None)
     approved_on = unit.approved_on or today
@@ -132,8 +146,7 @@ def unit_projection(
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
     )
-    _, projected = unit_spend(s, unit.id)
-    return finish, projected
+    return finish
 
 
 def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
@@ -350,7 +363,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
         if t.status == "blocked" and t.blocked_since is not None
     }
     try:
-        finish, _ = unit_projection(s, unit, today=today, settings=settings)
+        finish = projected_finish(s, unit, today=today, settings=settings, tasks=tasks)
     except ValueError:
         # The schedule cannot be computed; overspend and blocked still can (no slip is assumed).
         log.warning("daily run: unit %s finish could not be projected", unit.id)

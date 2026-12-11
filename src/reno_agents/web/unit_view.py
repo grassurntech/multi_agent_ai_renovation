@@ -48,7 +48,7 @@ from reno_agents.media.intake import ROOMS
 from reno_agents.services.access import ADMIN, LEASING, holds, is_pm
 from reno_agents.services.activity import PEOPLE_CHANGED
 from reno_agents.services.assignment import SLOTS, Slot
-from reno_agents.services.daily import unit_projection
+from reno_agents.services.daily import projected_finish
 from reno_agents.services.overview import Milestone as OverviewMilestone
 from reno_agents.services.overview import Overview, unit_overview
 from reno_agents.services.qa_review import barred_reviewers
@@ -829,9 +829,7 @@ def timeline_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> di
         )
     if unit.stage == "in_progress" and baseline is not None:
         try:
-            finish, _spend = unit_projection(
-                s, unit, today=local_today(settings), settings=settings
-            )
+            finish = projected_finish(s, unit, today=local_today(settings), settings=settings)
             marks.append(Milestone(finish, "Projected finish", "from the open tasks"))
         except ValueError:
             marks.append(Milestone(baseline.planned_finish, "Projected finish unavailable"))

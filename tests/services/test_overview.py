@@ -293,7 +293,7 @@ def test_unschedulable_unit_shows_finish_unavailable_not_error(
     def broken(*args: object, **kwargs: object) -> None:
         raise ValueError("no working days")
 
-    monkeypatch.setattr(overview, "unit_projection", broken)
+    monkeypatch.setattr(overview, "projected_finish", broken)
 
     result = _overview(session, unit, settings)
 

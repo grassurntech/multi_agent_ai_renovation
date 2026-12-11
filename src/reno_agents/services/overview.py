@@ -21,7 +21,7 @@ from reno_agents.config import Settings
 from reno_agents.db.models import Baseline, PurchaseOrder, ScopeLine, StageEvent, Task, Unit
 from reno_agents.domain.enums import Event, Stage
 from reno_agents.services.commissions import commissioned_total, total_over_quote
-from reno_agents.services.daily import latest_baseline, unit_projection, unit_spend
+from reno_agents.services.daily import latest_baseline, projected_finish, unit_spend
 from reno_agents.timeutil import local_now
 
 log = logging.getLogger(__name__)
@@ -139,7 +139,7 @@ def _standing(s: Session, unit: Unit, *, today: date, settings: Settings) -> _St
         finish = unit.completed_on
     elif baseline is not None and stage in (Stage.APPROVED, Stage.IN_PROGRESS):
         try:
-            finish, _ = unit_projection(s, unit, today=today, settings=settings)
+            finish = projected_finish(s, unit, today=today, settings=settings, tasks=tasks)
         except ValueError:
             finish_unavailable = True
     # An approved unit's schedule is re-dated when the work starts, so it has an estimate but
