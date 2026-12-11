@@ -1,7 +1,7 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), its first half (editing, pricing, budget) shipped (2026-12-10, PR #19), its views and budget bar in build; batch 4 [designed](delivery-and-oversight.md), its first PR (unit overview) shipped (2026-12-11, PR #27)
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), its first half (editing, pricing, budget) shipped (2026-12-10, PR #19), its views and budget bar in build; batch 4 [designed](delivery-and-oversight.md), its first two PRs (unit overview; vendors and commissions) shipped (2026-12-11, PRs #27 and #28)
 **Last updated:** 2026-12-10
 
 ## Why

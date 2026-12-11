@@ -18,9 +18,10 @@ limited to the units that are theirs.
 | Issue review | Unit's inspector or PM | Edit, add, remove issues; yellow boxes on evidence; "Not being renovated" (rooms, categories, a note) and "Left out"; mark a photo on a hand-added issue; queue the Assessor or Planner |
 | Plan | Unit's PM edits and submits; asset manager edits a scope waiting for them; admin may view | Tiers side by side; include or drop lines; edit any field of a line; add lines and delete hand-added ones; set the unit budget; submit |
 | Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from |
-| Approvals inbox | Asset manager, PM | Decide scopes and change requests (an over-budget one says by how much); sign draft POs |
+| Approvals inbox | Asset manager, PM | Decide scopes, change requests and vendor quotes over plan (each says what approving does to the budget); sign draft POs |
 | Purchase order | Unit's PM signs; asset manager and admin may view | Sign, record delivery date, download PDF |
-| Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work |
+| Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work; each task's vendor, giving ticked tasks to a vendor at a quote, changing or withdrawing it, vendor invoices |
+| Vendors | PM, admin | The company vendor list: add and edit (PM, admin), deactivate (admin) |
 | Change request | Unit's PM | Add scope while in progress, priced either way (below) |
 | QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
 | Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos, in Ready and Leased tabs; leasing and admins set the move-in date, mark a unit leased and undo it |
@@ -62,6 +63,14 @@ limited to the units that are theirs.
 - A new ready-to-lease date can't be in the past, can't be cleared once the work is complete and
   is fixed once the unit is ready to lease. The move-in date can be changed at any stage.
 - Leased is a date on a ready unit, not a stage.
+- A vendor quote at or under what the plan has left for those tasks is committed at once; over it,
+  it waits for an asset manager, and the work can't be marked complete meanwhile. Approving raises
+  the approved budget by the overage; cancelling or lowering the quote takes that back out, except
+  what was already spent above plan.
+- A task is in at most one open commission; a second request for it is refused ("Task already has
+  a vendor"). Rework is never in the plan, so paid rework always goes to the asset manager.
+- A deactivated vendor keeps its history and gets no new work, so its waiting quote can only be
+  sent back. Vendors never sign in.
 - A line whose room has no after media (and there is none without a room) is "not verifiable", so a
   mis-tagged photo means the reviewer asks for evidence again.
 - Nobody reviews QA on a unit they acted on as PM. A very small team may have no eligible reviewer.

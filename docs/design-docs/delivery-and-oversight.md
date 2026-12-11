@@ -1,6 +1,6 @@
 # Delivery and oversight (user testing batch 4)
 
-**Status:** Accepted (2026-12-10); PR 1 shipped (2026-12-11, PR #27), PRs 2 and 3 not yet built · **Last updated:** 2026-12-11
+**Status:** Accepted (2026-12-10); PRs 1 and 2 shipped (2026-12-11, PRs #27 and #28), PR 3 not yet built · **Last updated:** 2026-12-11
 **Part of:** [user testing round 1](user-testing-2026-12.md), batch 4
 
 ## Why
@@ -202,25 +202,36 @@ several tasks.
   vendor's work (*builder's call*, so a second vendor can't be committed up to the full plan again):
   - *install only*: the line's labor (rate × quantity);
   - *supply and install*: the line's full supply-and-install price;
-  - minus what other commissions on those lines have committed (or, once cancelled, invoiced).
+  - minus what was invoiced against commissions that no longer hold the work (cancelled or
+    replaced). Each task's share is fixed when the commission is made.
   - **Rework tasks** after a failed QA have a plan cost of **0**: rework wasn't in the approved
     plan. A free fix by the same vendor (quote 0) commits at once, and any paid rework goes to the
-    asset manager.
+    asset manager, including when rework is added to a commission that already exists: such a
+    commission gets no headroom beyond its accepted price.
 - **Quote at or under plan cost:** committed at once.
 - **Quote over plan cost:** an `Approval` of kind `commission` goes to the asset manager's inbox,
   with the total = quote, `original_total` = plan cost, and "Quote over plan by $X". It's
   committed only when approved. **Approving raises the approved budget by the overage (owner's
   decision):** a new baseline with the same dates and budget + (quote − plan cost), written the way
   an approved change request writes one, which also restarts the slip and overspend alert history.
-  So money the asset manager has accepted doesn't show as overspend. If rejected, it's kept as rejected, and the PM can enter another
-  quote or vendor. The PM never decides their own overage.
+  So money the asset manager has accepted doesn't show as overspend. **The raise follows the
+  commitment** (*builder's call*): a lower quote or a cancelled commission takes its raise back
+  out in a new baseline, except what has already been spent above plan, and a revision only adds
+  the difference from the version it replaces. If rejected, it's kept as rejected, and the PM can
+  enter another quote or vendor. The PM never decides their own overage, and the inbox says what
+  approving will do to the budget; a decision is refused if an invoice has moved that figure since
+  the page was shown. A quote waiting for a vendor who was deactivated meanwhile can only be sent
+  back.
 - While a commission waits for the asset manager, the work can't be marked complete, the same
   rule as a pending change request.
 - **Reassigning ("a different vendor")** means editing commissions:
   - Moving a task out of a commission, or changing its quote, saves a new version and runs the
-    same check. The old version stays committed until the new one is committed.
+    same check. The old version stays committed until the new one is committed. A version that
+    keeps every task may use the price already accepted for them (plus the plan for tasks it
+    adds); one that drops a task is held to the plan alone.
   - Cancelling a commission releases its tasks. Anything invoiced against it stays, and its
-    committed amount becomes what was invoiced.
+    committed amount becomes what was invoiced; anything billed after the cancel is accepted and
+    flagged over quote.
   - Every change is logged with the vendor, the tasks, and the old and new quote.
 - **The tracking page** shows each task's vendor and lets the PM commission several selected tasks
   at once.
@@ -230,24 +241,30 @@ several tasks.
 - A labor or supply-and-install invoice can be recorded **against a commission**. A
   supply-and-install invoice is stored as `materials`, as batch 3 stores that cost, so the cost
   kinds don't change. The amount is
-  split across the commission's lines in proportion to their plan cost (the remainder goes to
-  the last line), and stored as cost entries linked to the commission. Existing invoice rules
-  stay: one reference per kind per unit, and in-progress or complete units only.
+  split across the commission's lines, filling each up to its share of the quote first (shares are
+  in proportion to plan cost, the remainder goes to the last line), and stored as cost entries
+  linked to the commission. Existing invoice rules stay: one reference per kind per unit, and
+  in-progress or complete units only.
 - **Invoiced above the quote** is flagged on the commission and the overview ("Invoiced $X over
   quote").
-- **Committed** on the overview becomes signed POs plus committed commissions.
+- **Committed** on the overview becomes signed POs plus committed commissions, plus what was
+  invoiced on commissions the work was taken from.
 - **Projected spend** (overview and daily run alike), per line, *builder's call*:
   - an install-only line keeps its planned materials, and its labor becomes its share of the
     commission's quote;
   - a supply-and-install line becomes its share of the quote;
-  - in each case, the commission-linked invoices are used instead where they're higher.
-  - The existing `max(all cost entries, line total)` rule still applies on top.
+  - in each case, the commission-linked invoices are used instead where they're higher, and money
+    spent with a vendor the work was taken from is added;
+  - a rework commission comes on top of the line's plan, never in place of it;
+  - the existing `max(all cost entries, line total)` rule still applies on top.
 
 **Migration 0009:**
 - `vendors`;
-- `commissions` (unit, vendor, quote, status `pending | committed | rejected | cancelled`,
-  approval id, version, created and decided by and at);
-- `commission_tasks`;
+- `commissions` (unit, vendor, quote, plan cost, status
+  `pending | committed | rejected | cancelled | superseded`, approval id, the version it replaces,
+  what it still adds to the budget, what had been invoiced when it was cancelled, created and
+  decided by and at);
+- `commission_tasks` (with each task's share of the plan when the commission was made);
 - `cost_entries.commission_id`.
 
 Approval kind `commission`.
