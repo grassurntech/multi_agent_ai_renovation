@@ -59,6 +59,8 @@ from reno_agents.jobs.queue import enqueue
 from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
 from reno_agents.services.activity import log_activity
+from reno_agents.services.commissions import APPROVAL_KIND as COMMISSION_KIND
+from reno_agents.services.commissions import budget_raises
 from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
@@ -1021,7 +1023,8 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     photo or video; otherwise ``GuardFailed`` says what is missing. Both the line's own room (it
     follows its issue's unless someone moved it) and the issue's room need one, as QA judges each
     there (TD-014); rooms are compared on intake's room list.
-    ``ValueError`` while a change request waits for the asset manager: decide it first.
+    ``ValueError`` while a change request or a vendor quote waits for the asset manager: decide it
+    first.
     """
     unit = lock_unit(s, unit_id)  # the date and stage can't change under this request
     _require_unit_pm(s, unit, pm_id)
@@ -1034,6 +1037,15 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     ).first()
     if waiting is not None:
         raise ValueError("a change request is waiting for the asset manager; decide it first")
+    quote = s.scalars(
+        select(Approval.id).where(
+            Approval.unit_id == unit_id,
+            Approval.kind == COMMISSION_KIND,
+            Approval.decision == "pending",
+        )
+    ).first()
+    if quote is not None:
+        raise ValueError("a vendor quote is waiting for the asset manager; decide it first")
     live = s.scalars(
         select(ScopeLine).where(
             ScopeLine.unit_id == unit_id,
@@ -1160,7 +1172,8 @@ def _require_within_change_limit(
 
 
 def _rebaseline_to_live_total(s: Session, unit_id: str) -> Baseline:
-    """A new baseline version: the latest one's dates, the live lines' total as its budget."""
+    """A new baseline version: the latest one's dates; as its budget, the live lines' total plus
+    what the asset manager has approved for vendors above the plan."""
     baselines = _baselines(s, unit_id)
     latest = baselines[-1]
     baseline = Baseline(
@@ -1168,7 +1181,10 @@ def _rebaseline_to_live_total(s: Session, unit_id: str) -> Baseline:
         version=latest.version + 1,
         start_on=baselines[0].start_on,
         planned_finish=latest.planned_finish,
-        approved_budget=to_money(sum((ln.total for ln in _live_lines(s, unit_id)), Decimal("0"))),
+        approved_budget=to_money(
+            sum((ln.total for ln in _live_lines(s, unit_id)), Decimal("0"))
+            + budget_raises(s, unit_id)
+        ),
     )
     s.add(baseline)
     s.flush()

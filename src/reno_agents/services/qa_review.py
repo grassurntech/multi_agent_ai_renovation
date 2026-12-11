@@ -93,6 +93,7 @@ from reno_agents.media.adapter import media_parts, room_chunks
 from reno_agents.media.intake import normalize_room
 from reno_agents.media.store import MediaStore
 from reno_agents.reference import Reference
+from reno_agents.services import commissions
 from reno_agents.services.access import is_pm, is_reviewer
 from reno_agents.services.activity import PEOPLE_CHANGED, log_activity
 from reno_agents.services.coordination import DEFAULT_TRADE, MIN_TASK_HOURS, QA_JOB_KIND
@@ -867,7 +868,14 @@ def _require_reviewer(s: Session, unit: Unit, reviewer_id: str) -> User:
 
 # The stage events only a unit's PM causes: submitting the scope, signing the first PO, completing.
 _PM_EVENTS = (Event.SCOPE_SUBMITTED, Event.FIRST_PO_SIGNED, Event.WORK_COMPLETED)
-_PM_ACTIVITY = ("task_status_set", "installed_item_set", "procurement_line_linked")
+_PM_ACTIVITY = (
+    "task_status_set",
+    "installed_item_set",
+    "procurement_line_linked",
+    commissions.CREATED,
+    commissions.REVISED,
+    commissions.CANCELLED,
+)
 
 
 def acted_as_pm(s: Session, unit_id: str) -> set[str]:
@@ -892,7 +900,7 @@ def acted_as_pm(s: Session, unit_id: str) -> set[str]:
             .where(ScopeLine.unit_id == unit_id)
         )
     )
-    actors |= set(  # task updates, installed items and procurement links are PM-only
+    actors |= set(  # task updates, installed items, procurement links and commissions are PM-only
         s.scalars(
             select(Activity.actor_user_id).where(
                 Activity.unit_id == unit_id, Activity.action.in_(_PM_ACTIVITY)
