@@ -6,7 +6,6 @@ Each test asserts the behaviour we expect, so it FAILS while the defect is prese
 import html
 import re
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 from conftest import LoginAs, csrf, login
@@ -16,12 +15,8 @@ from seed_units import add_baseline, add_line, add_task, add_unit
 from sqlalchemy.orm import Session, sessionmaker
 from tracking_support import add_after_media
 
-from reno_agents.db.base import Base, make_engine, make_session_factory
 from reno_agents.db.models import Task, Unit
-from reno_agents.domain.lifecycle import GuardFailed
 from reno_agents.services import coordination
-from reno_agents.services.unit_dates import set_ready_by
-from reno_agents.services.users import create_user
 
 TODAY = date(2026, 12, 11)
 
@@ -190,60 +185,6 @@ def test_absurd_past_dates_are_refused(
     )
 
     assert getattr(_unit(factory, unit_id), field) != date(1, 1, 1)
-
-
-# F7 -------------------------------------------------------------------------------------------
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="Fixed with a row lock, which SQLite can't model; pinned by "
-    "test_work_complete_locks_the_unit_before_reading_its_date",
-)
-def test_work_cannot_complete_if_the_date_is_cleared_mid_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``mark_work_complete`` reads ``ready_by`` before the unit row is locked.
-
-    Lazy sessions read without a lock, as PostgreSQL sessions do (the web app on SQLite takes
-    the write lock at BEGIN, so it is not exposed there).
-    """
-    engine = make_engine(f"sqlite:///{tmp_path / 'race.sqlite3'}")
-    Base.metadata.create_all(engine)
-    lazy = make_session_factory(engine, lazy=True)
-    with lazy() as s:
-        pm = create_user(
-            s, email="pm@example.com", display_name="Pat", roles=["pm"],
-            password="correct horse battery",
-        )  # fmt: skip
-        unit = Unit(
-            code="F7-1", label="Race", stage="in_progress", pm_user_id=pm.id,
-            ready_by=date(2027, 1, 15),
-        )  # fmt: skip
-        s.add(unit)
-        s.commit()
-    real_apply = coordination.apply_event
-
-    def other_tab_clears_the_date_first(*args, **kwargs):
-        with lazy() as other:
-            set_ready_by(other, unit.id, None, actor_id=pm.id, today=TODAY)
-            other.commit()
-        return real_apply(*args, **kwargs)
-
-    monkeypatch.setattr(coordination, "apply_event", other_tab_clears_the_date_first)
-    with lazy() as s:
-        try:
-            coordination.mark_work_complete(s, unit.id, pm_id=pm.id, today=TODAY)
-            s.commit()
-        except (GuardFailed, ValueError):
-            s.rollback()
-    with lazy() as s:
-        stored = s.get(Unit, unit.id)
-        assert stored is not None
-        state = (stored.stage, stored.ready_by)
-    engine.dispose()
-
-    assert state != ("complete", None), "work complete with no ready-to-lease date"
 
 
 # F8 -------------------------------------------------------------------------------------------
