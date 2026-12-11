@@ -234,7 +234,14 @@ def test_admin_alone_implies_no_other_role(env: Env) -> None:
         ]:
             resp = client.post(path, data={**data, "csrf_token": token})
             assert resp.status_code == 403, path
-        assert client.get(f"/units/{world.unit_id}/qa").status_code == 403
+        page = client.get(f"/units/{world.unit_id}/qa")  # an admin may read it, act on nothing
+        assert page.status_code == 200
+        assert 'name="decision"' not in page.text and "/qa/rerun" not in page.text
+        for path in [
+            f"/units/{world.unit_id}/qa/{world.report_id}/pdf",
+            f"/units/{world.unit_id}/qa/{world.report_id}/bundle.zip",
+        ]:
+            assert client.get(path).status_code == 403, path
         assert snapshot(env.engine) == before
 
 
