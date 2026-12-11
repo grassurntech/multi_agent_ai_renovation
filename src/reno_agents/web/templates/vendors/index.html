@@ -4,6 +4,7 @@
 {% block content %}
 <p class="eyebrow">Vendors</p>
 <h1>Vendors</h1>
+{% if can_deactivate %}<p><a class="btn btn-ghost btn-sm" href="/vendors/summary">Summary across units</a></p>{% endif %}
 {% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
 
 {% macro fields(prefix, vendor) %}
