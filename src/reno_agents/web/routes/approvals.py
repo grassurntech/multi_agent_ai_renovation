@@ -1,14 +1,15 @@
 """The approvals inbox and the asset manager's decisions.
 
 ``GET /approvals`` shows each signed-in user only what they can act on:
-- an asset manager sees pending scope approvals and change requests (their own requests are
-  listed, without a decide form: no self-approval);
+- an asset manager sees pending scope approvals, change requests and vendor quotes over plan
+  (their own requests are listed, without a decide form: no self-approval);
 - a PM sees the draft POs they can sign: their own units', while the unit is approved or in
   progress.
 
-``POST /approvals/{id}/decide`` calls ``decide_am_approval`` or ``decide_change_request``. The
-service rules stay authoritative (an active asset manager who didn't make the request). A request
-that was already decided is a 409, so two asset managers acting together get one effect.
+``POST /approvals/{id}/decide`` calls ``decide_am_approval``, ``decide_change_request`` or
+``decide_commission``. The service rules stay authoritative (an active asset manager who didn't
+make the request). A request that was already decided is a 409, so two asset managers acting
+together get one effect.
 """
 
 from datetime import date
@@ -21,7 +22,8 @@ from starlette.responses import RedirectResponse, Response
 
 from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
-from reno_agents.db.models import Approval, PurchaseOrder, Unit, User
+from reno_agents.db.models import Approval, Commission, PurchaseOrder, Unit, User, Vendor
+from reno_agents.services.commissions import decide_commission
 from reno_agents.services.coordination import decide_change_request
 from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
 from reno_agents.services.reference_admin import active_reference
@@ -33,7 +35,7 @@ from reno_agents.web.templating import render
 
 router = APIRouter()
 
-KIND_LABELS = {"scope": "Plan", "change_request": "Change request"}
+KIND_LABELS = {"scope": "Plan", "change_request": "Change request", "commission": "Vendor quote"}
 DECISIONS = {"approve": True, "reject": False}
 ALREADY_DECIDED = "This request was already decided, or changed. Reload to see the latest."
 CHANGED_SINCE_SEEN = (
@@ -68,11 +70,23 @@ def inbox(
                 select(User).where(User.id.in_({a.requested_by for a, _ in rows if a.requested_by}))
             )
         }
+        vendors = dict(
+            s.execute(
+                select(Commission.approval_id, Vendor.name)
+                .join(Vendor, Vendor.id == Commission.vendor_id)
+                .where(Commission.approval_id.in_([a.id for a, _ in rows]))
+            ).all()
+        )
         for approval, unit in rows:
-            change = ""
+            change = quote_over = ""
+            quoted = approval.kind == "commission"
             if approval.original_total is not None:
-                change = f"first approved at {_money(approval.original_total)}"
-            over = over_budget(approval.total, approval.budget)
+                if quoted:  # the original total is what the plan had left for these tasks
+                    quote_over = _money(approval.total - approval.original_total)
+                    change = f"plan {_money(approval.original_total)}"
+                else:
+                    change = f"first approved at {_money(approval.original_total)}"
+            over = None if quoted else over_budget(approval.total, approval.budget)
             approvals.append(
                 {
                     "id": approval.id,
@@ -80,6 +94,9 @@ def inbox(
                     "unit_id": unit.id,
                     "unit_code": unit.code,
                     "unit_label": unit.label,
+                    "href": f"/units/{unit.id}/{'tracking' if quoted else 'plan'}",
+                    "vendor": vendors.get(approval.id, ""),
+                    "quote_over": quote_over,
                     "total": _money(approval.total),
                     "currency": settings.currency,
                     "requested_by": names.get(approval.requested_by or "", "someone"),
@@ -180,6 +197,10 @@ def decide(
             today=today,
             settings=settings,
             ref=ref,
+        )
+    elif approval.kind == "commission":
+        decide_commission(
+            s, approval.id, approver_id=user.id, approve=approve, note=text, today=today
         )
     else:
         decide_change_request(

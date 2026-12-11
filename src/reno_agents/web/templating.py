@@ -42,6 +42,7 @@ NAV: tuple[NavItem, ...] = (
     ),
     NavItem("Upload", "/upload", frozenset({"field_inspector", "pm"})),
     NavItem("Approvals", "/approvals", frozenset({"pm", "asset_manager"})),
+    NavItem("Vendors", "/vendors", frozenset({"pm", "admin"})),
     NavItem("Leasing", "/leasing", frozenset({"leasing", "pm", "asset_manager", "admin"})),
     NavItem("Failed jobs", "/jobs?status=failed", frozenset({"admin"})),
     NavItem("Admin", "/admin/users", frozenset({"admin"})),

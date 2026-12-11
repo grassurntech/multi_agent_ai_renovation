@@ -25,6 +25,7 @@
 <nav class="jump-nav" aria-label="Sections">
   <ul>
     <li><a href="#h-tasks">Tasks</a></li>
+    <li><a href="#h-vendors">Vendors</a></li>
     <li><a href="#h-lines">Lines and costs</a></li>
     {% if can_cost and lines %}<li><a href="#h-invoice">Invoice</a></li>{% endif %}
   </ul>
@@ -36,6 +37,9 @@
 {% endif %}
 {% if change_pending %}
 <p class="alert alert-warn" role="status">A change request is waiting for the asset manager. The work can't be marked complete until it is decided.</p>
+{% endif %}
+{% if quote_pending %}
+<p class="alert alert-warn" role="status">A vendor quote is waiting for the asset manager. The work can't be marked complete until it is decided.</p>
 {% endif %}
 
 {% if can_start or can_complete or can_change %}
@@ -73,6 +77,10 @@
     </div>
     <p class="trk-meta">{{ t.trade }} · {{ t.room }} · planned {{ t.planned }}</p>
     <p class="trk-meta">{{ t.remaining }} of {{ t.hours }} hours left{% if t.done_on %} · done {{ t.done_on }}{% endif %}{% if t.blocked_since %} · blocked since {{ t.blocked_since }}{% endif %}{% if t.rework %} · <span class="tag warn">rework</span>{% endif %}</p>
+    <p class="trk-meta">{{ task_vendors[t.id] }}</p>
+    {% if t.id in free_task_ids and vendor_choices %}
+    <label class="trk-pick"><input type="checkbox" name="task_id" value="{{ t.id }}" form="commission-form"> Give to a vendor<span class="visually-hidden">: {{ t.description }}</span></label>
+    {% endif %}
     {% if can_update_tasks %}
     <form class="trk-form" method="post" action="/units/{{ unit.id }}/tasks/{{ t.id }}/status">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -92,6 +100,8 @@
   </article>
   {% endfor %}
 </section>
+
+{% include "tracking/_commissions.html" %}
 
 <section class="trk-section" aria-labelledby="h-lines">
   <h2 id="h-lines">Lines, costs and installed items</h2>

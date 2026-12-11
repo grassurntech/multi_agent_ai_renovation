@@ -1,0 +1,19 @@
+/* The vendor list (user testing batch 4). Tokens from app.css only. */
+
+.vendor-add { margin-bottom: var(--space-4); }
+.vendor + .vendor { margin-top: var(--space-4); }
+.vendor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.vendor-head h2 { margin: 0; font-size: var(--text-h3); font-weight: 500; }
+.vendor summary, .vendor-add summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 500; }
+.vendor-form { display: grid; grid-template-columns: 1fr; gap: var(--space-3); margin-top: var(--space-3); align-items: start; }
+.vendor-form .field { margin: 0; }
+.vendor-form .btn { justify-self: start; }
+.vendor-trades { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.vendor-trades legend { font-weight: 500; margin-bottom: var(--space-1); }
+.vendor-trades label { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; font-weight: 400; }
+.vendor-trades input { width: 20px; height: 20px; margin: 0; }
+.vendor-active { margin-top: var(--space-2); }
+@media (min-width: 768px) {
+  .vendor-form { grid-template-columns: 1fr 1fr; }
+  .vendor-trades, .vendor-form .btn { grid-column: 1 / -1; }
+}

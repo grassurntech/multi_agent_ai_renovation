@@ -448,7 +448,7 @@ def approvals_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> d
     names = user_names(s, [x for a in rows for x in (a.requested_by, a.decided_by)])
     out = [
         ApprovalRow(
-            kind=label(a.kind),
+            kind="vendor quote" if a.kind == "commission" else label(a.kind),
             total=money(a.total),
             original_total=money(a.original_total) if a.original_total is not None else None,
             decision=a.decision,
@@ -713,7 +713,7 @@ def overview_section(
             "cards": [
                 _unit_card(ov, unit),
                 _timeline_card(ov, stage),
-                _budget_card(ov),
+                _budget_card(ov, settings.currency),
             ],
             "milestones": [_milestone_view(m, ov) for m in ov.milestones],
             "can_set_ready_by": can_ready_by,
@@ -764,8 +764,11 @@ def _timeline_card(ov: Overview, stage: Stage) -> StatusCard:
     return _card("timeline", "Timeline", ov.timeline, lines)
 
 
-def _budget_card(ov: Overview) -> StatusCard:
+def _budget_card(ov: Overview, currency: str) -> StatusCard:
     facts = ov.money
+    lines = []
+    if facts.over_quote is not None:
+        lines.append(f"Invoiced {currency} {money(facts.over_quote)} over quote")
     figures = []
     if facts.budget is not None:
         figures.append(("Budget", money(facts.budget)))
@@ -779,7 +782,7 @@ def _budget_card(ov: Overview) -> StatusCard:
             ("Invoiced", money(facts.invoiced)),
             ("Balance", money(facts.balance)),
         ]
-    return _card("budget", "Budget", ov.budget, figures=figures)
+    return _card("budget", "Budget", ov.budget, lines=lines, figures=figures)
 
 
 def _milestone_view(m: OverviewMilestone, ov: Overview) -> MilestoneView:
@@ -859,6 +862,26 @@ def detail_text(detail: Any) -> str | None:
     return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
 
 
+def _commission_text(detail: Any) -> str | None:
+    """``Vendor: quote 100.00 → 90.00 (committed)``: the vendor's name, never task ids."""
+    if not isinstance(detail, dict) or "vendor" not in detail:
+        return detail_text(detail)
+    quote = str(detail.get("new_quote"))
+    if detail.get("old_quote") not in (None, detail.get("new_quote")):
+        quote = f"{detail['old_quote']} → {quote}"
+    state = detail.get("decision") or detail.get("status")
+    text = " ".join(f"{detail['vendor']}: quote {quote} ({state})".split())
+    return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
+
+
+def _activity_text(action: str, detail: Any, names: Mapping[str, str]) -> str | None:
+    if action == PEOPLE_CHANGED:
+        return _people_text(detail, names)
+    if action.startswith("commission_"):
+        return _commission_text(detail)
+    return detail_text(detail)
+
+
 def _people_text(detail: Any, names: Mapping[str, str]) -> str | None:
     """``Field inspector: Not assigned → Name``: names, never ids."""
     if not isinstance(detail, dict) or detail.get("slot") not in SLOTS:
@@ -918,9 +941,7 @@ def audit_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dict[
                     stamp(a.at, settings),
                     "action",
                     "People changed" if a.action == PEOPLE_CHANGED else a.action,
-                    _people_text(a.detail, names)
-                    if a.action == PEOPLE_CHANGED
-                    else detail_text(a.detail),
+                    _activity_text(a.action, a.detail, names),
                     names.get(a.actor_user_id) if a.actor_user_id else None,
                 ),
             )

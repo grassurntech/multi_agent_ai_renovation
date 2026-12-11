@@ -59,6 +59,7 @@ from reno_agents.services.coordination import (
 from reno_agents.services.planning import norm_unit
 from reno_agents.services.reference_admin import active_reference
 from reno_agents.timeutil import local_today
+from reno_agents.web.commission_view import commission_context
 from reno_agents.web.deps import DB, has_role, owned, require_roles, unit_for
 from reno_agents.web.forms import parse_money
 from reno_agents.web.routes.plan import form_data, require_unit_pm
@@ -79,6 +80,10 @@ NOTICES = {
     "installed": "Installed item saved.",
     "link": "Line linked to the item and priced from the inventory.",
     "started": "Work started.",
+    "commissioned": "Work given to the vendor.",
+    "quote_pending": "The quote is over plan, so it was sent to the asset manager.",
+    "commission_cancelled": "The work was taken back from the vendor.",
+    "vendor_invoice": "Vendor invoice recorded and split across its lines.",
     "change_auto": "Change request applied: it was small enough to approve at once.",
     "change_pending": "Change request sent to the asset manager, who decides it in their inbox.",
 }
@@ -339,7 +344,10 @@ def page_context(
         )
     ).first()
     editor = is_pm(unit, user)
+    vendors = commission_context(s, unit, user, tasks)
+    waiting = pending_change is not None or vendors["quote_pending"]
     return {
+        **vendors,
         "unit": {
             "id": unit.id,
             "code": unit.code,
@@ -370,7 +378,7 @@ def page_context(
         "can_cost": editor and stage in (Stage.IN_PROGRESS, Stage.COMPLETE),
         "can_install": editor and stage in (Stage.APPROVED, Stage.IN_PROGRESS),
         "can_start": editor and stage is Stage.APPROVED and has_po is None,
-        "can_complete": editor and stage is Stage.IN_PROGRESS and pending_change is None,
+        "can_complete": editor and stage is Stage.IN_PROGRESS and not waiting,
         "can_change": editor and stage is Stage.IN_PROGRESS and pending_change is None,
         "change_pending": pending_change is not None,
         "can_upload": has_role(user, "field_inspector") or has_role(user, "pm"),

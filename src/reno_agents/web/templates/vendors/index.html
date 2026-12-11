@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Vendors{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('vendors.css') }}">{% endblock %}
+{% block content %}
+<p class="eyebrow">Vendors</p>
+<h1>Vendors</h1>
+{% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
+
+{% macro fields(prefix, vendor) %}
+<div class="field">
+  <label for="{{ prefix }}-name">Name</label>
+  <input class="input" id="{{ prefix }}-name" name="name" type="text" maxlength="{{ limits.name }}" value="{{ vendor.name }}" autocomplete="off" required>
+</div>
+<fieldset class="vendor-trades">
+  <legend>Trades</legend>
+  {% for key, title in trades %}
+  <label><input type="checkbox" name="trades" value="{{ key }}"{% if key in vendor.trades %} checked{% endif %}> {{ title }}</label>
+  {% endfor %}
+</fieldset>
+<div class="field">
+  <label for="{{ prefix }}-contact">Contact name</label>
+  <input class="input" id="{{ prefix }}-contact" name="contact_name" type="text" maxlength="{{ limits.contact_name }}" value="{{ vendor.contact_name }}" autocomplete="off">
+</div>
+<div class="field">
+  <label for="{{ prefix }}-phone">Phone</label>
+  <input class="input" id="{{ prefix }}-phone" name="phone" type="tel" maxlength="{{ limits.phone }}" value="{{ vendor.phone }}" autocomplete="off">
+</div>
+<div class="field">
+  <label for="{{ prefix }}-email">Email</label>
+  <input class="input" id="{{ prefix }}-email" name="email" type="email" maxlength="{{ limits.email }}" value="{{ vendor.email }}" autocomplete="off">
+</div>
+<div class="field">
+  <label for="{{ prefix }}-note">Note</label>
+  <textarea class="input" id="{{ prefix }}-note" name="note" rows="2" maxlength="{{ limits.note }}">{{ vendor.note }}</textarea>
+</div>
+{% endmacro %}
+
+<details class="card vendor-add"{% if not vendors %} open{% endif %}>
+  <summary>Add a vendor</summary>
+  <form class="vendor-form" method="post" action="/vendors">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ fields("new", {"name": "", "trades": [], "contact_name": "", "phone": "", "email": "", "note": ""}) }}
+    <button class="btn btn-teal" type="submit">Add vendor</button>
+  </form>
+</details>
+
+{% for v in vendors %}
+<article class="card vendor" aria-labelledby="v-{{ v.id }}">
+  <div class="vendor-head">
+    <h2 id="v-{{ v.id }}">{{ v.name }}</h2>
+    {% if not v.active %}<span class="tag warn">Deactivated</span>{% endif %}
+  </div>
+  <p class="muted">{{ v.trade_names }}</p>
+  <p>
+    {% if v.contact_name %}{{ v.contact_name }}{% endif %}
+    {% if v.phone %} · {{ v.phone }}{% endif %}
+    {% if v.email %} · {{ v.email }}{% endif %}
+  </p>
+  {% if v.note %}<p class="muted">{{ v.note }}</p>{% endif %}
+  <details>
+    <summary>Edit {{ v.name }}</summary>
+    <form class="vendor-form" method="post" action="/vendors/{{ v.id }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ fields(v.id, v) }}
+      <button class="btn btn-teal btn-sm" type="submit">Save vendor</button>
+    </form>
+  </details>
+  {% if can_deactivate %}
+  <form class="vendor-active" method="post" action="/vendors/{{ v.id }}/active">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="active" value="{{ "0" if v.active else "1" }}">
+    <button class="btn btn-ghost btn-sm" type="submit">{{ "Deactivate" if v.active else "Activate" }}</button>
+  </form>
+  {% endif %}
+</article>
+{% else %}
+<p class="muted">No vendors yet.</p>
+{% endfor %}
+{% endblock %}

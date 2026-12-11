@@ -28,7 +28,7 @@ from tracking_support import in_progress_unit, pin_tracking_today
 
 from reno_agents.config import Settings
 from reno_agents.db.base import Base
-from reno_agents.db.models import Approval, Job, PurchaseOrder, Unit, User
+from reno_agents.db.models import Approval, Commission, Job, PurchaseOrder, Unit, User, Vendor
 from reno_agents.domain.enums import Tier
 from reno_agents.services.coordination import ChangeLine, submit_change_request
 
@@ -146,9 +146,14 @@ def _world(factory: Factory, app: FastAPI, owner: User, code: str) -> dict[str, 
         approval = Approval(unit_id=qa.unit_id, kind="scope", total=Decimal("1"),
                             decision="approved", decided_by=owner.id)  # fmt: skip
         job = Job(kind="assess_unit", unit_id=qa.unit_id, status="failed", payload={})
-        s.add_all([approval, job])
+        vendor = Vendor(name=f"{code} Works", name_key=f"{code} works".casefold(), trades=["paint"])
+        s.add_all([approval, job, vendor])
+        s.flush()
+        commission = Commission(unit_id=qa.unit_id, vendor_id=vendor.id, quote=Decimal("1"),
+                                plan_cost=Decimal("1"), status="committed")  # fmt: skip
+        s.add(commission)
         s.commit()
-        job_id, approval_id = job.id, approval.id
+        job_id, approval_id, commission_id = job.id, approval.id, commission.id
     return {
         "unit_id": qa.unit_id,
         "media_id": media_id,
@@ -161,6 +166,7 @@ def _world(factory: Factory, app: FastAPI, owner: User, code: str) -> dict[str, 
         "report_id": qa.report_id,
         "job_id": job_id,
         "approval_id": approval_id,
+        "commission_id": commission_id,
         "section": "budget",
     }
 
@@ -278,7 +284,8 @@ def test_another_units_sub_ids_under_my_own_unit_change_nothing(
     before = _snapshot(factory)
     mixed = {**theirs, "unit_id": mine}
     ghost = {k: (v if k in ("section", "unit_id") else "0" * 36) for k, v in mixed.items()}
-    sub = ("{media_id}", "{issue_id}", "{line_id}", "{task_id}", "{po_id}", "{report_id}")
+    sub = ("{media_id}", "{issue_id}", "{line_id}", "{task_id}", "{po_id}", "{report_id}",
+           "{commission_id}")  # fmt: skip
     bad = []
     for method, template in _unit_routes(app):
         if not any(part in template for part in sub):

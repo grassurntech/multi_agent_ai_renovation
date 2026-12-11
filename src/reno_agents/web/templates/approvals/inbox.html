@@ -13,13 +13,14 @@
     <div class="inbox-item-head">
       <div>
         <span class="tag warn">{{ item.kind_label }}</span>
-        <h3><a href="/units/{{ item.unit_id }}/plan">{{ item.unit_code }}</a></h3>
-        <p class="muted">{{ item.unit_label }}</p>
+        <h3><a href="{{ item.href }}">{{ item.unit_code }}</a></h3>
+        <p class="muted">{{ item.unit_label }}{% if item.vendor %} · {{ item.vendor }}{% endif %}</p>
       </div>
       <p class="plan-money">{{ item.currency }} {{ item.total }}</p>
     </div>
     <p class="muted">Requested by {{ item.requested_by }}{% if item.requested_on %} on {{ item.requested_on }}{% endif %}{% if item.change %} · {{ item.change }}{% endif %}</p>
     {% if item.over %}<p class="alert alert-warn">Over budget by {{ item.currency }} {{ item.over }}.</p>{% endif %}
+    {% if item.quote_over %}<p class="alert alert-warn">Quote over plan by {{ item.currency }} {{ item.quote_over }}. Approving adds that to the approved budget.</p>{% endif %}
     {% if item.can_decide %}
     <form class="stack" method="post" action="/approvals/{{ item.id }}/decide">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
