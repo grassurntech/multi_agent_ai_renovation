@@ -275,6 +275,7 @@ def test_a_bad_invoice_total_is_422(client: TestClient, scene: Scene, total: str
     )
 
     assert resp.status_code == 422
+    assert "Invoice total" in resp.text  # the field is named, whichever rule refused it
     with scene.factory() as s:
         assert list(s.scalars(select(CostEntry))) == []
 

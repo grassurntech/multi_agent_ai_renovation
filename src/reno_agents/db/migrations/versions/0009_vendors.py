@@ -4,7 +4,7 @@
 - ``commissions``: one vendor, a unit and a quote, with the plan cost it was measured against, its
   state, the asset manager's approval if it needed one, the version it replaces, what it adds to
   the budget and what had been invoiced if it was cancelled.
-- ``commission_tasks``: the tasks a commission covers.
+- ``commission_tasks``: the tasks a commission covers, each with what was left of its plan then.
 - ``cost_entries.commission_id``: set on a vendor's invoice.
 
 Downgrade drops the tables and the column; recorded costs stay, without their commission.
@@ -110,6 +110,7 @@ def upgrade() -> None:
         "commission_tasks",
         _id("commission_id"),
         _id("task_id"),
+        sa.Column("weight", _decimal(), nullable=False),
         _fk("commission_tasks", "commission_id", "commissions"),
         _fk("commission_tasks", "task_id", "tasks"),
         sa.PrimaryKeyConstraint("commission_id", "task_id", name=op.f("pk_commission_tasks")),

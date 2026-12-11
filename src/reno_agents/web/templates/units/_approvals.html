@@ -11,7 +11,7 @@
         <tr>
           <td data-label="Kind">{{ a.kind }}</td>
           <td data-label="Total" class="num">{{ a.total }}{% if a.original_total %} <span class="muted">({{ "plan" if a.kind == "vendor quote" else "was" }} {{ a.original_total }})</span>{% endif %}</td>
-          <td data-label="Decision"><span class="tag{% if a.decision == "pending" %} warn{% elif a.decision == "rejected" %} danger{% else %} teal{% endif %}">{{ a.decision }}</span>{% if a.decided_at != "—" %} <span class="muted small">{{ a.decided_at }}</span>{% endif %}</td>
+          <td data-label="Decision"><span class="tag{% if a.decision == "pending" %} warn{% elif a.decision == "rejected" %} danger{% elif a.decision == "withdrawn" %}{% else %} teal{% endif %}">{{ a.decision }}</span>{% if a.decided_at != "—" %} <span class="muted small">{{ a.decided_at }}</span>{% endif %}</td>
           <td data-label="By">{% if a.decided_by %}{{ a.decided_by }}{% elif a.requested_by %}asked by {{ a.requested_by }}{% else %}—{% endif %}</td>
           <td data-label="Note">{{ a.note or "—" }}</td>
         </tr>

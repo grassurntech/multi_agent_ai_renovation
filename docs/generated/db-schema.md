@@ -51,6 +51,7 @@ Unique: (unit_id, version)
 |---|---|---|---|
 | `commission_id` (PK) | `String(length=36)` | no | `commissions.id` |
 | `task_id` (PK) | `String(length=36)` | no | `tasks.id` |
+| `weight` | `DecimalType(length=40)` | no |  |
 
 ## `commissions`
 

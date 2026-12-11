@@ -43,6 +43,13 @@ def _amount(typed: str, field: str) -> Decimal:
     return amount
 
 
+def _positive(typed: str, field: str) -> Decimal:
+    amount = _amount(typed, field)
+    if amount <= 0:
+        raise ValueError(f"{field}: Enter an amount above 0.")
+    return amount
+
+
 def _unit_of_pm(unit_id: str, user: User, s: Session) -> Unit:
     unit = unit_for(unit_id, user, s)
     require_unit_pm(unit, user)
@@ -147,7 +154,7 @@ def invoice(
         s,
         commission.id,
         invoice_ref=invoice_ref,
-        total=_amount(total, "Invoice total"),
+        total=_positive(total, "Invoice total"),
         actor_id=user.id,
     )
     return done(unit.id, "vendor_invoice", _ANCHOR)

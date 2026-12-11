@@ -356,6 +356,10 @@ class CommissionTask(Base):
     task_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("tasks.id"), primary_key=True, index=True
     )
+    # What was left of the plan for this task when the commission was made. The quote and every
+    # invoice are split over the commission's lines by these, so later changes elsewhere can't
+    # move the split.
+    weight: Mapped[Decimal] = mapped_column(default=Decimal("0"))
 
 
 class QaReport(Base):

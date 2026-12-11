@@ -71,7 +71,7 @@
     </details>
     <form method="post" action="/units/{{ unit.id }}/commissions/{{ c.id }}/cancel">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button class="btn btn-ghost btn-sm" type="submit" aria-label="Take the work back from {{ c.vendor }}">Take the work back</button>
+      {% if c.status == "pending" %}<button class="btn btn-ghost btn-sm" type="submit" aria-label="Withdraw the quote from {{ c.vendor }}">Withdraw this quote</button>{% else %}<button class="btn btn-ghost btn-sm" type="submit" aria-label="Take the work back from {{ c.vendor }}">Take the work back</button>{% endif %}
     </form>
     {% endif %}
   </article>

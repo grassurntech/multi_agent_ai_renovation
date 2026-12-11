@@ -299,8 +299,24 @@ def line_shares(s: Session, commission: Commission) -> dict[str, Decimal]:
 
 
 def invoice_split(s: Session, commission: Commission, total: Decimal) -> dict[str, Decimal]:
-    """A vendor's invoice split over the commission's lines the same way as its quote."""
-    return split(total, _weights(s, commission))
+    """A vendor's invoice split over the commission's lines, filling each up to its share of the
+    quote first, so invoices paid in full add up to the quote line by line however the job
+    changed in between. Anything past the quote is split like the quote."""
+    shares = line_shares(s, commission)
+    entries = s.execute(
+        select(CostEntry.scope_line_id, CostEntry.amount).where(
+            CostEntry.commission_id == commission.id
+        )
+    )
+    spent: dict[str, Decimal] = {}
+    for line_id, amount in entries:
+        spent[line_id] = spent.get(line_id, _ZERO) + amount
+    room = {k: max(share - spent.get(k, _ZERO), _ZERO) for k, share in shares.items()}
+    available = sum(room.values(), _ZERO)
+    if 0 < total <= available:
+        return split(total, room)
+    extra = split(total - available, shares)
+    return {k: room[k] + extra[k] for k in shares}
 
 
 def over_quote(s: Session, commission: Commission) -> Decimal | None:
@@ -365,12 +381,15 @@ def vendor_parts(s: Session, unit_id: str) -> dict[str, Decimal]:
 
 
 def _weights(s: Session, commission: Commission) -> dict[str, Decimal]:
-    """Each of the commission's lines and its plan cost."""
+    """Each of the commission's lines and what was left of its plan when it was made."""
     weights: dict[str, Decimal] = {}
-    for task in tasks_of(s, commission.id):
-        # Its own invoices don't count against it, even once it is cancelled.
-        cost = _task_plan_cost(s, task, ignoring=commission.id)
-        weights[task.scope_line_id] = weights.get(task.scope_line_id, _ZERO) + cost
+    rows = s.execute(
+        select(Task.scope_line_id, CommissionTask.weight)
+        .join(CommissionTask, CommissionTask.task_id == Task.id)
+        .where(CommissionTask.commission_id == commission.id)
+    )
+    for line_id, weight in rows:
+        weights[line_id] = weights.get(line_id, _ZERO) + weight
     return weights
 
 
@@ -402,7 +421,8 @@ def _create(
     base: Commission | None,
 ) -> Commission:
     task_ids = [t.id for t in tasks]
-    planned = plan_cost(s, task_ids)
+    weights = {t.id: task_plan_cost(s, t) for t in tasks}
+    planned = to_money(sum(weights.values(), _ZERO))
     new = Commission(
         id=new_id(),
         unit_id=unit.id,
@@ -428,7 +448,10 @@ def _create(
         new.status, new.approval_id = "pending", approval.id
     s.add(new)
     s.flush()
-    s.add_all(CommissionTask(commission_id=new.id, task_id=task_id) for task_id in task_ids)
+    s.add_all(
+        CommissionTask(commission_id=new.id, task_id=task_id, weight=weight)
+        for task_id, weight in weights.items()
+    )
     s.flush()
     if new.status == "committed" and base is not None:
         kept = _kept_raise(s, base, _dropped(s, base, new))
@@ -499,9 +522,13 @@ def _replaced(s: Session, commission: Commission) -> Commission | None:
 
 
 def _supersede(s: Session, old: Commission, new: Commission) -> None:
-    """``new`` takes over from ``old``, with the invoices for the work it still covers."""
+    """``new`` takes over from ``old``, with the invoices for the work it still covers.
+
+    A line covered only by rework doesn't count: what was invoiced there paid for the planned
+    work, which stays spent.
+    """
     old.status = "superseded"
-    lines = {t.scope_line_id for t in tasks_of(s, new.id)}
+    lines = {t.scope_line_id for t in tasks_of(s, new.id) if not t.rework}
     for entry in s.scalars(select(CostEntry).where(CostEntry.commission_id == old.id)):
         if entry.scope_line_id in lines:
             entry.commission_id = new.id
