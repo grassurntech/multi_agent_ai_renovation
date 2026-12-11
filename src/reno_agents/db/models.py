@@ -73,6 +73,11 @@ class Unit(Base):
     qa_user_id: Mapped[str | None] = _fk_opt("users.id")
     # Optional (migration 0007). Only ever tightens approval; changed through ``set_budget``.
     budget: Mapped[Decimal | None]
+    # Migration 0008, changed through ``services.unit_dates``: the date we aim to hand the unit to
+    # leasing, the tenant's move-in date, and the day leasing marked it leased.
+    ready_by: Mapped[date | None]
+    move_in_on: Mapped[date | None]
+    leased_on: Mapped[date | None]
 
 
 class StageEvent(Base):

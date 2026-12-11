@@ -359,6 +359,9 @@ Unique: (kind) where (active)
 | `inspector_user_id` | `String(length=36)` | yes | `users.id` |
 | `qa_user_id` | `String(length=36)` | yes | `users.id` |
 | `budget` | `DecimalType(length=40)` | yes |  |
+| `ready_by` | `Date()` | yes |  |
+| `move_in_on` | `Date()` | yes |  |
+| `leased_on` | `Date()` | yes |  |
 
 Unique: (code)
 

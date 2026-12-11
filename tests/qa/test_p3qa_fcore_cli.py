@@ -96,7 +96,7 @@ def test_init_is_idempotent_and_json_is_stable(reno: Callable[..., Out]) -> None
     second = reno("init", "--json")
     assert first.code == second.code == 0
     a, b = json.loads(first.out), json.loads(second.out)
-    assert a == b and a["revision"] == "0007"
+    assert a == b and a["revision"] == "0008"
     assert a["missing_keys"] == ["GOOGLE_API_KEY"]
 
 
