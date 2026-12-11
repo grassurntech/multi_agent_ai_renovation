@@ -34,6 +34,7 @@
     <form method="post" action="/leasing/{{ u.id }}/leased" class="lease-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="back" value="leasing">
+      <input type="hidden" name="move_in_was" value="{{ u.move_in_on or "" }}">
       <div class="field">
         <label for="leased-{{ u.id }}">Leased date</label>
         <input id="leased-{{ u.id }}" type="date" name="leased_on" value="{{ today }}" max="{{ today }}">
@@ -43,14 +44,16 @@
         <input id="move-{{ u.id }}" type="date" name="move_in_on" value="{{ u.move_in_on or "" }}">
       </div>
       <div class="lease-actions">
-        <button class="btn btn-primary btn-sm" type="submit">Mark leased</button>
+        {# First, so pressing Enter in a date field saves the date and never marks the unit leased. #}
         <button class="btn btn-ghost btn-sm" type="submit" formaction="/units/{{ u.id }}/move-in">Save move-in date only</button>
+        <button class="btn btn-primary btn-sm" type="submit">Mark leased</button>
       </div>
     </form>
     {% else %}
     <form method="post" action="/units/{{ u.id }}/move-in" class="lease-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="back" value="leasing">
+      <input type="hidden" name="move_in_was" value="{{ u.move_in_on or "" }}">
       <div class="field">
         <label for="move-{{ u.id }}">Move-in date</label>
         <input id="move-{{ u.id }}" type="date" name="move_in_on" value="{{ u.move_in_on or "" }}">

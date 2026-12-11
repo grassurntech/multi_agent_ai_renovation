@@ -2,9 +2,10 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from reno_agents.db.models import Activity, Job, ScopeLine, Unit, User
@@ -397,3 +398,26 @@ def test_work_complete_with_the_date_goes_through(session: Session, unit: Unit, 
 
     assert unit.stage == Stage.COMPLETE.value
     assert session.scalars(select(Job.kind)).all() == ["qa_unit"]
+
+
+def test_work_complete_locks_the_unit_before_reading_its_date(
+    session: Session, unit: Unit, pm: User
+) -> None:
+    """On PostgreSQL a clear of the date in another tab must wait for this request (SQLite takes
+    the write lock at BEGIN, so only the locking read can be checked here)."""
+    set_ready_by(session, unit.id, NEXT_MONTH, actor_id=pm.id, today=TODAY)
+    seen: list[tuple[str, bool]] = []
+
+    def record(state: Any) -> None:
+        if state.is_select:
+            locked = getattr(state.statement, "_for_update_arg", None) is not None
+            froms = state.statement.get_final_froms()
+            seen.extend((getattr(f, "name", ""), locked) for f in froms)
+
+    event.listen(session, "do_orm_execute", record)
+    try:
+        mark_work_complete(session, unit.id, pm_id=pm.id, today=TODAY)
+    finally:
+        event.remove(session, "do_orm_execute", record)
+
+    assert seen[0] == ("units", True)

@@ -92,7 +92,10 @@ def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) ->
     if started and baseline is not None and finish is not None:
         slip = (finish - baseline.planned_finish).days
 
-    blocked = [t for t in tasks if t.status == "blocked"]
+    # A task can only be unblocked while the unit is being worked on. One left blocked when the
+    # work was marked complete is history, and the daily run no longer looks at it either.
+    under_way = stage in (Stage.APPROVED, Stage.IN_PROGRESS)
+    blocked = [t for t in tasks if under_way and t.status == "blocked"]
     approved = None if baseline is None else to_money(baseline.approved_budget)
     escalations = _escalations(
         unit.id,

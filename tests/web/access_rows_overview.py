@@ -32,9 +32,21 @@ def _unit_in(stage: str, **fields: object) -> Callable[[World, User | None], Map
 
 
 ROWS: list[Row] = [
-    Row("POST", "/units/{unit_id}/ready-by", PM, ok=SEE_OTHER, params=_unit_in("in_progress")),
     Row(
-        "POST", "/units/{unit_id}/move-in", MOVE_IN, ok=SEE_OTHER, params=_unit_in("ready_to_lease")
+        "POST",
+        "/units/{unit_id}/ready-by",
+        PM,
+        ok=SEE_OTHER,
+        data={"ready_by": ""},
+        params=_unit_in("in_progress"),
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/move-in",
+        MOVE_IN,
+        ok=SEE_OTHER,
+        data={"move_in_on": ""},
+        params=_unit_in("ready_to_lease"),
     ),
     Row(
         "POST",
