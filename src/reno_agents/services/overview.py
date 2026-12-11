@@ -20,12 +20,13 @@ from reno_agents.calc.status import Status, budget_status, timeline_status, unit
 from reno_agents.config import Settings
 from reno_agents.db.models import Baseline, PurchaseOrder, ScopeLine, StageEvent, Task, Unit
 from reno_agents.domain.enums import Event, Stage
+from reno_agents.services.commissions import commissioned_total, total_over_quote
 from reno_agents.services.daily import latest_baseline, unit_projection, unit_spend
 from reno_agents.timeutil import local_now
 
 log = logging.getLogger(__name__)
 
-COMMITTED_LABEL = "Committed (orders)"
+COMMITTED_LABEL = "Committed"
 _WORK_COMPLETE = (Stage.COMPLETE, Stage.QA_REVIEW, Stage.READY_TO_LEASE)
 _ZERO = Decimal("0")
 
@@ -48,6 +49,7 @@ class MoneyFacts:
     projected: Decimal
     committed_label: str
     plan_total: Decimal | None  # before approval: the included lines of the plan
+    over_quote: Decimal | None  # how far vendor invoices have passed their quotes
 
 
 @dataclass(frozen=True)
@@ -141,20 +143,21 @@ def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) ->
             projected=projected_spend,
             committed_label=COMMITTED_LABEL,
             plan_total=None if baseline is not None else _plan_total(s, unit.id),
+            over_quote=total_over_quote(s, unit.id),
         ),
         milestones=_milestones(s, unit, baseline, settings),
     )
 
 
 def committed_total(s: Session, unit_id: str) -> Decimal:
-    """Money promised for the unit: its signed purchase orders."""
+    """Money promised for the unit: its signed purchase orders and its vendor commissions."""
     # Summed in Python: SQLite stores Decimal columns as text (TD-008).
     totals = s.scalars(
         select(PurchaseOrder.total).where(
             PurchaseOrder.unit_id == unit_id, PurchaseOrder.status == "issued"
         )
     )
-    return to_money(sum(totals, _ZERO))
+    return to_money(sum(totals, _ZERO) + commissioned_total(s, unit_id))
 
 
 def _plan_total(s: Session, unit_id: str) -> Decimal | None:

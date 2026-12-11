@@ -329,7 +329,7 @@ def test_overview_and_daily_run_agree(
 # --- money ---------------------------------------------------------------------------------------
 
 
-def test_committed_counts_issued_pos_only(
+def test_committed_counts_issued_pos_but_not_drafts(
     session: Session, unit: Unit, pm: User, settings: Settings
 ) -> None:
     _in_progress(session, unit, pm, planned_finish=TODAY)
@@ -346,7 +346,7 @@ def test_committed_counts_issued_pos_only(
     assert committed_total(session, unit.id) == Decimal("500.15")
     money = _overview(session, unit, settings).money
     assert money.committed == Decimal("500.15")
-    assert money.committed_label == "Committed (orders)"
+    assert money.committed_label == "Committed"
 
 
 def test_invoiced_balance_and_over_budget(

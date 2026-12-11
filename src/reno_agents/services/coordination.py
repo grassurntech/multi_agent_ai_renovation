@@ -41,6 +41,7 @@ from reno_agents.db.base import new_id, utcnow
 from reno_agents.db.models import (
     Approval,
     Baseline,
+    Commission,
     CostEntry,
     Issue,
     Media,
@@ -60,7 +61,8 @@ from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
 from reno_agents.services.activity import log_activity
 from reno_agents.services.commissions import APPROVAL_KIND as COMMISSION_KIND
-from reno_agents.services.commissions import budget_raises
+from reno_agents.services.commissions import budget_raises, invoice_split, invoiced
+from reno_agents.services.commissions import over_quote as over_quote  # part of this module's API
 from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
@@ -463,18 +465,7 @@ def record_invoice(
     _require_costable(unit)
     for line in lines:
         _require_live_line(line)
-    already = s.scalars(
-        select(CostEntry.id)
-        .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
-        .where(
-            ScopeLine.unit_id == unit.id,
-            CostEntry.invoice_ref == ref_text,
-            CostEntry.kind == cost_kind,
-        )
-        .limit(1)
-    ).first()
-    if already is not None:
-        raise ValueError(f"invoice {ref_text!r} is already recorded for {cost_kind}")
+    _require_new_invoice(s, unit.id, ref_text, cost_kind)
 
     entries = [
         CostEntry(
@@ -485,6 +476,56 @@ def record_invoice(
             entered_by=actor_id,
         )
         for line in lines
+    ]
+    s.add_all(entries)
+    s.flush()
+    return entries
+
+
+def record_commission_invoice(
+    s: Session, commission_id: str, *, invoice_ref: str, total: Decimal, actor_id: str
+) -> list[CostEntry]:
+    """Record a vendor's invoice against its commission, split over the commission's lines.
+
+    Labor, or materials on a supply-and-install line, as that cost is stored. The commission must
+    be committed, or cancelled with something already invoiced. The usual rules apply: the unit's
+    PM, a unit in progress or complete, and one reference per kind of cost per unit.
+    """
+    commission = s.get(Commission, commission_id) if isinstance(commission_id, str) else None
+    if commission is None:
+        raise LookupError(f"commission {commission_id!r} not found")
+    unit = lock_unit(s, commission.unit_id)
+    s.refresh(commission)  # as stored, now the unit is locked
+    _require_unit_pm(s, unit, actor_id)
+    _require_costable(unit)
+    ref_text = _invoice_ref(invoice_ref)
+    if ref_text is None:
+        raise ValueError("an invoice needs a reference")
+    amount = _money_amount(total, exact=True)
+    late = commission.status == "cancelled" and invoiced(s, commission.id) > 0
+    if commission.status != "committed" and not late:
+        raise ValueError("This commission can't be invoiced")
+    amounts = {
+        line_id: part for line_id, part in invoice_split(s, commission, amount).items() if part > 0
+    }
+    kinds = {}
+    for line_id in amounts:
+        line = _scope_line(s, line_id)
+        _require_live_line(line)
+        kinds[line_id] = "materials" if line.supply_install else "labor"
+    for kind in sorted(set(kinds.values())):
+        _require_new_invoice(s, unit.id, ref_text, kind)
+
+    entries = [
+        CostEntry(
+            scope_line_id=line_id,
+            kind=kinds[line_id],
+            amount=part,
+            invoice_ref=ref_text,
+            entered_by=actor_id,
+            commission_id=commission.id,
+        )
+        for line_id, part in amounts.items()
     ]
     s.add_all(entries)
     s.flush()
@@ -1252,6 +1293,21 @@ def _money_amount(amount: Decimal, *, exact: bool = False) -> Decimal:
     if money > MAX_SCOPE_TOTAL:
         raise ValueError(f"amount {money} is too large to store")
     return money
+
+
+def _require_new_invoice(s: Session, unit_id: str, ref_text: str, kind: str) -> None:
+    already = s.scalars(
+        select(CostEntry.id)
+        .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
+        .where(
+            ScopeLine.unit_id == unit_id,
+            CostEntry.invoice_ref == ref_text,
+            CostEntry.kind == kind,
+        )
+        .limit(1)
+    ).first()
+    if already is not None:
+        raise ValueError(f"invoice {ref_text!r} is already recorded for {kind}")
 
 
 def _invoice_ref(text: str | None) -> str | None:

@@ -272,12 +272,71 @@ def budget_raises(s: Session, unit_id: str) -> Decimal:
 def line_shares(s: Session, commission: Commission) -> dict[str, Decimal]:
     """The quote split over the commission's lines in proportion to their plan cost (equally when
     nothing was planned). The rounding remainder goes to the last line, by id."""
+    return split(commission.quote, _weights(s, commission))
+
+
+def invoice_split(s: Session, commission: Commission, total: Decimal) -> dict[str, Decimal]:
+    """A vendor's invoice split over the commission's lines the same way as its quote."""
+    return split(total, _weights(s, commission))
+
+
+def over_quote(s: Session, commission: Commission) -> Decimal | None:
+    """How far the invoices have passed the quote, if they have."""
+    if commission.status not in ("committed", "cancelled"):
+        return None
+    extra = invoiced(s, commission.id) - commission.quote
+    return to_money(extra) if extra > 0 else None
+
+
+def total_over_quote(s: Session, unit_id: str) -> Decimal | None:
+    rows = s.scalars(select(Commission).where(Commission.unit_id == unit_id))
+    extra = sum((over_quote(s, c) or _ZERO for c in rows), _ZERO)
+    return to_money(extra) if extra > 0 else None
+
+
+def vendor_parts(s: Session, unit_id: str) -> dict[str, Decimal]:
+    """For each scope line a vendor has or had work on, what that work is expected to cost: the
+    labor, or the whole price for supply and install. Lines not listed keep their plan.
+
+    With a vendor committed: its share of the quote, or its invoices where higher, plus anything
+    spent with vendors the work was taken from. Without one: the plan, or what was spent.
+    """
+    shares: dict[str, Decimal] = {}
+    committed = select(Commission).where(
+        Commission.unit_id == unit_id, Commission.status == "committed"
+    )
+    for commission in s.scalars(committed):
+        for line_id, share in line_shares(s, commission).items():
+            shares[line_id] = shares.get(line_id, _ZERO) + share
+    current: dict[str, Decimal] = {}
+    spent_before: dict[str, Decimal] = {}
+    entries = s.execute(
+        select(CostEntry.scope_line_id, CostEntry.amount, Commission.status)
+        .join(Commission, Commission.id == CostEntry.commission_id)
+        .where(Commission.unit_id == unit_id)
+    )
+    for line_id, amount, status in entries:
+        into = spent_before if status in RELEASED else current
+        into[line_id] = into.get(line_id, _ZERO) + amount
+    parts = {
+        line_id: spent_before.get(line_id, _ZERO) + max(share, current.get(line_id, _ZERO))
+        for line_id, share in shares.items()
+    }
+    for line_id, spent in spent_before.items():
+        if line_id not in parts:
+            line = s.get_one(ScopeLine, line_id)
+            parts[line_id] = max(line.materials if line.supply_install else line.labor, spent)
+    return parts
+
+
+def _weights(s: Session, commission: Commission) -> dict[str, Decimal]:
+    """Each of the commission's lines and its plan cost."""
     weights: dict[str, Decimal] = {}
     for task in tasks_of(s, commission.id):
         # Its own invoices don't count against it, even once it is cancelled.
         cost = _task_plan_cost(s, task, ignoring=commission.id)
         weights[task.scope_line_id] = weights.get(task.scope_line_id, _ZERO) + cost
-    return split(commission.quote, weights)
+    return weights
 
 
 def split(amount: Decimal, weights: dict[str, Decimal]) -> dict[str, Decimal]:

@@ -68,6 +68,7 @@ from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.notify.outbox import check_address, queue_message
 from reno_agents.services.access import ADMIN, holds
 from reno_agents.services.access import PM as PM_ROLE
+from reno_agents.services.commissions import vendor_parts
 from reno_agents.services.planning import clean_text
 
 log = logging.getLogger(__name__)
@@ -149,14 +150,25 @@ def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
         for entry in s.scalars(select(CostEntry).where(CostEntry.scope_line_id.in_(actual))):
             actual[entry.scope_line_id] += entry.amount
     spent = sum(actual.values(), Decimal("0"))
+    vendor = vendor_parts(s, unit_id)
     projected = sum(
         (
-            actual[line.id] if line.status == "done" else max(actual[line.id], line.total)
+            actual[line.id]
+            if line.status == "done"
+            else max(actual[line.id], _planned(line, vendor.get(line.id)))
             for line in lines
         ),
         Decimal("0"),
     )
     return to_money(spent), to_money(projected)
+
+
+def _planned(line: ScopeLine, vendor_part: Decimal | None) -> Decimal:
+    """What a line is expected to cost: its plan, with a vendor's figure in place of the labor it
+    covers (or of the whole price, for supply and install)."""
+    if vendor_part is None:
+        return line.total
+    return vendor_part if line.supply_install else line.materials + vendor_part
 
 
 _spend = unit_spend
