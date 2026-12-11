@@ -41,6 +41,7 @@ from reno_agents.db.base import new_id, utcnow
 from reno_agents.db.models import (
     Approval,
     Baseline,
+    Commission,
     CostEntry,
     Issue,
     Media,
@@ -59,6 +60,9 @@ from reno_agents.jobs.queue import enqueue
 from reno_agents.media.intake import normalize_room
 from reno_agents.reference import Reference
 from reno_agents.services.activity import log_activity
+from reno_agents.services.commissions import APPROVAL_KIND as COMMISSION_KIND
+from reno_agents.services.commissions import budget_raises, invoice_split, invoiced
+from reno_agents.services.commissions import over_quote as over_quote  # part of this module's API
 from reno_agents.services.planning import (
     AM_ROLE,
     DESCRIPTION_MAX,
@@ -461,18 +465,7 @@ def record_invoice(
     _require_costable(unit)
     for line in lines:
         _require_live_line(line)
-    already = s.scalars(
-        select(CostEntry.id)
-        .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
-        .where(
-            ScopeLine.unit_id == unit.id,
-            CostEntry.invoice_ref == ref_text,
-            CostEntry.kind == cost_kind,
-        )
-        .limit(1)
-    ).first()
-    if already is not None:
-        raise ValueError(f"invoice {ref_text!r} is already recorded for {cost_kind}")
+    _require_new_invoice(s, unit.id, ref_text, cost_kind)
 
     entries = [
         CostEntry(
@@ -483,6 +476,56 @@ def record_invoice(
             entered_by=actor_id,
         )
         for line in lines
+    ]
+    s.add_all(entries)
+    s.flush()
+    return entries
+
+
+def record_commission_invoice(
+    s: Session, commission_id: str, *, invoice_ref: str, total: Decimal, actor_id: str
+) -> list[CostEntry]:
+    """Record a vendor's invoice against its commission, split over the commission's lines.
+
+    Labor, or materials on a supply-and-install line, as that cost is stored. The commission must
+    be committed, or cancelled with something already invoiced. The usual rules apply: the unit's
+    PM, a unit in progress or complete, and one reference per kind of cost per unit.
+    """
+    commission = s.get(Commission, commission_id) if isinstance(commission_id, str) else None
+    if commission is None:
+        raise LookupError(f"commission {commission_id!r} not found")
+    unit = lock_unit(s, commission.unit_id)
+    s.refresh(commission)  # as stored, now the unit is locked
+    _require_unit_pm(s, unit, actor_id)
+    _require_costable(unit)
+    ref_text = _invoice_ref(invoice_ref)
+    if ref_text is None:
+        raise ValueError("an invoice needs a reference")
+    amount = _money_amount(total, exact=True)
+    late = commission.status == "cancelled" and invoiced(s, commission.id) > 0
+    if commission.status != "committed" and not late:
+        raise ValueError("This commission can't be invoiced")
+    amounts = {
+        line_id: part for line_id, part in invoice_split(s, commission, amount).items() if part > 0
+    }
+    kinds = {}
+    for line_id in amounts:
+        line = _scope_line(s, line_id)
+        _require_live_line(line)
+        kinds[line_id] = "materials" if line.supply_install else "labor"
+    for kind in sorted(set(kinds.values())):
+        _require_new_invoice(s, unit.id, ref_text, kind)
+
+    entries = [
+        CostEntry(
+            scope_line_id=line_id,
+            kind=kinds[line_id],
+            amount=part,
+            invoice_ref=ref_text,
+            entered_by=actor_id,
+            commission_id=commission.id,
+        )
+        for line_id, part in amounts.items()
     ]
     s.add_all(entries)
     s.flush()
@@ -1021,7 +1064,8 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     photo or video; otherwise ``GuardFailed`` says what is missing. Both the line's own room (it
     follows its issue's unless someone moved it) and the issue's room need one, as QA judges each
     there (TD-014); rooms are compared on intake's room list.
-    ``ValueError`` while a change request waits for the asset manager: decide it first.
+    ``ValueError`` while a change request or a vendor quote waits for the asset manager: decide it
+    first.
     """
     unit = lock_unit(s, unit_id)  # the date and stage can't change under this request
     _require_unit_pm(s, unit, pm_id)
@@ -1034,6 +1078,15 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
     ).first()
     if waiting is not None:
         raise ValueError("a change request is waiting for the asset manager; decide it first")
+    quote = s.scalars(
+        select(Approval.id).where(
+            Approval.unit_id == unit_id,
+            Approval.kind == COMMISSION_KIND,
+            Approval.decision == "pending",
+        )
+    ).first()
+    if quote is not None:
+        raise ValueError("a vendor quote is waiting for the asset manager; decide it first")
     live = s.scalars(
         select(ScopeLine).where(
             ScopeLine.unit_id == unit_id,
@@ -1160,7 +1213,8 @@ def _require_within_change_limit(
 
 
 def _rebaseline_to_live_total(s: Session, unit_id: str) -> Baseline:
-    """A new baseline version: the latest one's dates, the live lines' total as its budget."""
+    """A new baseline version: the latest one's dates; as its budget, the live lines' total plus
+    what the asset manager has approved for vendors above the plan."""
     baselines = _baselines(s, unit_id)
     latest = baselines[-1]
     baseline = Baseline(
@@ -1168,7 +1222,10 @@ def _rebaseline_to_live_total(s: Session, unit_id: str) -> Baseline:
         version=latest.version + 1,
         start_on=baselines[0].start_on,
         planned_finish=latest.planned_finish,
-        approved_budget=to_money(sum((ln.total for ln in _live_lines(s, unit_id)), Decimal("0"))),
+        approved_budget=to_money(
+            sum((ln.total for ln in _live_lines(s, unit_id)), Decimal("0"))
+            + budget_raises(s, unit_id)
+        ),
     )
     s.add(baseline)
     s.flush()
@@ -1236,6 +1293,21 @@ def _money_amount(amount: Decimal, *, exact: bool = False) -> Decimal:
     if money > MAX_SCOPE_TOTAL:
         raise ValueError(f"amount {money} is too large to store")
     return money
+
+
+def _require_new_invoice(s: Session, unit_id: str, ref_text: str, kind: str) -> None:
+    already = s.scalars(
+        select(CostEntry.id)
+        .join(ScopeLine, ScopeLine.id == CostEntry.scope_line_id)
+        .where(
+            ScopeLine.unit_id == unit_id,
+            CostEntry.invoice_ref == ref_text,
+            CostEntry.kind == kind,
+        )
+        .limit(1)
+    ).first()
+    if already is not None:
+        raise ValueError(f"invoice {ref_text!r} is already recorded for {kind}")
 
 
 def _invoice_ref(text: str | None) -> str | None:

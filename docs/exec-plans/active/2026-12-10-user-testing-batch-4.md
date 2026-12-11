@@ -1,6 +1,6 @@
 # User Testing Batch 4: Delivery and Oversight Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** The PM sees, at the top of each unit page, the unit, timeline and budget status with a
 severity, plus the milestones. The PM can commission tasks to vendors at a quoted price, with the
@@ -108,15 +108,15 @@ ruff, mypy, uv.
 - Produces: `Unit.ready_by: date | None`, `Unit.move_in_on: date | None`,
   `Unit.leased_on: date | None`. All are nullable with no default.
 
-- [ ] **Step 1: Write the failing test** `test_0008_adds_unit_dates`: upgrade to head on a fresh
+- [x] **Step 1: Write the failing test** `test_0008_adds_unit_dates`: upgrade to head on a fresh
   SQLite DB, insert a unit, and assert the three columns exist and read `None`. Then
   `test_0008_downgrade_drops_them`: downgrade to the previous revision, and the columns are gone.
   Follow `tests/db/test_migration_0007.py`.
-- [ ] **Step 2:** Run `uv run pytest tests/db/test_migration_0008.py -v`. Expect FAIL.
-- [ ] **Step 3:** Add the migration (`op.add_column` ×3, and drop them in downgrade) and the
+- [x] **Step 2:** Run `uv run pytest tests/db/test_migration_0008.py -v`. Expect FAIL.
+- [x] **Step 3:** Add the migration (`op.add_column` ×3, and drop them in downgrade) and the
   three model fields, with a comment naming migration 0008.
-- [ ] **Step 4:** Run the test. Expect PASS. Then run `uv run python scripts/gen_db_schema.py`.
-- [ ] **Step 5: Commit** "feat: ready-to-lease, move-in and leased dates on a unit".
+- [x] **Step 4:** Run the test. Expect PASS. Then run `uv run python scripts/gen_db_schema.py`.
+- [x] **Step 5: Commit** "feat: ready-to-lease, move-in and leased dates on a unit".
 
 ### Task 2: `calc/status.py`, the three statuses
 
@@ -164,7 +164,7 @@ Rules:
 - **Budget:** `approved is None` gives NOT_STARTED. LATE if any `OVERSPEND` escalation, AT_RISK
   if `projected > approved`, otherwise ON_TRACK.
 
-- [ ] **Step 1: Write the failing tests** with exact values:
+- [x] **Step 1: Write the failing tests** with exact values:
   - `test_slip_of_8_days_is_late_with_default_settings`: build the escalations with
     `evaluate_unit(..., planned_finish=date(2027,1,17), projected_finish=date(2027,1,25))`, then
     `timeline_status(..., slip_days=8, ...)` is LATE.
@@ -177,11 +177,11 @@ Rules:
     11010 and 11000).
   - `test_no_baseline_is_not_started`.
   - `test_blocked_three_days_is_late_one_day_at_risk` (`blocked_alert_days=2`).
-- [ ] **Step 2:** Run `uv run pytest tests/calc/test_status.py -v`. Expect FAIL (no module).
-- [ ] **Step 3:** Implement as specified. There are no thresholds of its own: Late comes only
+- [x] **Step 2:** Run `uv run pytest tests/calc/test_status.py -v`. Expect FAIL (no module).
+- [x] **Step 3:** Implement as specified. There are no thresholds of its own: Late comes only
   from the escalations passed in.
-- [ ] **Step 4:** Run. Expect PASS.
-- [ ] **Step 5: Commit** "feat: unit, timeline and budget status from the escalation rules".
+- [x] **Step 4:** Run. Expect PASS.
+- [x] **Step 5: Commit** "feat: unit, timeline and budget status from the escalation rules".
 
 ### Task 3: `services/unit_dates.py`, and the work-complete guard
 
@@ -224,7 +224,7 @@ Rules:
   complete work"])` when `ready_by_set is None`. When it is `False`, it adds
   "Set the ready-to-lease date first" to the same reasons list as the rooms.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_pm_sets_ready_by_and_it_is_logged`;
   - `test_ready_by_in_the_past_is_refused_and_unchanged` (Review Focus 4);
   - `test_clearing_ready_by_after_complete_is_refused` (Review Focus 4);
@@ -234,10 +234,10 @@ Rules:
   - `test_mark_leased_twice_is_refused`;
   - `test_work_complete_without_ready_by_names_both_reasons`: a unit with a missing after photo
     and no date gets both reasons in one `GuardFailed`.
-- [ ] **Step 2:** Run. Expect FAIL.
-- [ ] **Step 3:** Implement, and update the existing lifecycle tests to pass `ready_by_set=True`.
-- [ ] **Step 4:** Run `uv run pytest tests/services tests/domain -q`. Expect PASS.
-- [ ] **Step 5: Commit** "feat: ready-to-lease and move-in dates; leased mark; work complete
+- [x] **Step 2:** Run. Expect FAIL.
+- [x] **Step 3:** Implement, and update the existing lifecycle tests to pass `ready_by_set=True`.
+- [x] **Step 4:** Run `uv run pytest tests/services tests/domain -q`. Expect PASS.
+- [x] **Step 5: Commit** "feat: ready-to-lease and move-in dates; leased mark; work complete
   needs the date".
 
 ### Task 4: `services/overview.py`
@@ -305,7 +305,7 @@ Rules:
   - Move-in: planned is `move_in_on`, with no actual.
 - **Next milestone:** `is_next` is set on the first milestone with no actual date.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_draft_unit_overview_is_not_started` (Review Focus 1);
   - `test_in_progress_unit_9_days_behind_is_late`;
   - `test_unschedulable_unit_shows_finish_unavailable_not_error` (Review Focus 1: monkeypatch
@@ -315,11 +315,11 @@ Rules:
     `LATE` status equal the kinds `daily._evaluate` lists in `reasons`;
   - `test_milestones_dates_and_next`;
   - `test_complete_unit_slip_is_fixed_at_actual_finish`.
-- [ ] **Step 2:** Run. Expect FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run `uv run pytest tests/services/test_overview.py tests/services/test_daily.py -q`.
+- [x] **Step 2:** Run. Expect FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run `uv run pytest tests/services/test_overview.py tests/services/test_daily.py -q`.
   Expect PASS.
-- [ ] **Step 5: Commit** "feat: a unit overview with milestones and three statuses".
+- [x] **Step 5: Commit** "feat: a unit overview with milestones and three statuses".
 
 ### Task 5: Web, PR 1
 
@@ -352,7 +352,7 @@ Rules:
 - Also: `UnitRow.statuses: tuple[Status, Status, Status] | None`. It's set for stages from
   `approved` on, and `None` before.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_unit_page_starts_with_overview`: the order is Unit, Timeline, Budget, then the
     milestones;
   - `test_screen_only_reason_says_no_email`;
@@ -362,20 +362,20 @@ Rules:
   - `test_dashboard_rows_show_three_labels`.
   - Add access rows for the four POSTs: allowed roles as in Global Constraints, everyone else
     403, and another unit 404.
-- [ ] **Step 2:** Run `uv run pytest tests/web/test_overview_web.py tests/web/test_access_matrix.py -q`.
+- [x] **Step 2:** Run `uv run pytest tests/web/test_overview_web.py tests/web/test_access_matrix.py -q`.
   Expect FAIL.
-- [ ] **Step 3:** Implement. Render the sketch in spec §3 with the existing tokens. Trim
+- [x] **Step 3:** Implement. Render the sketch in spec §3 with the existing tokens. Trim
   `_timeline.html` and `_budget.html` only where they repeat the overview.
-- [ ] **Step 4:** Run `uv run pytest tests/web -q`. Expect PASS.
-- [ ] **Step 5: Commit** "feat: the overview on the unit page, dates and leased forms, dashboard
+- [x] **Step 4:** Run `uv run pytest tests/web -q`. Expect PASS.
+- [x] **Step 5: Commit** "feat: the overview on the unit page, dates and leased forms, dashboard
   statuses".
 
 ### Task 6: PR 1 checks
-- [ ] Run `uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run pytest -q`.
+- [x] Run `uv run ruff check . && uv run ruff format --check . && uv run mypy src && uv run pytest -q`.
   Expect all green.
-- [ ] Walk it in the browser: set a ready-to-lease date; push the unit late; check the overview
+- [x] Walk it in the browser: set a ready-to-lease date; push the unit late; check the overview
   and the dashboard; try "Work complete" with no date; mark leased from the leasing page.
-- [ ] Rule 2: run `qa-functional` and `qa-adversarial`, fix Critical and High findings, and run
+- [x] Rule 2: run `qa-functional` and `qa-adversarial`, fix Critical and High findings, and run
   them again. Ask the owner before pushing, and give the compare link. Do Rule 1 docs after the
   merge.
 

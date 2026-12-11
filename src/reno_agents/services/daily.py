@@ -68,6 +68,7 @@ from reno_agents.jobs.worker import WorkerContext, register
 from reno_agents.notify.outbox import check_address, queue_message
 from reno_agents.services.access import ADMIN, holds
 from reno_agents.services.access import PM as PM_ROLE
+from reno_agents.services.commissions import vendor_parts
 from reno_agents.services.planning import clean_text
 
 log = logging.getLogger(__name__)
@@ -113,13 +114,27 @@ class _UnitDay:
 def unit_projection(
     s: Session, unit: Unit, *, today: date, settings: Settings
 ) -> tuple[date, Decimal]:
-    """Projected finish and projected spend (cents) for ``unit``.
+    """Projected finish and projected spend (cents) for ``unit``. See ``projected_finish``."""
+    finish = projected_finish(s, unit, today=today, settings=settings)
+    _, projected = unit_spend(s, unit.id)
+    return finish, projected
 
-    The finish re-schedules the unit's open tasks (remaining hours, materials dates) from today,
-    never before approval; with no open task it is the last day a task was done. Raises
-    ``ValueError`` when the tasks cannot be scheduled.
+
+def projected_finish(
+    s: Session,
+    unit: Unit,
+    *,
+    today: date,
+    settings: Settings,
+    tasks: Sequence[Task] | None = None,
+) -> date:
+    """The projected finish of ``unit``.
+
+    It re-schedules the unit's open tasks (remaining hours, materials dates) from today, never
+    before approval; with no open task it is the last day a task was done. Raises ``ValueError``
+    when the tasks cannot be scheduled. Pass ``tasks`` when the caller has just read them.
     """
-    tasks = _tasks(s, unit.id)
+    tasks = _tasks(s, unit.id) if tasks is None else tasks
     open_tasks = [t for t in tasks if t.status != "done"]
     last_done = max((t.done_on for t in tasks if t.status == "done" and t.done_on), default=None)
     approved_on = unit.approved_on or today
@@ -131,8 +146,7 @@ def unit_projection(
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
     )
-    _, projected = unit_spend(s, unit.id)
-    return finish, projected
+    return finish
 
 
 def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
@@ -149,14 +163,25 @@ def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
         for entry in s.scalars(select(CostEntry).where(CostEntry.scope_line_id.in_(actual))):
             actual[entry.scope_line_id] += entry.amount
     spent = sum(actual.values(), Decimal("0"))
+    vendor = vendor_parts(s, unit_id)
     projected = sum(
         (
-            actual[line.id] if line.status == "done" else max(actual[line.id], line.total)
+            actual[line.id]
+            if line.status == "done"
+            else max(actual[line.id], _planned(line, vendor.get(line.id)))
             for line in lines
         ),
         Decimal("0"),
     )
     return to_money(spent), to_money(projected)
+
+
+def _planned(line: ScopeLine, vendor_part: Decimal | None) -> Decimal:
+    """What a line is expected to cost: its plan, with a vendor's figure in place of the labor it
+    covers (or of the whole price, for supply and install)."""
+    if vendor_part is None:
+        return line.total
+    return vendor_part if line.supply_install else line.materials + vendor_part
 
 
 _spend = unit_spend
@@ -338,7 +363,7 @@ def _evaluate(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Un
         if t.status == "blocked" and t.blocked_since is not None
     }
     try:
-        finish, _ = unit_projection(s, unit, today=today, settings=settings)
+        finish = projected_finish(s, unit, today=today, settings=settings, tasks=tasks)
     except ValueError:
         # The schedule cannot be computed; overspend and blocked still can (no slip is assumed).
         log.warning("daily run: unit %s finish could not be projected", unit.id)

@@ -34,6 +34,6 @@ _TBD_
 
 ## Runbooks
 - **Start:** `uv run alembic upgrade head`, then `uv run reno-worker` (SIGTERM stops it after the current job) and `uv run reno-web`, from the repo root or with `RENO_BASE_DIR` set. First admin: `uv run reno-admin create-admin`.
-- **Upgrade:** stop both processes, back up the database, `uv run alembic upgrade head`, start again. After migration 0006, inspectors and QA reviewers see no units until an admin assigns them.
+- **Upgrade:** stop both processes, back up the database, `uv run alembic upgrade head`, start again. After migration 0006, inspectors and QA reviewers see no units until an admin assigns them. After 0008, a PM must set a unit's ready-to-lease date before marking its work complete.
 - **A job failed:** an admin reads the error on the jobs page (or `jobs.error`), fixes the cause and retries it there; the unit's PM can retry too.
 - **Email failed:** fix SMTP, then retry the rows on the admin outbox page.

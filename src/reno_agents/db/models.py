@@ -170,7 +170,7 @@ class Approval(Base):
 
     id: Mapped[str] = _pk()
     unit_id: Mapped[str] = _fk("units.id")
-    kind: Mapped[str]  # scope | change_request
+    kind: Mapped[str]  # scope | change_request | commission
     total: Mapped[Decimal]
     original_total: Mapped[Decimal | None]
     requested_by: Mapped[str | None] = _fk_opt("users.id")
@@ -297,6 +297,69 @@ class CostEntry(Base):
     invoice_ref: Mapped[str | None]
     entered_by: Mapped[str | None] = _fk_opt("users.id")
     at: Mapped[datetime] = _now()
+    # Set on a vendor's invoice (migration 0009).
+    commission_id: Mapped[str | None] = _fk_opt("commissions.id")
+
+
+class Vendor(Base):
+    """A company-wide record of a contractor (migration 0009). Vendors never sign in: the
+    contact details are a business contact."""
+
+    __tablename__ = "vendors"
+
+    id: Mapped[str] = _pk()
+    name: Mapped[str]
+    name_key: Mapped[str] = mapped_column(unique=True)  # the trimmed name, case-folded
+    trades: Mapped[list[str]] = mapped_column(JSON, default=list)
+    contact_name: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    phone: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    email: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    note: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    active: Mapped[bool] = mapped_column(default=True)
+    created_by: Mapped[str | None] = _fk_opt("users.id")
+    created_at: Mapped[datetime] = _now()
+
+
+class Commission(Base):
+    """One vendor, some of a unit's tasks and the vendor's quote for them (migration 0009).
+
+    Changed only through ``services.commissions``. A new quote or task list is a new row naming
+    the one it replaces.
+    """
+
+    __tablename__ = "commissions"
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    vendor_id: Mapped[str] = _fk("vendors.id")
+    quote: Mapped[Decimal]
+    plan_cost: Mapped[Decimal]  # what was left of the plan for these tasks when it was quoted
+    status: Mapped[str]  # pending | committed | rejected | cancelled | superseded
+    approval_id: Mapped[str | None] = _fk_opt("approvals.id")
+    replaces_id: Mapped[str | None] = _fk_opt("commissions.id")
+    # What this quote still adds to the approved budget.
+    budget_raise: Mapped[Decimal] = mapped_column(default=Decimal("0"))
+    # What had been invoiced when it was cancelled; anything billed later is over quote.
+    invoiced_at_cancel: Mapped[Decimal | None]
+    created_by: Mapped[str | None] = _fk_opt("users.id")
+    created_at: Mapped[datetime] = _now()
+    decided_by: Mapped[str | None] = _fk_opt("users.id")
+    decided_at: Mapped[datetime | None]
+
+
+class CommissionTask(Base):
+    __tablename__ = "commission_tasks"
+
+    commission_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("commissions.id"), primary_key=True, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tasks.id"), primary_key=True, index=True
+    )
+    # What was left of the plan for this task when the commission was made. The quote and every
+    # invoice are split over the commission's lines by these, so later changes elsewhere can't
+    # move the split.
+    weight: Mapped[Decimal] = mapped_column(default=Decimal("0"))
 
 
 class QaReport(Base):

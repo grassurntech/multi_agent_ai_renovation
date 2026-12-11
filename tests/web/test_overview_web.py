@@ -86,7 +86,7 @@ def test_unit_page_starts_with_overview(
     assert 'class="status-level status-late"' in timeline and ">Late<" in timeline
     assert "9 days behind plan" in timeline
     budget = _card(page, "budget")
-    assert "Committed (orders)" in budget
+    assert "<dt>Committed</dt>" in budget
     assert "1,000.00" in budget
 
 

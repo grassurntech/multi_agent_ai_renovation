@@ -1,6 +1,6 @@
 # Web app screens
 
-**Status:** In build · **Last updated:** 2026-12-10
+**Status:** In build · **Last updated:** 2026-12-11
 
 The screens are built; deploy and an end-to-end test over HTTP are still open. Roles and the unit
 lifecycle are in the [system design](../design-docs/reno-agents-system.md) §2–§3. Which units each
@@ -11,8 +11,8 @@ limited to the units that are theirs.
 
 | Screen | Who | What they do |
 |--------|-----|--------------|
-| Portfolio dashboard | Unit-working roles | Own units (admins: all): counts by stage, budget, pending decisions (the daily summary's own figures); filter by stage, PM, at risk; for admins also the latest daily summary and a "Needs people" filter |
-| Unit page | Unit-working roles | People box (PM, inspector, QA reviewer), media, issues, plan, approvals, roadmap, POs, budget, timeline, audit log, job status; buttons to Issues and the plan |
+| Portfolio dashboard | Unit-working roles | Own units (admins: all): counts by stage, budget, pending decisions (the daily summary's own figures); filter by stage, PM, at risk; from approval on, each row shows the unit's three statuses; for admins also the latest daily summary and a "Needs people" filter |
+| Unit page | Unit-working roles | Overview (unit, timeline and budget status, milestones; the PM sets the ready-to-lease and move-in dates), People box (PM, inspector, QA reviewer), media, issues, plan, approvals, roadmap, POs, budget, timeline, audit log, job status; buttons to Issues and the plan |
 | New unit | PM, admin | Create a unit; also offered on the dashboard and the upload page |
 | Upload | Unit's inspector or PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed; one button at a time (Upload, then Assess the unit); "Not being renovated"; the PM may set a unit budget |
 | Issue review | Unit's inspector or PM | Edit, add, remove issues; yellow boxes on evidence; "Not being renovated" (rooms, categories, a note) and "Left out"; mark a photo on a hand-added issue; queue the Assessor or Planner |
@@ -23,7 +23,7 @@ limited to the units that are theirs.
 | Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work |
 | Change request | Unit's PM | Add scope while in progress, priced either way (below) |
 | QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
-| Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos |
+| Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos, in Ready and Leased tabs; leasing and admins set the move-in date, mark a unit leased and undo it |
 | Admin | Admin | Users and roles, read-only settings, reference uploads with rollback, email outbox, jobs |
 
 ## Rules a user will meet
@@ -52,8 +52,16 @@ limited to the units that are theirs.
   request goes to the asset manager whenever the unit's total with it would be over budget.
 - Sending a file again with a room fills in a missing room; it never replaces one.
 - Uploads stop at the per-phase limit and once a unit is Ready to lease.
-- Work can't be marked complete while a room with approved scope has no after photo. A line
-  moved to another room needs one there and in its issue's room.
+- Work can't be marked complete while a room with approved scope has no after photo, or before
+  the PM has set a ready-to-lease date. A line moved to another room needs a photo there and in
+  its issue's room.
+- Each status reads On track, At risk or Late (Over for budget), or Not started: the timeline
+  before work starts, the budget before approval. Late and Over for slip, spend and blocked tasks
+  are what the daily run escalates. A missed ready-to-lease or move-in date shows "On screen only,
+  no email".
+- A new ready-to-lease date can't be in the past, can't be cleared once the work is complete and
+  is fixed once the unit is ready to lease. The move-in date can be changed at any stage.
+- Leased is a date on a ready unit, not a stage.
 - A line whose room has no after media (and there is none without a room) is "not verifiable", so a
   mis-tagged photo means the reviewer asks for evidence again.
 - Nobody reviews QA on a unit they acted on as PM. A very small team may have no eligible reviewer.

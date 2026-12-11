@@ -45,6 +45,33 @@
 
 Unique: (unit_id, version)
 
+## `commission_tasks`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `commission_id` (PK) | `String(length=36)` | no | `commissions.id` |
+| `task_id` (PK) | `String(length=36)` | no | `tasks.id` |
+| `weight` | `DecimalType(length=40)` | no |  |
+
+## `commissions`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `unit_id` | `String(length=36)` | no | `units.id` |
+| `vendor_id` | `String(length=36)` | no | `vendors.id` |
+| `quote` | `DecimalType(length=40)` | no |  |
+| `plan_cost` | `DecimalType(length=40)` | no |  |
+| `status` | `String()` | no |  |
+| `approval_id` | `String(length=36)` | yes | `approvals.id` |
+| `replaces_id` | `String(length=36)` | yes | `commissions.id` |
+| `budget_raise` | `DecimalType(length=40)` | no |  |
+| `invoiced_at_cancel` | `DecimalType(length=40)` | yes |  |
+| `created_by` | `String(length=36)` | yes | `users.id` |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+| `decided_by` | `String(length=36)` | yes | `users.id` |
+| `decided_at` | `UtcDateTime(timezone=True)` | yes |  |
+
 ## `cost_entries`
 
 | Column | Type | Nullable | FK |
@@ -56,6 +83,7 @@ Unique: (unit_id, version)
 | `invoice_ref` | `String()` | yes |  |
 | `entered_by` | `String(length=36)` | yes | `users.id` |
 | `at` | `UtcDateTime(timezone=True)` | no |  |
+| `commission_id` | `String(length=36)` | yes | `commissions.id` |
 
 ## `daily_summaries`
 
@@ -381,3 +409,21 @@ Unique: (code)
 | `session_epoch` | `Integer()` | no |  |
 
 Unique: (email)
+
+## `vendors`
+
+| Column | Type | Nullable | FK |
+|---|---|---|---|
+| `id` (PK) | `String(length=36)` | no |  |
+| `name` | `String()` | no |  |
+| `name_key` | `String()` | no |  |
+| `trades` | `JSON()` | no |  |
+| `contact_name` | `String()` | no |  |
+| `phone` | `String()` | no |  |
+| `email` | `String()` | no |  |
+| `note` | `String()` | no |  |
+| `active` | `Boolean()` | no |  |
+| `created_by` | `String(length=36)` | yes | `users.id` |
+| `created_at` | `UtcDateTime(timezone=True)` | no |  |
+
+Unique: (name_key)

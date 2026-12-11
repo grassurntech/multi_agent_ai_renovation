@@ -1,6 +1,6 @@
 # Delivery and oversight (user testing batch 4)
 
-**Status:** Accepted (2026-12-10), not yet built · **Last updated:** 2026-12-10
+**Status:** Accepted (2026-12-10); PR 1 shipped (2026-12-11, PR #27), PRs 2 and 3 not yet built · **Last updated:** 2026-12-11
 **Part of:** [user testing round 1](user-testing-2026-12.md), batch 4
 
 ## Why
@@ -132,11 +132,14 @@ the overview means the PM has been, or will be, escalated.
 - **Measured from work started.** Approved units not yet started show Timeline "Not started" with
   the estimate, because their schedule is re-dated at Start. Once the work is complete, slip is
   fixed at actual finish minus planned finish. *Builder's call*, from the reviewer's question.
-- **"Handover"** means the projected end of work until the work is complete, and today after
-  that (until QA passes).
+- **"Handover"** means the projected end of work until the work is complete, never earlier than
+  today (every task can be done while the work still waits to be marked complete), and today
+  after that (until QA passes).
 - **Unit status**: stage, next milestone, tasks done of total, and blocked tasks.
   - Late: a task has been blocked longer than `blocked_alert_days`.
   - At risk: any task is blocked.
+  - Blocked tasks count only while the unit is approved or in progress: one left blocked at
+    completion can no longer be changed, and the daily run no longer looks at it.
 - **Timeline status**: the worst of these.
   - Slip against plan, meaning projected finish minus baseline planned finish, in calendar days
     as the escalation counts it. At risk from 1 day, Late above `slip_alert_days`.

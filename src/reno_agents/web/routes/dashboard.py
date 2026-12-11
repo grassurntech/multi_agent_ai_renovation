@@ -25,7 +25,7 @@ from reno_agents.domain.enums import Stage
 from reno_agents.services.access import visible_units
 from reno_agents.services.assignment import missing_people
 from reno_agents.services.daily import portfolio_facts
-from reno_agents.services.overview import unit_overview
+from reno_agents.services.overview import unit_statuses
 from reno_agents.services.planning import clean_text
 from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, has_role, require_roles
@@ -78,8 +78,7 @@ def _statuses(
 ) -> tuple[Status, Status, Status] | None:
     if unit.stage not in _WITH_STATUSES:
         return None
-    overview = unit_overview(s, unit, today=today, settings=settings)
-    return overview.unit, overview.timeline, overview.budget
+    return unit_statuses(s, unit, today=today, settings=settings)
 
 
 @router.get("/")

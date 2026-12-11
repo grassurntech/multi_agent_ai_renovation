@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from reno_agents.calc.status import Level
@@ -22,7 +23,7 @@ from reno_agents.db.models import (
 )
 from reno_agents.domain.enums import Event, Stage
 from reno_agents.services import daily, overview
-from reno_agents.services.overview import committed_total, unit_overview
+from reno_agents.services.overview import committed_total, unit_overview, unit_statuses
 
 REPO = Path(__file__).resolve().parents[2]
 SAMPLE = REPO / "data" / "sample"
@@ -292,7 +293,7 @@ def test_unschedulable_unit_shows_finish_unavailable_not_error(
     def broken(*args: object, **kwargs: object) -> None:
         raise ValueError("no working days")
 
-    monkeypatch.setattr(overview, "unit_projection", broken)
+    monkeypatch.setattr(overview, "projected_finish", broken)
 
     result = _overview(session, unit, settings)
 
@@ -329,7 +330,7 @@ def test_overview_and_daily_run_agree(
 # --- money ---------------------------------------------------------------------------------------
 
 
-def test_committed_counts_issued_pos_only(
+def test_committed_counts_issued_pos_but_not_drafts(
     session: Session, unit: Unit, pm: User, settings: Settings
 ) -> None:
     _in_progress(session, unit, pm, planned_finish=TODAY)
@@ -346,7 +347,7 @@ def test_committed_counts_issued_pos_only(
     assert committed_total(session, unit.id) == Decimal("500.15")
     money = _overview(session, unit, settings).money
     assert money.committed == Decimal("500.15")
-    assert money.committed_label == "Committed (orders)"
+    assert money.committed_label == "Committed"
 
 
 def test_invoiced_balance_and_over_budget(
@@ -452,3 +453,20 @@ def test_a_leased_unit_has_every_milestone_but_move_in(
     assert actual["Ready to lease"] == date(2027, 1, 9)
     assert actual["Leased"] == date(2027, 1, 11)
     assert [m.name for m in result.milestones if m.is_next] == ["Move-in"]
+
+
+def test_statuses_alone_match_the_overview_and_ask_less(
+    session: Session, unit: Unit, pm: User, settings: Settings
+) -> None:
+    """The dashboard shows only the three statuses, one unit per row."""
+    line = _in_progress(session, unit, pm, planned_finish=TODAY - timedelta(days=9), approved="1")
+    _task(session, unit, line, status="blocked", blocked_since=TODAY - timedelta(days=5))
+    asked: list[object] = []
+    event.listen(session, "do_orm_execute", asked.append)
+
+    statuses = unit_statuses(session, unit, today=TODAY, settings=settings)
+    alone = len(asked)
+    full = _overview(session, unit, settings)
+
+    assert statuses == (full.unit, full.timeline, full.budget)
+    assert alone < len(asked) - alone

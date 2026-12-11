@@ -1,0 +1,79 @@
+<section class="trk-section" aria-labelledby="h-vendors">
+  <h2 id="h-vendors">Vendors</h2>
+  {% if can_commission and free_task_ids %}
+  {% if vendor_choices %}
+  <form id="commission-form" class="card trk-form" method="post" action="/units/{{ unit.id }}/commissions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="trk-form-lead">Tick the tasks above, then give them to one vendor at their quoted price.</p>
+    <div class="field">
+      <label for="co-vendor">Vendor</label>
+      <select id="co-vendor" name="vendor_id" required>
+        <option value="">Choose a vendor</option>
+        {% for id, name in vendor_choices %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="co-quote">Quote ({{ currency }})</label>
+      <input class="input" id="co-quote" name="quote" type="text" inputmode="decimal" autocomplete="off" required>
+    </div>
+    <button class="btn btn-teal btn-sm" type="submit">Give to vendor</button>
+    <p class="hint">A quote over what the plan has left for those tasks goes to the asset manager.</p>
+  </form>
+  {% else %}
+  <p class="muted">There are no active vendors yet. <a href="/vendors">Add a vendor</a> to give them work.</p>
+  {% endif %}
+  {% endif %}
+  {% if not commissions %}<p class="muted">No work has been given to a vendor yet.</p>{% endif %}
+  {% for c in commissions %}
+  <article class="trk-item" id="commission-{{ c.id }}">
+    <div class="trk-item-head">
+      <h3 class="trk-title">{{ c.vendor }}</h3>
+      <span class="tag{% if c.status == 'committed' %} teal{% elif c.status == 'pending' %} warn{% endif %}">{{ c.status_word }}</span>
+    </div>
+    <p class="trk-meta">Quote {{ currency }} {{ c.quote }} · plan {{ currency }} {{ c.plan }}{% if c.invoiced %} · invoiced {{ currency }} {{ c.invoiced }}{% endif %}{% if c.over %} <span class="tag danger">Invoiced {{ currency }} {{ c.over }} over quote</span>{% endif %}</p>
+    <ul class="trk-meta">
+      {% for name in c.tasks %}<li>{{ name }}</li>{% endfor %}
+    </ul>
+    {% if c.change_waiting %}<p class="trk-meta">A change to this is waiting for the asset manager.</p>{% endif %}
+
+    {% if c.can_invoice %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/commissions/{{ c.id }}/invoices">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="vr-{{ c.id }}">Invoice reference</label>
+        <input class="input" id="vr-{{ c.id }}" name="invoice_ref" type="text" maxlength="64" autocomplete="off" required>
+      </div>
+      <div class="field">
+        <label for="vt-{{ c.id }}">Invoice total ({{ currency }})</label>
+        <input class="input" id="vt-{{ c.id }}" name="total" type="text" inputmode="decimal" autocomplete="off" required>
+      </div>
+      <button class="btn btn-teal btn-sm" type="submit" aria-label="Record invoice from {{ c.vendor }}">Record invoice</button>
+    </form>
+    {% endif %}
+
+    {% if c.can_change %}
+    <details>
+      <summary>Change the quote or tasks</summary>
+      <form class="trk-form" method="post" action="/units/{{ unit.id }}/commissions/{{ c.id }}/revise">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <fieldset class="trk-choices">
+          <legend>Tasks</legend>
+          {% for task_id, name, ticked in c.choices %}
+          <label><input type="checkbox" name="task_id" value="{{ task_id }}"{% if ticked %} checked{% endif %}> {{ name }}</label>
+          {% endfor %}
+        </fieldset>
+        <div class="field">
+          <label for="vq-{{ c.id }}">Quote ({{ currency }})</label>
+          <input class="input" id="vq-{{ c.id }}" name="quote" type="text" inputmode="decimal" autocomplete="off" value="{{ c.quote_typed }}" required>
+        </div>
+        <button class="btn btn-teal btn-sm" type="submit">Save change</button>
+      </form>
+    </details>
+    <form method="post" action="/units/{{ unit.id }}/commissions/{{ c.id }}/cancel">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if c.status == "pending" %}<button class="btn btn-ghost btn-sm" type="submit" aria-label="Withdraw the quote from {{ c.vendor }}">Withdraw this quote</button>{% else %}<button class="btn btn-ghost btn-sm" type="submit" aria-label="Take the work back from {{ c.vendor }}">Take the work back</button>{% endif %}
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>

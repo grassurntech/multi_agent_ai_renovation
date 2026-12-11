@@ -1,17 +1,19 @@
 """The approvals inbox and the asset manager's decisions.
 
 ``GET /approvals`` shows each signed-in user only what they can act on:
-- an asset manager sees pending scope approvals and change requests (their own requests are
-  listed, without a decide form: no self-approval);
+- an asset manager sees pending scope approvals, change requests and vendor quotes over plan
+  (their own requests are listed, without a decide form: no self-approval);
 - a PM sees the draft POs they can sign: their own units', while the unit is approved or in
   progress.
 
-``POST /approvals/{id}/decide`` calls ``decide_am_approval`` or ``decide_change_request``. The
-service rules stay authoritative (an active asset manager who didn't make the request). A request
-that was already decided is a 409, so two asset managers acting together get one effect.
+``POST /approvals/{id}/decide`` calls ``decide_am_approval``, ``decide_change_request`` or
+``decide_commission``. The service rules stay authoritative (an active asset manager who didn't
+make the request). A request that was already decided is a 409, so two asset managers acting
+together get one effect.
 """
 
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -21,7 +23,8 @@ from starlette.responses import RedirectResponse, Response
 
 from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
-from reno_agents.db.models import Approval, PurchaseOrder, Unit, User
+from reno_agents.db.models import Approval, Commission, PurchaseOrder, Unit, User, Vendor
+from reno_agents.services.commissions import QuoteChanged, budget_change, decide_commission
 from reno_agents.services.coordination import decide_change_request
 from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
 from reno_agents.services.reference_admin import active_reference
@@ -33,7 +36,7 @@ from reno_agents.web.templating import render
 
 router = APIRouter()
 
-KIND_LABELS = {"scope": "Plan", "change_request": "Change request"}
+KIND_LABELS = {"scope": "Plan", "change_request": "Change request", "commission": "Vendor quote"}
 DECISIONS = {"approve": True, "reject": False}
 ALREADY_DECIDED = "This request was already decided, or changed. Reload to see the latest."
 CHANGED_SINCE_SEEN = (
@@ -43,6 +46,23 @@ CHANGED_SINCE_SEEN = (
 
 def _money(amount: Any) -> str:
     return f"{amount:,.2f}"
+
+
+def _seen_amount(seen: str) -> Decimal | None:
+    """The budget change the page showed, or None for a request that didn't send one."""
+    try:
+        return Decimal(seen) if seen else None
+    except ArithmeticError:
+        raise ValueError("Reload the page and try again.") from None
+
+
+def _budget_effect(change: Decimal, currency: str) -> str:
+    """What approving a vendor quote will do to the approved budget, in words."""
+    if change > 0:
+        return f"Approving adds {currency} {_money(change)} to the approved budget."
+    if change < 0:
+        return f"Approving takes {currency} {_money(-change)} off the approved budget."
+    return "Approving leaves the approved budget as it is."
 
 
 @router.get("/approvals")
@@ -68,11 +88,33 @@ def inbox(
                 select(User).where(User.id.in_({a.requested_by for a, _ in rows if a.requested_by}))
             )
         }
+        quotes = {
+            commission.approval_id: (commission, vendor)
+            for commission, vendor in s.execute(
+                select(Commission, Vendor)
+                .join(Vendor, Vendor.id == Commission.vendor_id)
+                .where(Commission.approval_id.in_([a.id for a, _ in rows]))
+            ).all()
+        }
         for approval, unit in rows:
-            change = ""
-            if approval.original_total is not None:
+            change = quote_over = quote_effect = vendor_name = seen_effect = ""
+            quoted = approval.kind == "commission"
+            if quoted and approval.id in quotes:
+                commission, vendor = quotes[approval.id]
+                vendor_name = vendor.name + ("" if vendor.active else " (deactivated)")
+                # The original total is what the plan had left for these tasks.
+                plan = approval.original_total or Decimal("0")
+                quote_over = _money(approval.total - plan)
+                change = f"plan {_money(plan)}"
+                old = s.get(Commission, commission.replaces_id) if commission.replaces_id else None
+                if old is not None and old.status == "committed":
+                    change += f" · committed now at {_money(old.quote)}"
+                effect = budget_change(s, commission)
+                quote_effect = _budget_effect(effect, settings.currency)
+                seen_effect = str(effect)
+            elif approval.original_total is not None:
                 change = f"first approved at {_money(approval.original_total)}"
-            over = over_budget(approval.total, approval.budget)
+            over = None if quoted else over_budget(approval.total, approval.budget)
             approvals.append(
                 {
                     "id": approval.id,
@@ -80,13 +122,19 @@ def inbox(
                     "unit_id": unit.id,
                     "unit_code": unit.code,
                     "unit_label": unit.label,
+                    "href": f"/units/{unit.id}/{'tracking' if quoted else 'plan'}",
+                    "vendor": vendor_name,
+                    "quote_over": quote_over,
+                    "quote_effect": quote_effect,
                     "total": _money(approval.total),
                     "currency": settings.currency,
                     "requested_by": names.get(approval.requested_by or "", "someone"),
                     "requested_on": approval.created_at.date().isoformat(),
                     "change": change,
                     "over": _money(over) if over is not None else "",
-                    "seen": approval_version(s, approval) if approval.kind == "scope" else "",
+                    "seen": approval_version(s, approval)
+                    if approval.kind == "scope"
+                    else seen_effect,
                     "can_decide": approval.requested_by != user.id,
                 }
             )
@@ -181,6 +229,20 @@ def decide(
             settings=settings,
             ref=ref,
         )
+    elif approval.kind == "commission":
+        try:
+            decide_commission(
+                s,
+                approval.id,
+                approver_id=user.id,
+                approve=approve,
+                note=text,
+                today=today,
+                seen=_seen_amount(seen),
+            )
+        except QuoteChanged as exc:
+            s.rollback()
+            return error_response(request, 409, str(exc))
     else:
         decide_change_request(
             s,
