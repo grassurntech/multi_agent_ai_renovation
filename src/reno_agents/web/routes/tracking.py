@@ -608,11 +608,10 @@ def complete(
         mark_work_complete(s, unit.id, pm_id=user.id, today=local_today(request.app.state.settings))
     except GuardFailed as exc:
         s.rollback()
-        return problem(
-            request,
-            409,
-            str(exc),
-            unit=unit,
-            links=[("Upload after photos", f"/upload?unit_id={unit.id}")],
-        )
+        links = [("Upload after photos", f"/upload?unit_id={unit.id}")]
+        if unit.ready_by is None:
+            links.insert(
+                0, ("Set the ready-to-lease date", f"/units/{unit.id}#overview-dates-form")
+            )
+        return problem(request, 409, str(exc), unit=unit, links=links)
     return RedirectResponse(f"/units/{unit.id}", status_code=303)

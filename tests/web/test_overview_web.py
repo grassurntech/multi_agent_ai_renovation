@@ -264,6 +264,19 @@ def test_work_complete_without_the_date_says_what_to_do(
 
     assert resp.status_code == 409
     assert "Set the ready-to-lease date first" in resp.text
+    assert f'href="/units/{unit_id}#overview-dates-form"' in resp.text  # where to set it
+
+
+def test_the_refusal_offers_no_date_link_once_the_date_is_set(
+    client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
+) -> None:
+    pm = login_as("pm")
+    unit_id = _late_unit(factory, pm.id, ready_by=date(2027, 1, 23))
+
+    resp = _post(client, f"/units/{unit_id}/complete")  # refused: no after photos yet
+
+    assert resp.status_code == 409
+    assert "#overview-dates-form" not in resp.text
 
 
 # --- leasing -------------------------------------------------------------------------------------
