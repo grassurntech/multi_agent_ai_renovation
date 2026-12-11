@@ -34,7 +34,13 @@
     `HX-Refresh`, or the page's other, older values become saveable;
   - never let an error replace an element that holds a form field. `web/errors.py` retargets the
     app's own errors into the card (`HX-Retarget`), and `plan.js` stops any other;
-  - put `autocomplete="off"` on forms a forced reload must not refill with old values.
+  - put `autocomplete="off"` on forms a forced reload must not refill with old values;
+  - swap in place only where the part can't move. In the plan's list, or grouped by room, a line
+    save is a plain POST whose action ends `#line-<id>`, so errors come back to the line.
+- **Sending while a save is in flight** (`plan.js`). A browser keeps only the last of two forms
+  sent together, so hold **one** send until the save answers, switch every submit button off
+  while it waits (and while a line saves in place), and drop it if the save fails. Holding each
+  send separately let Submit overtake a Save and approve the old figures.
 - **Page scripts** (`static/upload.js`, `static/plan.js`, `static/issue-box.js`,
   `static/ignore-guard.js`) are enhancements: the page works without them, except that drawing a box
   needs `issue-box.js`. There is no JavaScript test runner; Node harnesses in `tests/web/js/`

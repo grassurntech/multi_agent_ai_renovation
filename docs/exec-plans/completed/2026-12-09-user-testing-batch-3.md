@@ -1,5 +1,9 @@
 # User Testing Batch 3: The Plan Page Implementation Plan
 
+> **Outcome (2026-12-10):** shipped in PR #19 (line editing, supply and install, labor rates, unit
+> budget) and PR #20 (list view, grouping and sorting, budget bar). Open Lows are TD-030, TD-037 to
+> TD-039 and TD-047.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Before a scope is submitted, the PM can edit any field of any line, add and delete
@@ -25,8 +29,6 @@ decide it. The plan page gains a list view, grouping and sorting, and a budget b
 
 **Tech Stack:** Python 3.11, FastAPI, Jinja2, htmx 2 (vendored), SQLAlchemy, Alembic, pytest,
 ruff, mypy, uv.
-
-**Status (2026-12-10):** PR 1 (Tasks 1–9) shipped in PR #19. PR 2 (Tasks 10–13) in build.
 
 **Spec:** [docs/design-docs/user-testing-2026-12.md](../../design-docs/user-testing-2026-12.md) § Batch 3 design
 
@@ -577,15 +579,15 @@ ruff, mypy, uv.
 - **The cookie.** `plan_view` is set on the plan page response whenever the query names any
   choice: `Path=/units`, `SameSite=Lax`, `HttpOnly`, max-age 1 year.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_parse_view_query_beats_cookie_and_ignores_unknown`;
   - `test_group_by_room_order_and_subtotals_included_only`;
   - `test_sort_attention_first_then_room_stable`;
   - `test_tiers_view_with_room_grouping_subheads_each_column`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/web/test_plan_view.py -v`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: group and sort plan lines, remembered per browser`.
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/web/test_plan_view.py -v`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: group and sort plan lines, remembered per browser`.
 
 ### Task 11: The list view and the controls
 
@@ -604,15 +606,15 @@ ruff, mypy, uv.
   - The row's "Edit line" opens the same `_edit_panel.html` from Task 7, in a row beneath it.
   - The include checkbox keeps the plan form's auto-save.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_list_view_renders_rows_and_group_headers`;
   - `test_controls_work_without_js_via_query`;
   - `test_list_view_include_checkbox_still_autosaves`;
   - `test_edit_panel_from_list_row_saves`.
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: a list view of the plan with grouping and sorting controls`.
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: a list view of the plan with grouping and sorting controls`.
 
 ### Task 12: The budget bar
 
@@ -642,21 +644,21 @@ ruff, mypy, uv.
 - **The SVG** uses only attributes. `over` adds a class that turns the segments red. The text is
   rendered as text below the bar, and the SVG gets `role="img"` and `aria-label` = `text`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_budget_bar_scale_and_marks`: total 9,420, budget 12,000 and limit 15,000 give a
     `limit_x` of 1000, a `budget_x` of 800, segment widths summing to 628, and `over` False.
   - `test_budget_bar_over_budget`;
   - `test_budget_bar_no_budget_measures_limit`;
   - `test_bar_has_no_style_attribute` (CSP).
-- [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
-- [ ] **Step 5: Commit:** `feat: a budget bar on the plan page`.
+- [x] **Step 2: Run them and see them fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/web -q`. Expected: PASS.
+- [x] **Step 5: Commit:** `feat: a budget bar on the plan page`.
 
 ### Task 13: PR 2 checks and handover
 
-- [ ] **Step 1: Run every check** in Global Constraints.
-- [ ] **Step 2: Walk it in the browser:**
+- [x] **Step 1: Run every check** in Global Constraints.
+- [x] **Step 2: Walk it in the browser:**
   - switch views;
   - group by room;
   - sort by needs attention;
@@ -664,9 +666,9 @@ ruff, mypy, uv.
   - edit from a list row;
   - watch the bar turn red over budget;
   - repeat with JavaScript off.
-- [ ] **Step 3: Run the two QA agents in parallel** (Rule 2), then fix Critical and High findings
+- [x] **Step 3: Run the two QA agents in parallel** (Rule 2), then fix Critical and High findings
   and re-run.
-- [ ] **Step 4: Ask the owner** before pushing `user-testing-batch-3-views` and opening PR 2.
+- [x] **Step 4: Ask the owner** before pushing `user-testing-batch-3-views` and opening PR 2.
   After it merges, do the Rule 1 docs sync:
   - `web-app.md` and `DESIGN.md` (the list view and the bar);
   - move this plan to `completed/` with its outcome;
