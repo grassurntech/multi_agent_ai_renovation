@@ -143,7 +143,8 @@ def test_other_units_real_ids_and_spelling_tricks_are_ignored(
     )
     # Real ids of another unit, plus homoglyph/zero-width variants of this unit's ids.
     paint = w.lines["paint"].id
-    homoglyph = paint.replace("a", "а", 1) if "a" in paint else paint.replace("e", "е", 1)
+    homoglyph = paint.replace("-", "\u2010", 1)  # every id has a hyphen: never the real id
+    assert homoglyph != paint
     model_override(
         answer(
             [
