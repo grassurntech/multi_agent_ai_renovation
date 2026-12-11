@@ -31,7 +31,8 @@
 - **Separation of duties.** An asset manager never decides their own request; only the unit's PM signs POs and records costs; the QA reviewer can't be the unit's PM, whoever completed the work, or anyone who acted as PM on the unit. The unit's inspector may also be its reviewer (accepted).
 - **Editing a scope.** Only the unit's PM while it is planned, and an active asset manager (never on their own request) while it waits for their decision. Money is recomputed by code, never taken from the form, and every change is logged with old and new values. A decision carries a fingerprint of the scope the page showed and is refused if the scope has changed.
 - **Unit budget.** It can only tighten auto-approval (the lower of it and the company limit). After the first submit the PM can only lower it, so a scope sent back as over budget can't return auto-approved.
-- **Leasing** sees only after photos of units that are ready to lease.
+- **Unit dates.** Only the unit's PM sets the ready-to-lease date. The move-in date is the PM's, or leasing's and an admin's while the unit is ready to lease; only leasing or an admin marks it leased. Every change is logged with the old and new date.
+- **Leasing** sees only after photos of units that are ready to lease, and can change only their move-in date and leased mark.
 
 ## Known risks
 - Anyone who knows an address can keep that account locked; there is no per-IP limit (TD-024).

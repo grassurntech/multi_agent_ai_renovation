@@ -80,6 +80,10 @@
 - **Forms.** Parse amounts with `forms.parse_money` and dates with `forms.parse_date`. Both are
   strict and give a plain message. The plan and budget amounts, and a change request's price and
   labor rate, use `forms.parse_amount`, which also accepts `$`, commas and spaces.
+- **An empty form field arrives as the parameter's default**, so it looks like a missing one. A
+  route that must tell them apart reads the form itself, in an async dependency listed **before**
+  any database dependency (`routes/unit_dates.py`): read later, a body that never arrives holds
+  the SQLite write lock.
 
 ## Testing
 - `tests/web/conftest.py` gives:

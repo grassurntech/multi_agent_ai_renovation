@@ -43,6 +43,8 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 - **Needs a price:** an included line without a required estimate gets a `--danger` outline in CSS
   (`:has()`, no script); the total box links to each one, which is the accessible cue.
 - **Evidence box:** `--box-mark` yellow over a `--box-edge` dark line, drawn as SVG over the image (`_box.html`), so no inline style is needed.
+- **Status severity:** `.status-level` (cards) and `.status-chip` (tables) with
+  `.status-on-track`, `.status-at-risk` or `.status-late`: always the word, colour on top.
 - **Card:** `.card`, gray-50 with 24 px padding; `.card-link` adds the hover lift.
 - **Forms:** `.field` wraps a `<label>` and `.input` (1 px `#E5E7EB`, focus ring
   `0 0 0 3px rgba(10,10,10,.08)`); `.field-error` for a field's message.
