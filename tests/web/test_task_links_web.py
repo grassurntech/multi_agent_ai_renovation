@@ -187,3 +187,31 @@ def test_the_audit_log_names_the_work_not_ids(client: TestClient, scene: Scene) 
 
     assert "must finish before" in audit
     assert scene.first not in audit and scene.second not in audit
+
+
+def test_tasks_with_the_same_wording_are_told_apart_by_their_dates(
+    client: TestClient, scene: Scene, factory: sessionmaker[Session]
+) -> None:
+    with factory() as s:
+        twin = s.get(Task, scene.first)
+        assert twin is not None
+        copy = Task(
+            unit_id=twin.unit_id,
+            scope_line_id=twin.scope_line_id,
+            trade=twin.trade,
+            hours=twin.hours,
+            remaining_hours=twin.remaining_hours,
+            planned_start=twin.planned_start.replace(day=twin.planned_start.day + 1),
+            planned_finish=twin.planned_finish.replace(day=twin.planned_finish.day + 1),
+        )
+        s.add(copy)
+        s.commit()
+
+    page = client.get(f"/units/{scene.unit_id}/tracking").text
+    options = re.search(
+        r'<select[^>]*name="before_task_id".*?</select>', _task_card(page, scene.second), re.S
+    )
+
+    assert options
+    labels = re.findall(r"<option value=\"[^\"]+\">([^<]*)</option>", options.group(0))
+    assert len(labels) == len(set(labels)), labels

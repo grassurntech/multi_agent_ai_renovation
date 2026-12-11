@@ -11,13 +11,17 @@ from reno_agents.db.models import ScopeLine, Task, TaskLink, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.services.access import is_pm
 from reno_agents.services.task_links import MAX_PREDECESSORS
-from reno_agents.web.unit_view import label
+from reno_agents.web.unit_view import date_text, label
 
 
 def task_name(task: Task, line: ScopeLine | None) -> str:
-    """How a task is named in a list of choices: its work, the trade and "(rework)"."""
+    """How a task is named in a list of choices: its work, the trade, "rework" and the planned
+    dates, so two tasks worded alike can be told apart."""
     work = line.description if line is not None else "(line removed)"
-    return f"{work} · {label(task.trade)}" + (" · rework" if task.rework else "")
+    rework = " · rework" if task.rework else ""
+    start, finish = date_text(task.planned_start), date_text(task.planned_finish)
+    when = start if start == finish else f"{start} to {finish}"
+    return f"{work} · {label(task.trade)}{rework} · {when}"
 
 
 def link_context(s: Session, unit: Unit, user: User, tasks: Sequence[Task]) -> dict[str, Any]:

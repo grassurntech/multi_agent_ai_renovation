@@ -48,7 +48,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_task_links")),
         sa.UniqueConstraint(
-            "before_task_id", "after_task_id", name=op.f("uq_task_links_before_task_id")
+            "before_task_id",
+            "after_task_id",
+            name=op.f("uq_task_links_before_task_id_after_task_id"),
         ),
     )
     with op.batch_alter_table("task_links", schema=None) as batch_op:
