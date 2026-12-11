@@ -324,13 +324,22 @@ def over_quote(s: Session, commission: Commission) -> Decimal | None:
 
     A cancelled commission's agreed amount is what had been invoiced by then (spec §6), so
     anything billed later is over. A replaced version holds only invoices for work its successor
-    dropped; those are still measured against its own quote.
+    dropped; those are measured against what had been agreed for those lines.
     """
     if commission.status not in ("committed", *RELEASED):
         return None
     agreed = commission.quote
     if commission.status == "cancelled":
         agreed = min(agreed, commission.invoiced_at_cancel or _ZERO)
+    elif commission.status == "superseded":
+        # Only the lines its successor dropped: their share of what was agreed.
+        held = set(
+            s.scalars(
+                select(CostEntry.scope_line_id).where(CostEntry.commission_id == commission.id)
+            )
+        )
+        shares = line_shares(s, commission)
+        agreed = sum((shares.get(line_id, _ZERO) for line_id in held), _ZERO)
     extra = invoiced(s, commission.id) - agreed
     return to_money(extra) if extra > 0 else None
 
@@ -472,9 +481,9 @@ def _allowance(
 
     A change that keeps every task of the committed version may use the price already accepted
     for them, plus the plan for any task added. One that drops a task is held to the plan alone:
-    the old price covered work this one no longer does. One that adds rework gets the accepted
-    price and nothing more from the rest of the plan, because paid rework always goes to the
-    asset manager.
+    the old price covered work this one no longer does. A commission that holds rework gets the
+    accepted price and nothing more from the rest of the plan, because paid rework always goes to
+    the asset manager, however many steps it takes to add it.
     """
     if base is None:
         return planned
@@ -483,7 +492,7 @@ def _allowance(
         return planned
     added = [i for i in task_ids if i not in kept]
     accepted = base.quote + plan_cost(s, added)
-    if any(s.get_one(Task, i).rework for i in added):
+    if any(s.get_one(Task, i).rework for i in task_ids):
         return accepted
     return max(planned, accepted)
 
