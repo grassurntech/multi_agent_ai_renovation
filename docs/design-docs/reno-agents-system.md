@@ -353,8 +353,8 @@ cabinetry, every substitution group having at least 3 approved items — plus ma
 
 **Non-goals (v1)**
 - Sending orders or payments to suppliers automatically.
-- Contractor scheduling, bidding, or a contractor portal.
-- Managing leasing listings (the app only hands off "Ready to lease").
+- Contractor bidding, or a contractor portal. (Reopened in part: vendors are records the PM keeps, with quotes and invoices, and the PM can set task order; see [delivery-and-oversight.md](delivery-and-oversight.md).)
+- Managing leasing listings (the app hands off "Ready to lease" and records the move-in and leased dates).
 - Accounting / ERP integration.
 - Native mobile apps (the web app is mobile-friendly instead).
 - Multi-company SaaS hosting (one company per install).
