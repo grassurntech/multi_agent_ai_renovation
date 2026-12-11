@@ -20,8 +20,8 @@ limited to the units that are theirs.
 | Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from |
 | Approvals inbox | Asset manager, PM | Decide scopes, change requests and vendor quotes over plan (each says what approving does to the budget); sign draft POs |
 | Purchase order | Unit's PM signs; asset manager and admin may view | Sign, record delivery date, download PDF |
-| Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work; each task's vendor, giving ticked tasks to a vendor at a quote, changing or withdrawing it, vendor invoices |
-| Vendors | PM, admin | The company vendor list: add and edit (PM, admin), deactivate (admin) |
+| Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work; each task's vendor, giving ticked tasks to a vendor at a quote, changing or withdrawing it, vendor invoices, and what each task must wait for ("must finish first") |
+| Vendors | PM, admin | The company vendor list: add and edit (PM, admin), deactivate (admin); admins also get a summary across units and a page per vendor (open, late and blocked tasks, committed, invoiced, over quote) |
 | Change request | Unit's PM | Add scope while in progress, priced either way (below) |
 | QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
 | Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos, in Ready and Leased tabs; leasing and admins set the move-in date, mark a unit leased and undo it |
@@ -71,6 +71,12 @@ limited to the units that are theirs.
   a vendor"). Rework is never in the plan, so paid rework always goes to the asset manager.
 - A deactivated vendor keeps its history and gets no new work, so its waiting quote can only be
   sent back. Vendors never sign in.
+- The unit's PM can make a task wait for another task of the unit. The unfinished tasks are
+  re-planned at once and the baseline stays, so a longer job shows as slip. A link that would make
+  tasks wait for each other is refused, naming them; a link to a task of another unit is "Not
+  found". At most 10 waits per task and 300 links per unit.
+- A task is late when it isn't done and its planned finish has passed; the vendor summary and the
+  daily email's vendor line count that only on units still approved or in progress.
 - A line whose room has no after media (and there is none without a room) is "not verifiable", so a
   mis-tagged photo means the reviewer asks for evidence again.
 - Nobody reviews QA on a unit they acted on as PM. A very small team may have no eligible reviewer.

@@ -1,6 +1,6 @@
 # Delivery and oversight (user testing batch 4)
 
-**Status:** Accepted (2026-12-10); PRs 1 and 2 shipped (2026-12-11, PRs #27 and #28), PR 3 not yet built · **Last updated:** 2026-12-11
+**Status:** Shipped (2026-12-11, PRs #27, #28 and #29) · **Last updated:** 2026-12-11
 **Part of:** [user testing round 1](user-testing-2026-12.md), batch 4
 
 ## Why
@@ -60,7 +60,7 @@ admin.
 
 **Reopened v1 non-goals.** [System design](reno-agents-system.md) §10 ruled out "contractor
 scheduling" and "managing leasing listings". This batch reopens them only as far as above:
-vendors are records the PM keeps, and leasing gains two dates. Update §10 when PR 3 ships.
+vendors are records the PM keeps, task order is a PM-set link between tasks, and leasing gains two dates. System design §10 now says so.
 
 ## Approaches
 
@@ -286,8 +286,12 @@ Approval kind `commission`.
   - A reversal across steps that aren't next to each other (fixtures before paint, with flooring
     between) still loops through the step in between, so it's refused as a loop naming those
     tasks. *Builder's call:* this keeps one simple graph rule for every scheduler.
+  - *As built:* the task moved ahead of its neighbour takes over the waits of the task it now
+    comes before, so "floor before paint" still follows demolition and repairs.
   - A link that would make a loop is refused, naming the tasks in the loop. A link to a done task
-    is kept but changes nothing.
+    is kept but changes nothing, yet the loop check counts done tasks, so reopening one can't
+    bring a stored loop to life. A change request that a stored reversal would turn into a loop
+    is refused with a message saying a task-order link is in the way (no task ids).
 - **Effect:** saving a link re-plans the unit's unfinished tasks at once. The baseline stays, so a
   link that lengthens the job shows up as slip. That's correct, because the plan got longer.
 - **Everywhere that schedules uses the same rule:** approval, change requests (`check_schedule`),
@@ -301,7 +305,11 @@ Approval kind `commission`.
   vendor opens a list of its commissions by unit. PMs see the vendor list for picking and editing,
   but not the cross-unit figures: they see only their own units.
 - **The daily summary** (to admins) gains one line: vendors with late or blocked tasks, and how
-  many.
+  many. *As built:* the line is always printed ("0" when all is well), written by code; the model
+  is given the count only, never the vendor names. Open work counts only on units that are
+  approved or in progress, so a task left open on a finished unit is history, as in the overview.
+- **Known gap (TD-045):** a link add or remove re-dates every unfinished task from today, so the
+  late counts can drop to 0. The owner's call.
 
 **Migration 0010:** `task_links` (unit, predecessor task, successor task, created by and at),
 unique per pair.
@@ -323,4 +331,5 @@ unique per pair.
   - "handover" defined (§3);
   - the plan cost is what's left of the plan, and rework is 0 (§6);
   - supply-and-install invoices stay `materials`, and projected spend is worked out per line (§7);
-  - reversals across non-neighbouring steps are refused (§8).
+  - reversals across non-neighbouring steps are refused, and the moved task keeps the steps before its neighbour (§8);
+  - the vendor line is always printed, and names never reach the model (§9).

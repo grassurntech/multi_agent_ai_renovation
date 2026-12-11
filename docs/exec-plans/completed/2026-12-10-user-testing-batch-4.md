@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
+**Outcome:** Shipped in PRs #27 (overview and milestones), #28 (vendors and commissions) and #29 (task order and the admin vendor summary). Open: TD-044, TD-045, TD-046.
+
 **Goal:** The PM sees, at the top of each unit page, the unit, timeline and budget status with a
 severity, plus the milestones. The PM can commission tasks to vendors at a quoted price, with the
 asset manager approving any quote over plan, and record those vendors' invoices. The PM can say
@@ -651,7 +653,7 @@ def project_finish(remaining, today, approval_date, last_done, calendar,
   `begin = max(next_workday(start), next_workday(max(pred finish) + 1 day),
   next_workday(materials_ready))`. Then `end = add_working_days(begin, duration)`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_no_links_matches_trade_order_exactly`: copy today's `_plan` into the test file as
     `_reference_plan`. For 200 seeded random task sets (`random.Random(7)`, 1–12 tasks, random
     trades, hours 1–40, materials dates within 30 days), the old and new schedules are equal.
@@ -660,8 +662,8 @@ def project_finish(remaining, today, approval_date, last_done, calendar,
   - `test_non_neighbouring_reversal_is_a_loop`: fixtures before paint with a flooring task
     raises `ScheduleLoop` naming three tasks.
   - `test_link_to_unknown_id_ignored`.
-- [ ] **Steps 2–4:** run, implement, run `uv run pytest tests/calc -q`.
-- [ ] **Step 5: Commit** "feat: the schedule follows 'must finish before' links".
+- [x] **Steps 2–4:** run, implement, run `uv run pytest tests/calc -q`.
+- [x] **Step 5: Commit** "feat: the schedule follows 'must finish before' links".
 
 ### Task 14: Migration 0010 and `services/task_links.py`
 
@@ -704,7 +706,7 @@ def remove_link(s, unit_id: str, link_id: str, *, actor_id: str, today: date,
   `max(today, start)` with the links. The baseline is not touched.
 - **Activity:** `task_link_added`, `task_link_removed`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - the migration up and down tests;
   - `test_add_link_replans_unfinished_tasks`;
   - `test_self_link_refused` (Review Focus 5);
@@ -713,8 +715,8 @@ def remove_link(s, unit_id: str, link_id: str, *, actor_id: str, today: date,
   - `test_eleventh_predecessor_refused`;
   - `test_change_request_schedule_respects_links`;
   - `test_daily_projection_respects_links`.
-- [ ] **Steps 2–4:** run, implement, run `uv run pytest tests/services tests/db -q`.
-- [ ] **Step 5: Commit** "feat: 'must finish before' links between a unit's tasks".
+- [x] **Steps 2–4:** run, implement, run `uv run pytest tests/services tests/db -q`.
+- [x] **Step 5: Commit** "feat: 'must finish before' links between a unit's tasks".
 
 ### Task 15: The admin vendor summary, and the daily summary line
 
@@ -747,12 +749,12 @@ def vendor_commissions(s, vendor_id: str) -> list[Commission]     # grouped by u
 - The daily summary line is "Vendors with late or blocked tasks: {n} ({names})". It's written by
   code, not the model, and the count is in the facts, so `vet_highlights` stays valid.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_summary_counts_open_late_blocked_and_money`;
   - `test_summary_admin_only` (web, with a PM getting 403);
   - `test_daily_summary_has_vendor_line`.
-- [ ] **Steps 2–4:** run, implement, run.
-- [ ] **Step 5: Commit** "feat: an admin vendor summary and a daily summary line".
+- [x] **Steps 2–4:** run, implement, run.
+- [x] **Step 5: Commit** "feat: an admin vendor summary and a daily summary line".
 
 ### Task 16: Web for links
 
@@ -767,20 +769,20 @@ def vendor_commissions(s, vendor_id: str) -> list[Commission]     # grouped by u
 - Each task row lists "Must finish first:" with remove buttons, plus a select of the unit's
   other tasks. A refused link is 422, and the message names the tasks.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_pm_adds_and_removes_link_from_tracking`;
   - `test_loop_message_shown`;
   - `test_crafted_post_other_units_task_404` (Review Focus 5);
   - access rows.
-- [ ] **Steps 2–4:** run, implement, run `uv run pytest tests/web -q`.
-- [ ] **Step 5: Commit** "feat: set task order on the progress page".
+- [x] **Steps 2–4:** run, implement, run `uv run pytest tests/web -q`.
+- [x] **Step 5: Commit** "feat: set task order on the progress page".
 
 ### Task 17: PR 3 checks
-- [ ] Run the full checks as in Task 6.
-- [ ] Browser walk: add a link that reverses paint and flooring; see the dates move and the slip
+- [x] Run the full checks as in Task 6.
+- [x] Browser walk: add a link that reverses paint and flooring; see the dates move and the slip
   show; try a loop; open the admin vendor summary.
-- [ ] Rule 2, ask before pushing.
-- [ ] Rule 1 after the merge:
+- [x] Rule 2, ask before pushing.
+- [x] Rule 1 after the merge:
   - update system design §10, the reopened non-goals;
   - mark the design shipped;
   - move this plan to `completed/`.
