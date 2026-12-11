@@ -336,6 +336,11 @@ def test_complete_burst_is_one_event_and_one_job(fenv: Env) -> None:
                         post_to(c2, t2, f"/units/{world['unit']}/pos/{po.id}/sign")])  # fmt: skip
             no_5xx(st, "sign")
             with fenv.factory() as s:
+                s.get(Unit, world["unit"]).ready_by = date(
+                    2027, 6, 30
+                )  # work can't be marked complete without it
+                s.commit()
+            with fenv.factory() as s:
                 signed = (
                     s.scalar(
                         select(func.count())

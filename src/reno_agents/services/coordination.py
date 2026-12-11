@@ -1016,10 +1016,10 @@ def _change_line(
 def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> Stage:
     """The unit's PM marks the work complete; QA is queued. Returns the new stage.
 
-    Every room with approved scope needs at least one ``after`` photo or video first; otherwise
-    ``GuardFailed`` names the rooms still missing one. Both the line's own room (it follows its
-    issue's unless someone moved it) and the issue's room need one, as QA judges each there
-    (TD-014); rooms are compared on intake's room list.
+    The unit needs a ready-to-lease date, and every room with approved scope needs an ``after``
+    photo or video; otherwise ``GuardFailed`` says what is missing. Both the line's own room (it
+    follows its issue's unless someone moved it) and the issue's room need one, as QA judges each
+    there (TD-014); rooms are compared on intake's room list.
     ``ValueError`` while a change request waits for the asset manager: decide it first.
     """
     unit = _unit(s, unit_id)
@@ -1060,7 +1060,9 @@ def mark_work_complete(s: Session, unit_id: str, *, pm_id: str, today: date) -> 
         unit_id,
         Event.WORK_COMPLETED,
         actor_id=pm_id,
-        ctx=TransitionContext(rooms_missing_after_media=missing),
+        ctx=TransitionContext(
+            rooms_missing_after_media=missing, ready_by_set=unit.ready_by is not None
+        ),
     )
     unit.completed_on = today
     enqueue(s, QA_JOB_KIND, unit_id=unit_id)

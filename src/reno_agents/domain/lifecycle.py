@@ -19,6 +19,9 @@ class TransitionContext:
     # None means "not checked": work cannot be marked complete until the caller says which
     # rooms with approved scope still lack an 'after' photo or video (empty set = none).
     rooms_missing_after_media: frozenset[str] | None = None
+    # None means "not checked": work cannot be marked complete until the caller says whether the
+    # unit has a ready-to-lease date.
+    ready_by_set: bool | None = None
 
 
 class InvalidTransition(Exception):
@@ -117,7 +120,14 @@ def _complete_work(ctx: TransitionContext) -> Stage:
     if not isinstance(ctx.rooms_missing_after_media, (set, frozenset)):
         # A falsy non-set ("", 0, False, []) must not read as "no rooms missing" (TD-003).
         raise TypeError("rooms_missing_after_media must be a set of room names")
+    if ctx.ready_by_set is None:
+        raise GuardFailed(["the ready-to-lease date check is required to complete work"])
+    reasons = []
     if ctx.rooms_missing_after_media:
         rooms = ", ".join(sorted(ctx.rooms_missing_after_media))
-        raise GuardFailed([f"no 'after' media yet for rooms with approved scope: {rooms}"])
+        reasons.append(f"no 'after' media yet for rooms with approved scope: {rooms}")
+    if ctx.ready_by_set is not True:
+        reasons.append("Set the ready-to-lease date first")
+    if reasons:
+        raise GuardFailed(reasons)
     return Stage.COMPLETE

@@ -303,7 +303,7 @@ def world(session: Session, store: LocalMediaStore) -> World:
         unit.id,
         Event.WORK_COMPLETED,
         actor_id=pm.id,
-        ctx=TransitionContext(rooms_missing_after_media=frozenset()),
+        ctx=TransitionContext(rooms_missing_after_media=frozenset(), ready_by_set=True),
     )
     unit.approved_on = START
     unit.completed_on = FINISH

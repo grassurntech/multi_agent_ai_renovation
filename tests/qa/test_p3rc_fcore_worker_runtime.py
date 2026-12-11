@@ -208,6 +208,9 @@ def drive_unit(r: Rig, code: str, errors: list[BaseException]) -> str | None:
             pos = list(s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == unit_id)))
             for po in pos:
                 sign_po(s, po.id, pm_id=people["pm"], expected_delivery=None)
+            s.get(Unit, unit_id).ready_by = date(
+                2027, 6, 30
+            )  # work can't be marked complete without it
             s.commit()
         with r.web() as s:
             finish = s.scalars(select(Baseline).where(Baseline.unit_id == unit_id)).one()

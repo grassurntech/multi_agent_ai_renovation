@@ -8,6 +8,7 @@ them.
 """
 
 from collections.abc import Callable, Mapping
+from datetime import date
 
 from access_matrix import Row, World
 from plan_support import PlannedUnit, add_plan_lines, sample_settings, start_work
@@ -86,6 +87,11 @@ def _line(name: str) -> Callable[[World, User | None], Mapping[str, str]]:
 def _completable(world: World, user: User | None) -> Mapping[str, str]:
     _in_progress(world)
     add_after_media(world.factory, world.unit_id, "Kitchen", "Living")
+    with world.factory() as s:  # and a ready-to-lease date, which work complete needs
+        unit = s.get(Unit, world.unit_id)
+        assert unit is not None
+        unit.ready_by = date(2027, 6, 30)
+        s.commit()
     return {"unit_id": world.unit_id}
 
 

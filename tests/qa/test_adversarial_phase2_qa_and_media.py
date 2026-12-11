@@ -214,6 +214,7 @@ def in_progress(session: Session, store: LocalMediaStore) -> tuple[Unit, str]:
     unit = Unit(code="U-IP-1", label="in progress", pm_user_id=pm.id)
     session.add(unit)
     session.flush()
+    unit.ready_by = TODAY  # work can't be marked complete without it
     # The Assessor takes the model's room when the before media has no room tag, and a human
     # edit takes any text: both give rooms outside intake's fixed list.
     issue = _issue(session, unit, "Living room", "Torn vinyl floor")

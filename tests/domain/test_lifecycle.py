@@ -47,11 +47,25 @@ def test_scope_submit_without_totals_fails_guard() -> None:
 def test_work_completed_requires_after_media_per_room() -> None:
     with pytest.raises(GuardFailed) as exc:
         transition(
-            S.IN_PROGRESS, E.WORK_COMPLETED, Ctx(rooms_missing_after_media=frozenset({"Kitchen"}))
+            S.IN_PROGRESS,
+            E.WORK_COMPLETED,
+            Ctx(rooms_missing_after_media=frozenset({"Kitchen"}), ready_by_set=True),
         )
-    assert "Kitchen" in " ".join(exc.value.reasons)
-    done = Ctx(rooms_missing_after_media=frozenset())
+    assert exc.value.reasons == ["no 'after' media yet for rooms with approved scope: Kitchen"]
+    done = Ctx(rooms_missing_after_media=frozenset(), ready_by_set=True)
     assert transition(S.IN_PROGRESS, E.WORK_COMPLETED, done) is S.COMPLETE
+
+
+def test_work_completed_requires_the_ready_to_lease_date() -> None:
+    no_date = Ctx(rooms_missing_after_media=frozenset(), ready_by_set=False)
+    with pytest.raises(GuardFailed) as exc:
+        transition(S.IN_PROGRESS, E.WORK_COMPLETED, no_date)
+    assert exc.value.reasons == ["Set the ready-to-lease date first"]
+
+
+def test_work_completed_refuses_an_unchecked_ready_to_lease_date() -> None:
+    with pytest.raises(GuardFailed, match="ready-to-lease date check is required"):
+        transition(S.IN_PROGRESS, E.WORK_COMPLETED, Ctx(rooms_missing_after_media=frozenset()))
 
 
 @pytest.mark.parametrize(

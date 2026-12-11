@@ -5,6 +5,7 @@ Local app on a SQLite file database; no model, no network.
 """
 
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,11 @@ def _pm_less_unit_worked_by(env: Env, worker: User, finisher: User) -> str:
         po = s.scalars(select(PurchaseOrder).where(PurchaseOrder.unit_id == world["unit"])).one()
     assert cf.post(f"/units/{world['unit']}/pos/{po.id}/sign",
                    data={"csrf_token": tf}).status_code == 303  # fmt: skip
+    with env.factory() as s:
+        s.get(Unit, world["unit"]).ready_by = date(
+            2027, 6, 30
+        )  # work can't be marked complete without it
+        s.commit()
     cw, tw = client_for(env, worker.email)
     put(env.factory, world["unit"], pm=worker)
     with env.factory() as s:

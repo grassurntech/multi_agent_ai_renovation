@@ -57,6 +57,8 @@ def in_progress_unit(
     with factory() as s:
         unit = s.get(Unit, planned.unit_id)
         assert unit is not None and unit.stage == "in_progress", unit.stage if unit else None
+        unit.ready_by = date(2027, 6, 30)  # work can't be marked complete without it
+        s.commit()
     return planned
 
 

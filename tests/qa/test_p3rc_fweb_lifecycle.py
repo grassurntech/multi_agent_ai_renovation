@@ -9,6 +9,7 @@ Every human step is a POST as the right role. Model work only runs inside ``work
 
 import io
 import re
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -206,6 +207,11 @@ def test_needs_evidence_then_failed_review_then_rework_then_pass(
             == 303
         )
         assert _stage(factory, unit_id) == "in_progress"
+        with factory() as s:
+            s.get(Unit, unit_id).ready_by = date(
+                2027, 6, 30
+            )  # work can't be marked complete without it
+            s.commit()
         # uploads are still open in progress (progress + after phases)
         assert (
             fi.upload(unit_id, "progress", [("Kitchen", "p.jpg", _photo((1, 2, 3)))]).status_code
