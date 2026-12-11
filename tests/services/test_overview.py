@@ -240,6 +240,29 @@ def test_missed_ready_by_and_move_in_show_on_an_in_progress_unit(
     ]
 
 
+def test_all_tasks_done_but_not_marked_complete_still_shows_missed_dates(
+    session: Session, unit: Unit, pm: User, settings: Settings
+) -> None:
+    """The finish is the last day a task was done, which may be past; the unit still can't reach
+    leasing before today, so a ready-to-lease or move-in date since then has been missed."""
+    last_done = TODAY - timedelta(days=6)
+    line = _in_progress(session, unit, pm, planned_finish=last_done)
+    _task(session, unit, line, status="done", done_on=last_done)
+    unit.ready_by = TODAY - timedelta(days=4)
+    unit.move_in_on = TODAY - timedelta(days=1)
+    session.flush()
+
+    result = _overview(session, unit, settings)
+
+    assert result.timeline.level is Level.LATE
+    assert [r.text for r in result.timeline.reasons] == [
+        "4 days past the ready-to-lease date",
+        "Handover after move-in",
+    ]
+    # Slip still counts from that finish, as the daily run does.
+    assert result.projected_finish == last_done
+
+
 def test_blocked_task_counts_and_severity(
     session: Session, unit: Unit, pm: User, settings: Settings
 ) -> None:

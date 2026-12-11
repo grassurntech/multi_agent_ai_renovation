@@ -103,13 +103,18 @@ def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) ->
         blocked_since={t.id: t.blocked_since for t in blocked if t.blocked_since is not None},
         settings=settings,
     )
+    # The day the unit would reach leasing: the end of work, never before today (every task may
+    # be done while the work still waits to be marked complete), and today while QA runs.
+    if work_complete:
+        handover: date | None = today
+    else:
+        handover = None if finish is None else max(finish, today)
     return Overview(
         unit=unit_status(escalations, blocked=len(blocked)),
         timeline=timeline_status(
             escalations,
             slip_days=slip,
-            # The day the unit would reach leasing: the end of work, or today while QA runs.
-            handover=today if work_complete else finish,
+            handover=handover,
             ready_by=unit.ready_by,
             move_in_on=unit.move_in_on,
             ready=stage is Stage.READY_TO_LEASE,
