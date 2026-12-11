@@ -11,9 +11,11 @@ from sqlalchemy.orm import Session
 
 from reno_agents.calc.money import to_money
 from reno_agents.db.models import Commission, CostEntry, Task, Unit, Vendor
+from reno_agents.domain.enums import Stage
 from reno_agents.services.commissions import RELEASED, over_quote, tasks_of
 
 _ZERO = Decimal("0")
+_WORKING = (Stage.APPROVED, Stage.IN_PROGRESS)
 
 
 @dataclass(frozen=True)
@@ -68,13 +70,17 @@ def _row(
     spent: dict[str, Decimal],
     today: date,
 ) -> VendorRow:
-    open_tasks: list[Task] = [
-        task
-        for c in commissions
-        if c.status == "committed"
-        for task in tasks_of(s, c.id)
-        if task.status != "done"
-    ]
+    # Work left open on a unit that is already past the work is history, as in the overview.
+    live: dict[str, bool] = {}
+    open_tasks: list[Task] = []
+    for c in commissions:
+        if c.status != "committed":
+            continue
+        if c.unit_id not in live:
+            unit = s.get(Unit, c.unit_id)
+            live[c.unit_id] = unit is not None and Stage(unit.stage) in _WORKING
+        if live[c.unit_id]:
+            open_tasks += [task for task in tasks_of(s, c.id) if task.status != "done"]
     committed = sum((c.quote for c in commissions if c.status == "committed"), _ZERO)
     committed += sum((spent[c.id] for c in commissions if c.status in RELEASED), _ZERO)
     return VendorRow(
