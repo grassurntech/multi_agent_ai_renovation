@@ -177,7 +177,9 @@ def _waits_for(
     has tasks, and the tasks linked before it.
 
     A link that turns round the order of two neighbouring steps replaces the default wait between
-    those two tasks (and only those). Any other link adds a wait, which can make a loop.
+    those two tasks (and only those); the task moved ahead takes over the waits of the task it now
+    comes before, so it still follows the steps before that one. Any other link adds a wait, which
+    can make a loop.
     """
     by_trade: dict[str, list[str]] = defaultdict(list)
     trade_of: dict[str, str] = {}
@@ -190,10 +192,12 @@ def _waits_for(
     for later, earlier in earlier_step.items():
         for task_id in by_trade[later]:
             waits[task_id].update(by_trade[earlier])
+    default_waits = {task_id: set(waiting) for task_id, waiting in waits.items()}
     explicit = [(a, b) for a, b in links if a in trade_of and b in trade_of]
     for before, after in explicit:
         if earlier_step.get(trade_of[before]) == trade_of[after]:
             waits[before].discard(after)
+            waits[before] |= default_waits[after] - {before}
     for before, after in explicit:
         waits[after].add(before)
     return waits

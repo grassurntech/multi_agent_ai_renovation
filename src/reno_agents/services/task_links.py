@@ -6,7 +6,7 @@ baseline stays, so a link that lengthens the job shows as slip. These functions 
 commit.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date
 
 from sqlalchemy import func, select
@@ -74,6 +74,7 @@ def add_link(
     )
     if (waits or 0) >= MAX_PREDECESSORS:
         raise ValueError(f"A task can wait for at most {MAX_PREDECESSORS} others")
+    _refuse_a_chain_back(s, unit, unit_links(s, unit.id), before, after)
     # Plan first with the link added, and write only if that works.
     planned = _plan(
         s, unit, today=today, settings=settings,
@@ -108,6 +109,36 @@ def remove_link(
     _log(s, unit, REMOVED, actor_id, before, after)
 
 
+def _refuse_a_chain_back(
+    s: Session, unit: Unit, links: Sequence[tuple[str, str]], before: Task, after: Task
+) -> None:
+    """Refuse a link when the links already say ``after`` must finish before ``before``, however
+    many tasks that goes through, done ones included: the planner leaves done tasks out, so it
+    can't see a loop that a reopened task would bring back."""
+    onward: dict[str, list[str]] = {}
+    for a, b in links:
+        onward.setdefault(a, []).append(b)
+    came_from: dict[str, str] = {}
+    waiting, seen = [after.id], {after.id}
+    while waiting:
+        here = waiting.pop()
+        for nxt in onward.get(here, ()):
+            if nxt in seen:
+                continue
+            seen.add(nxt)
+            came_from[nxt] = here
+            waiting.append(nxt)
+    if before.id not in seen:
+        return
+    path, here = [before.id], before.id
+    while here != after.id:
+        here = came_from[here]
+        path.append(here)
+    raise ValueError(
+        "These tasks would wait for each other: " + ", ".join(_descriptions(s, reversed(path)))
+    )
+
+
 def _plan(
     s: Session, unit: Unit, *, today: date, settings: Settings, links: Sequence[tuple[str, str]]
 ) -> list[tuple[Task, date, date]]:
@@ -137,7 +168,7 @@ def _apply(s: Session, planned: Sequence[tuple[Task, date, date]]) -> None:
     s.flush()
 
 
-def _descriptions(s: Session, task_ids: Sequence[str]) -> list[str]:
+def _descriptions(s: Session, task_ids: Iterable[str]) -> list[str]:
     out = []
     for task_id in task_ids:
         task = s.get(Task, task_id)

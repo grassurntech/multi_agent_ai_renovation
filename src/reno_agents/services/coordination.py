@@ -32,6 +32,7 @@ from reno_agents.calc.costing import (
 )
 from reno_agents.calc.money import to_money
 from reno_agents.calc.schedule import (
+    ScheduleLoop,
     ScheduleTask,
     WorkCalendar,
     build_schedule,
@@ -260,13 +261,21 @@ def check_schedule(
         trade, hours, ready = _task_plan(line, item, start, ref)
         planned.append(ScheduleTask(f"new-line-{n}", trade, hours, ready))
     if planned:
-        build_schedule(
-            planned,
-            start,
-            WorkCalendar(settings.workdays, settings.holidays),
-            settings.hours_per_day,
-            links,
-        )
+        try:
+            build_schedule(
+                planned,
+                start,
+                WorkCalendar(settings.workdays, settings.holidays),
+                settings.hours_per_day,
+                links,
+            )
+        except ScheduleLoop:
+            # Names would be ids or placeholders here; the cause is what the person can act on.
+            raise ValueError(
+                "This change can't be scheduled: with the new work added, a task-order link on "
+                "the progress page would make tasks wait for each other. Remove or change that "
+                "link first."
+            ) from None
 
 
 def _schedule(

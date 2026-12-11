@@ -2,6 +2,7 @@
 
 import os
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.config import Settings
-from reno_agents.db.models import Task, TaskLink, Unit
+from reno_agents.db.models import ScopeLine, Task, TaskLink, Unit
 from reno_agents.domain.enums import Stage
 from reno_agents.services import daily
+from reno_agents.services.coordination import check_schedule
 from reno_agents.services.task_links import (
     MAX_LINKS_PER_UNIT,
     MAX_PREDECESSORS,
@@ -285,3 +287,62 @@ def test_change_request_schedule_respects_links(
     finish = _schedule(tasks, MON, settings, links=unit_links(session, job.unit.id))
 
     assert finish == MON + timedelta(days=2)
+
+
+def test_a_loop_hidden_behind_a_done_task_is_refused(
+    session: Session, job: Job, settings: Settings
+) -> None:
+    """A link to a done task does nothing today, but reopening the task would bring both links
+    to life as a loop; so the check counts done tasks too."""
+    job.paint.status = "done"
+    session.flush()
+    _link(session, job, job.paint, job.trim, settings)
+
+    with pytest.raises(ValueError, match="would wait for each other") as loop:
+        _link(session, job, job.trim, job.paint, settings)
+
+    assert "Work line-a-paint" in str(loop.value) and job.paint.id not in str(loop.value)
+    assert unit_links(session, job.unit.id) == [(job.paint.id, job.trim.id)]
+
+
+def test_a_stored_loop_blocks_a_change_with_a_message_that_names_the_cause(
+    session: Session, job: Job, settings: Settings
+) -> None:
+    """Demo and paint are neighbours, so "paint before demo" is allowed. A change that adds work
+    between them turns it into a loop: the refusal says a task-order link is in the way, with no
+    task ids and no placeholder names."""
+    from commission_support import line_and_task
+
+    from reno_agents.reference import load_reference
+    from reno_agents.services.coordination import _unfinished_tasks
+
+    demo = line_and_task(session, job.unit, "line-z-demo", labor="50", trade="demo")
+    _link(session, job, job.paint, demo, settings)
+    new_line = ScopeLine(
+        id="line-new",
+        unit_id=job.unit.id,
+        tier="medium",
+        description="Extra repairs",
+        qty_unit="each",
+        measured_qty=Decimal("1"),
+        materials=Decimal("0"),
+        labor=Decimal("10"),
+        total=Decimal("10"),
+        supply_install=False,
+        procurement_needed=False,
+        included=True,
+        status="approved",
+    )
+
+    with pytest.raises(ValueError, match="task-order link") as refused:
+        check_schedule(
+            [new_line],
+            start=MON,
+            settings=settings,
+            ref=load_reference(settings),
+            keep=_unfinished_tasks(session, job.unit.id),
+            links=unit_links(session, job.unit.id),
+        )
+
+    text = str(refused.value)
+    assert "new-line" not in text and job.paint.id not in text and demo.id not in text

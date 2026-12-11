@@ -135,6 +135,23 @@ def test_neighbouring_reversal_paint_after_flooring() -> None:
     assert schedule.finish == date(2027, 1, 6)
 
 
+def test_a_task_moved_ahead_of_its_neighbour_still_waits_for_the_steps_before_that_neighbour() -> (
+    None
+):
+    # "Flooring before paint" must not mean "flooring with the demolition".
+    tasks = [
+        _task("demo", "demo", "40"),
+        _task("paint", "paint", "8"),
+        _task("floor", "flooring", "8"),
+    ]
+
+    schedule = build_schedule(tasks, START, CAL, links=[("floor", "paint")])
+
+    assert schedule.tasks["demo"] == (START, date(2027, 1, 8))
+    assert schedule.tasks["floor"] == (date(2027, 1, 11), date(2027, 1, 11))
+    assert schedule.tasks["paint"] == (date(2027, 1, 12), date(2027, 1, 12))
+
+
 def test_reversal_replaces_the_default_edge_between_those_two_tasks_only() -> None:
     tasks = [
         _task("paint1", "paint", "8"),
