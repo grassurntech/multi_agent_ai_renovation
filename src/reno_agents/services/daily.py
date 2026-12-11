@@ -70,6 +70,8 @@ from reno_agents.services.access import ADMIN, holds
 from reno_agents.services.access import PM as PM_ROLE
 from reno_agents.services.commissions import vendor_parts
 from reno_agents.services.planning import clean_text
+from reno_agents.services.task_links import unit_links
+from reno_agents.services.vendor_summary import vendor_summary
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +87,7 @@ ESCALATION_SUBJECT = "[Reno] {code}: {kind}"
 NO_PM_NOTE = "No active PM is assigned to this unit, so this goes to the admins."
 
 _LIVE_LINE = ("approved", "done")
+_VENDORS_SHOWN = 5
 _ZERO = to_money(Decimal("0"))
 # escalations_sent.magnitude holds at most 12 integer digits. Larger figures are capped before
 # dedup too, so growth past the cap (which no real unit reaches) is not re-sent.
@@ -138,15 +141,15 @@ def projected_finish(
     open_tasks = [t for t in tasks if t.status != "done"]
     last_done = max((t.done_on for t in tasks if t.status == "done" and t.done_on), default=None)
     approved_on = unit.approved_on or today
-    finish = project_finish(
+    return project_finish(
         [ScheduleTask(t.id, t.trade, t.remaining_hours, t.materials_ready) for t in open_tasks],
         today,
         approved_on,
         last_done,
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
+        unit_links(s, unit.id),
     )
-    return finish
 
 
 def unit_spend(s: Session, unit_id: str) -> tuple[Decimal, Decimal]:
@@ -217,8 +220,11 @@ def daily_run(
         if u.stage == Stage.IN_PROGRESS
     ]
     facts = _facts(s, units, days, today)
+    # The model is told how many vendors have late or blocked work, never their names.
+    troubled = [r.name for r in vendor_summary(s, today=today) if r.late_tasks or r.blocked_tasks]
+    facts["vendors_late_or_blocked"] = len(troubled)
     highlights, watch = _highlights(facts, units, settings)
-    body = _render(today, highlights, watch, facts)
+    body = _render(today, highlights, watch, facts, troubled)
 
     # Writes start here, after the model call.
     summary = DailySummary(run_date=today, highlights=highlights, body=body)
@@ -583,7 +589,24 @@ def vet_highlights(text: str, facts: Mapping[str, Any]) -> str:
     return result
 
 
-def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[str, Any]) -> str:
+def _vendor_line(count: int, names: Sequence[str]) -> str:
+    """ "Vendors with late or blocked tasks: 2 (A, B)": written by code, names on one line and cut
+    short."""
+    line = f"Vendors with late or blocked tasks: {count}"
+    if not names:
+        return line
+    shown = [clean_text(n)[:60] for n in names[:_VENDORS_SHOWN]]
+    more = f" and {len(names) - _VENDORS_SHOWN} more" if len(names) > _VENDORS_SHOWN else ""
+    return f"{line} ({', '.join(shown)}{more})"
+
+
+def _render(
+    today: date,
+    highlights: str,
+    watch: Sequence[str],
+    facts: Mapping[str, Any],
+    vendors_troubled: Sequence[str] = (),
+) -> str:
     def section(title: str, rows: Sequence[str]) -> list[str]:
         return [title, *(f"  {r}" for r in rows or ["(none)"])]
 
@@ -606,6 +629,7 @@ def _render(today: date, highlights: str, watch: Sequence[str], facts: Mapping[s
         [f"{u['code']}: {', '.join(u['reasons'])}" for u in facts["at_risk_units"]],
     )
     lines += section("Completed yesterday", facts["completed_yesterday"])
+    lines += [_vendor_line(facts.get("vendors_late_or_blocked", 0), vendors_troubled), ""]
     lines += section(
         "Decisions pending",
         [

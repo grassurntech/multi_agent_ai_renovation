@@ -78,6 +78,38 @@
     <p class="trk-meta">{{ t.trade }} · {{ t.room }} · planned {{ t.planned }}</p>
     <p class="trk-meta">{{ t.remaining }} of {{ t.hours }} hours left{% if t.done_on %} · done {{ t.done_on }}{% endif %}{% if t.blocked_since %} · blocked since {{ t.blocked_since }}{% endif %}{% if t.rework %} · <span class="tag warn">rework</span>{% endif %}</p>
     <p class="trk-meta">{{ task_vendors[t.id] }}</p>
+    {% if first_by_task[t.id] %}
+    <div class="trk-order">
+      <p class="trk-meta">Must finish first:</p>
+      <ul>
+        {% for link_id, name in first_by_task[t.id] %}
+        <li>{{ name }}
+          {% if can_order %}
+          <form class="trk-inline-form" method="post" action="/units/{{ unit.id }}/links/{{ link_id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-ghost btn-sm" type="submit" aria-label="Stop {{ t.description }} waiting for {{ name }}">Remove</button>
+          </form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if can_order and first_by_task[t.id]|length < max_predecessors %}
+    <form class="trk-form" method="post" action="/units/{{ unit.id }}/tasks/{{ t.id }}/links">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="ord-{{ t.id }}">This must wait for</label>
+        <select id="ord-{{ t.id }}" name="before_task_id" required>
+          <option value="">Choose a task</option>
+          {% for other_id, name in link_choices if other_id != t.id and other_id not in waiting_for[t.id] %}
+          <option value="{{ other_id }}">{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="submit" aria-label="Save the order for {{ t.description }}">Save order</button>
+    </form>
+    {% endif %}
     {% if t.id in free_task_ids and vendor_choices %}
     <label class="trk-pick"><input type="checkbox" name="task_id" value="{{ t.id }}" form="commission-form"> Give to a vendor<span class="visually-hidden">: {{ t.description }}</span></label>
     {% endif %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ vendor.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('vendors.css') }}">{% endblock %}
+{% block content %}
+<p class="eyebrow">Vendor</p>
+<h1>{{ vendor.name }}{% if not vendor.active %} <span class="tag warn">Deactivated</span>{% endif %}</h1>
+<p class="muted">{{ vendor.trades }}</p>
+<p>
+  {% if vendor.contact_name %}{{ vendor.contact_name }}{% endif %}
+  {% if vendor.phone %} · {{ vendor.phone }}{% endif %}
+  {% if vendor.email %} · {{ vendor.email }}{% endif %}
+</p>
+{% if vendor.note %}<p class="muted">{{ vendor.note }}</p>{% endif %}
+<p><a href="/vendors/summary">Back to all vendors</a></p>
+
+{% for unit in units %}
+<section class="card vendor-unit" aria-labelledby="u-{{ unit.id }}">
+  <h2 id="u-{{ unit.id }}"><a href="/units/{{ unit.id }}">{{ unit.code }}</a> <span class="muted">{{ unit.label }}</span></h2>
+  {% for c in unit.commissions %}
+  <article class="vendor-commission">
+    <p><span class="tag{% if c.status == 'committed' %} teal{% elif c.status == 'pending' %} warn{% endif %}">{{ c.status }}</span>
+      Quote {{ c.quote }} · plan {{ c.plan }}{% if c.invoiced %} · invoiced {{ c.invoiced }}{% endif %}{% if c.over %} <span class="tag danger">{{ c.over }} over quote</span>{% endif %}</p>
+    <ul>
+      {% for t in c.tasks %}
+      <li>{{ t.description }} · {{ t.status }}, planned finish {{ t.planned_finish }}{% if t.late %} <span class="tag danger">late</span>{% endif %}{% if t.blocked %} <span class="tag warn">blocked</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </article>
+  {% endfor %}
+</section>
+{% else %}
+<p class="muted">Nothing has been given to this vendor yet.</p>
+{% endfor %}
+{% endblock %}

@@ -52,6 +52,7 @@ from reno_agents.services.daily import projected_finish
 from reno_agents.services.overview import Milestone as OverviewMilestone
 from reno_agents.services.overview import Overview, unit_overview
 from reno_agents.services.qa_review import barred_reviewers
+from reno_agents.services.task_links import unit_links
 from reno_agents.timeutil import local_today
 
 PHASES: tuple[tuple[str, str], ...] = (
@@ -509,6 +510,7 @@ def roadmap_section(s: Session, unit: Unit, settings: Settings, **_: Any) -> dic
                 max(today, unit.approved_on or today),
                 WorkCalendar(settings.workdays, settings.holidays),
                 settings.hours_per_day,
+                unit_links(s, unit.id),
             )
             projected = plan.tasks
         except ValueError:
@@ -872,9 +874,19 @@ def _commission_text(detail: Any) -> str | None:
     return text if len(text) <= DETAIL_MAX else text[: DETAIL_MAX - 1] + "…"
 
 
+def _link_text(action: str, detail: Any) -> str | None:
+    """``Paint walls must finish before Lay floor``: the work, never task ids."""
+    if not isinstance(detail, dict) or "before" not in detail or "after" not in detail:
+        return detail_text(detail)
+    verb = "no longer has to" if action == "task_link_removed" else "must"
+    return " ".join(f"{detail['before']} {verb} finish before {detail['after']}".split())
+
+
 def _activity_text(action: str, detail: Any, names: Mapping[str, str]) -> str | None:
     if action == PEOPLE_CHANGED:
         return _people_text(detail, names)
+    if action.startswith("task_link_"):
+        return _link_text(action, detail)
     if action.startswith("commission_"):
         return _commission_text(detail)
     return detail_text(detail)

@@ -13,6 +13,7 @@ _TBD_
 | Job handler raises | Worker catches it | Handler writes roll back; retried with backoff `60·2^(n-1)` s up to `job_max_attempts`, then `failed` with the error stored (truncated) |
 | Unit over a cost limit | `RunTooLarge` before media is read or a model called | Web request: 422. Job: failed at once, not retried |
 | Two people act at once | SQLite write lock at transaction start; row locks on PostgreSQL | One wins; the other gets 409 "reload" |
+| Two tabs give one task to two vendors | The unit is locked, then the task is checked | One commission; the other answers 409 "Task already has a vendor" |
 | A plan page that is behind saves or submits | `choices_seen` no longer matches the stored lines | 409 "reload", nothing written; a submit that matches what is stored goes through |
 | Submit pressed while a plan save is unanswered | `plan.js` sees the request in flight | Held until it answers, at most 15 s, then sent; the server still checks it |
 | A plan save never reaches the server, or the page is left mid-save | — | Not reported: the page can still say "Choices saved" (TD-030) |

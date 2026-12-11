@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Vendors across units{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('vendors.css') }}">{% endblock %}
+{% block content %}
+<p class="eyebrow">Vendors</p>
+<h1>Vendors across units</h1>
+<p class="muted">As of {{ today }}. A task is late when it isn't done and its planned finish has passed. <a href="/vendors">Back to the vendor list</a></p>
+{% if rows %}
+<div class="table-wrap">
+  <table class="data-table stack-table">
+    <thead>
+      <tr>
+        <th scope="col">Vendor</th>
+        <th scope="col" class="num">Units open</th>
+        <th scope="col" class="num">Open tasks</th>
+        <th scope="col" class="num">Late</th>
+        <th scope="col" class="num">Blocked</th>
+        <th scope="col" class="num">Committed</th>
+        <th scope="col" class="num">Invoiced</th>
+        <th scope="col" class="num">Over quote</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td data-label="Vendor"><a href="/vendors/{{ r.id }}/summary">{{ r.name }}</a></td>
+        <td data-label="Units open" class="num">{{ r.units_open }}</td>
+        <td data-label="Open tasks" class="num">{{ r.open_tasks }}</td>
+        <td data-label="Late" class="num">{{ r.late_tasks }}{% if r.late_tasks %} <span class="tag danger">late</span>{% endif %}</td>
+        <td data-label="Blocked" class="num">{{ r.blocked_tasks }}{% if r.blocked_tasks %} <span class="tag warn">blocked</span>{% endif %}</td>
+        <td data-label="Committed" class="num">{{ r.committed }}</td>
+        <td data-label="Invoiced" class="num">{{ r.invoiced }}</td>
+        <td data-label="Over quote" class="num">{{ r.over_quote }}{% if r.has_over %} <span class="tag danger">over</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="muted">No vendors yet.</p>
+{% endif %}
+{% endblock %}

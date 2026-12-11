@@ -89,6 +89,7 @@ class World:
             # CSRF is checked before anything is looked up, so these need not exist.
             "vendor_id": "00000000-0000-0000-0000-000000000000",
             "commission_id": "00000000-0000-0000-0000-000000000000",
+            "link_id": "00000000-0000-0000-0000-000000000000",
         }  # fmt: skip
         return template.format(**values)
 

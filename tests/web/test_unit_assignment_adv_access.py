@@ -28,7 +28,16 @@ from tracking_support import in_progress_unit, pin_tracking_today
 
 from reno_agents.config import Settings
 from reno_agents.db.base import Base
-from reno_agents.db.models import Approval, Commission, Job, PurchaseOrder, Unit, User, Vendor
+from reno_agents.db.models import (
+    Approval,
+    Commission,
+    Job,
+    PurchaseOrder,
+    TaskLink,
+    Unit,
+    User,
+    Vendor,
+)
 from reno_agents.domain.enums import Tier
 from reno_agents.services.coordination import ChangeLine, submit_change_request
 
@@ -142,6 +151,7 @@ def _world(factory: Factory, app: FastAPI, owner: User, code: str) -> dict[str, 
     video_id = add_media(factory, store, qa.unit_id, kind="video")
     frame_id = add_frame(factory, store, video_id, qa.unit_id)
     task_id = add_task(factory, qa.unit_id, qa.lines["paint"])
+    other_task_id = add_task(factory, qa.unit_id, qa.lines["paint"])
     with factory() as s:
         approval = Approval(unit_id=qa.unit_id, kind="scope", total=Decimal("1"),
                             decision="approved", decided_by=owner.id)  # fmt: skip
@@ -151,9 +161,10 @@ def _world(factory: Factory, app: FastAPI, owner: User, code: str) -> dict[str, 
         s.flush()
         commission = Commission(unit_id=qa.unit_id, vendor_id=vendor.id, quote=Decimal("1"),
                                 plan_cost=Decimal("1"), status="committed")  # fmt: skip
-        s.add(commission)
+        link = TaskLink(unit_id=qa.unit_id, before_task_id=other_task_id, after_task_id=task_id)
+        s.add_all([commission, link])
         s.commit()
-        job_id, approval_id, commission_id = job.id, approval.id, commission.id
+        job_id, approval_id, commission_id, link_id = job.id, approval.id, commission.id, link.id
     return {
         "unit_id": qa.unit_id,
         "media_id": media_id,
@@ -167,6 +178,7 @@ def _world(factory: Factory, app: FastAPI, owner: User, code: str) -> dict[str, 
         "job_id": job_id,
         "approval_id": approval_id,
         "commission_id": commission_id,
+        "link_id": link_id,
         "section": "budget",
     }
 
@@ -285,7 +297,7 @@ def test_another_units_sub_ids_under_my_own_unit_change_nothing(
     mixed = {**theirs, "unit_id": mine}
     ghost = {k: (v if k in ("section", "unit_id") else "0" * 36) for k, v in mixed.items()}
     sub = ("{media_id}", "{issue_id}", "{line_id}", "{task_id}", "{po_id}", "{report_id}",
-           "{commission_id}")  # fmt: skip
+           "{commission_id}", "{link_id}")  # fmt: skip
     bad = []
     for method, template in _unit_routes(app):
         if not any(part in template for part in sub):

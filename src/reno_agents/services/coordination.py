@@ -32,6 +32,7 @@ from reno_agents.calc.costing import (
 )
 from reno_agents.calc.money import to_money
 from reno_agents.calc.schedule import (
+    ScheduleLoop,
     ScheduleTask,
     WorkCalendar,
     build_schedule,
@@ -79,6 +80,7 @@ from reno_agents.services.planning import (
     unit_mismatch,
     with_flag,
 )
+from reno_agents.services.task_links import unit_links
 from reno_agents.services.units import apply_event
 
 TASK_STATUSES = frozenset({"not_started", "in_progress", "done", "blocked"})
@@ -242,6 +244,7 @@ def check_schedule(
     ref: Reference,
     skus: Mapping[str, str] | None = None,
     keep: Sequence[Task] = (),
+    links: Sequence[tuple[str, str]] = (),
 ) -> None:
     """Raise ``ValueError`` now if ``lines`` could not be scheduled from ``start``. Writes nothing.
 
@@ -258,16 +261,31 @@ def check_schedule(
         trade, hours, ready = _task_plan(line, item, start, ref)
         planned.append(ScheduleTask(f"new-line-{n}", trade, hours, ready))
     if planned:
-        build_schedule(
-            planned,
-            start,
-            WorkCalendar(settings.workdays, settings.holidays),
-            settings.hours_per_day,
-        )
+        try:
+            build_schedule(
+                planned,
+                start,
+                WorkCalendar(settings.workdays, settings.holidays),
+                settings.hours_per_day,
+                links,
+            )
+        except ScheduleLoop:
+            # Names would be ids or placeholders here; the cause is what the person can act on.
+            raise ValueError(
+                "This change can't be scheduled: with the new work added, a task-order link on "
+                "the progress page would make tasks wait for each other. Remove or change that "
+                "link first."
+            ) from None
 
 
-def _schedule(tasks: Sequence[Task], start: date, settings: Settings) -> date:
-    """Plan ``tasks`` from ``start`` (remaining hours, materials dates). Returns the finish."""
+def _schedule(
+    tasks: Sequence[Task],
+    start: date,
+    settings: Settings,
+    links: Sequence[tuple[str, str]] = (),
+) -> date:
+    """Plan ``tasks`` from ``start`` (remaining hours, materials dates), following the unit's
+    ``links``. Returns the finish."""
     if not tasks:
         return start
     schedule = build_schedule(
@@ -275,6 +293,7 @@ def _schedule(tasks: Sequence[Task], start: date, settings: Settings) -> date:
         start,
         WorkCalendar(settings.workdays, settings.holidays),
         settings.hours_per_day,
+        links,
     )
     for task in tasks:
         task.planned_start, task.planned_finish = schedule.tasks[task.id]
@@ -831,7 +850,12 @@ def submit_change_request(
         raise ValueError(f"new total {new_total} is too large to store")
     needs_am = _change_needs_am(unit, original, new_total, settings)
     check_schedule(
-        priced, start=today, settings=settings, ref=ref, keep=_unfinished_tasks(s, unit_id)
+        priced,
+        start=today,
+        settings=settings,
+        ref=ref,
+        keep=_unfinished_tasks(s, unit_id),
+        links=unit_links(s, unit_id),
     )
 
     approval = Approval(
@@ -890,6 +914,7 @@ def decide_change_request(
             settings=settings,
             ref=ref,
             keep=_unfinished_tasks(s, approval.unit_id),
+            links=unit_links(s, approval.unit_id),
         )
     approval.decision = "approved" if approve else "rejected"
     approval.decided_by = approver_id
@@ -920,7 +945,12 @@ def apply_change_request(
     items = _known_items(ref)
     _add_line_tasks(s, approval.unit_id, lines, items, approved_on=approved_on, ref=ref)
     s.flush()
-    finish = _schedule(_unfinished_tasks(s, approval.unit_id), approved_on, settings)
+    finish = _schedule(
+        _unfinished_tasks(s, approval.unit_id),
+        approved_on,
+        settings,
+        unit_links(s, approval.unit_id),
+    )
     latest = baselines[-1]
     baseline = Baseline(
         unit_id=approval.unit_id,

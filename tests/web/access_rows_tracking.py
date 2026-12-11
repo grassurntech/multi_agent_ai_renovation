@@ -9,6 +9,7 @@ them.
 
 from collections.abc import Callable, Mapping
 from datetime import date
+from decimal import Decimal
 
 from access_matrix import Row, World
 from plan_support import PlannedUnit, add_plan_lines, sample_settings, start_work
@@ -18,7 +19,7 @@ from tracking_support import (
     submit_through_service,
 )
 
-from reno_agents.db.models import Task, Unit, User
+from reno_agents.db.models import Task, TaskLink, Unit, User
 from reno_agents.domain.enums import Event
 from reno_agents.services.units import apply_event
 from reno_agents.services.users import create_user
@@ -103,6 +104,44 @@ def _no_po(world: World, user: User | None) -> Mapping[str, str]:
     return {"unit_id": world.unit_id}
 
 
+def _linked(*, with_link: bool) -> Callable[[World, User | None], Mapping[str, str]]:
+    """In progress, with two more tasks of fixed ids (and, if asked, a link between them)."""
+
+    def params(world: World, user: User | None) -> Mapping[str, str]:
+        _in_progress(world)
+        with world.factory() as s:
+            unit = s.get(Unit, world.unit_id)
+            assert unit is not None
+            line_id = s.query(Task.scope_line_id).filter(Task.unit_id == unit.id).first()
+            assert line_id is not None
+            for task_id in ("ln-before", "ln-after"):
+                s.add(
+                    Task(
+                        id=task_id,
+                        unit_id=unit.id,
+                        scope_line_id=line_id[0],
+                        trade="clean",
+                        hours=Decimal("1"),
+                        remaining_hours=Decimal("1"),
+                        planned_start=date(2026, 12, 1),
+                        planned_finish=date(2026, 12, 1),
+                    )
+                )
+            s.flush()
+            values = {"unit_id": unit.id, "task_id": "ln-after"}
+            if with_link:
+                link = TaskLink(
+                    unit_id=unit.id, before_task_id="ln-before", after_task_id="ln-after"
+                )
+                s.add(link)
+                s.flush()
+                values["link_id"] = link.id
+            s.commit()
+        return values
+
+    return params
+
+
 ROWS: list[Row] = [
     Row("GET", "/units/{unit_id}/tracking", READERS, ok=frozenset({200}), params=_unit),
     Row(
@@ -172,5 +211,20 @@ ROWS: list[Row] = [
             "labor_rate": "0",
         },
         params=_unit,
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/tasks/{task_id}/links",
+        PM,
+        ok=SEE_OTHER,
+        data={"before_task_id": "ln-before"},
+        params=_linked(with_link=False),
+    ),
+    Row(
+        "POST",
+        "/units/{unit_id}/links/{link_id}/delete",
+        PM,
+        ok=SEE_OTHER,
+        params=_linked(with_link=True),
     ),
 ]

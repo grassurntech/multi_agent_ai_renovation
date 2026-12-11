@@ -1,10 +1,13 @@
 """The vendor list: ``GET /vendors`` and the POSTs that change it.
 
 PMs and admins add and edit vendors; only an admin deactivates one. The rules and the field
-limits are ``services.vendors``'s; a value it can't take is a 422 with its reason.
+limits are ``services.vendors``'s; a value it can't take is a 422 with its reason. Admins also
+get what each vendor has open, late and invoiced across units (``/vendors/summary``) and one
+vendor's work unit by unit (``/vendors/{id}/summary``).
 """
 
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from sqlalchemy import select
@@ -12,7 +15,9 @@ from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
 from reno_agents.calc.schedule import TRADE_ORDER
-from reno_agents.db.models import User, Vendor
+from reno_agents.db.models import Task, Unit, User, Vendor
+from reno_agents.services.commissions import invoiced, over_quote, tasks_of
+from reno_agents.services.vendor_summary import vendor_commissions, vendor_summary
 from reno_agents.services.vendors import (
     CONTACT_MAX,
     EMAIL_MAX,
@@ -24,9 +29,10 @@ from reno_agents.services.vendors import (
     edit_vendor,
     set_vendor_active,
 )
+from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, has_role, require_roles
 from reno_agents.web.templating import render
-from reno_agents.web.unit_view import label
+from reno_agents.web.unit_view import date_text, label, money
 
 router = APIRouter()
 
@@ -140,3 +146,89 @@ def vendor_active(
         raise ValueError("Say whether the vendor should be active")
     set_vendor_active(s, vendor_id, active == "1", actor_id=user.id)
     return _done("activated" if active == "1" else "deactivated")
+
+
+# --- across units (admin) ------------------------------------------------------------------------
+
+
+@router.get("/vendors/summary")
+def summary(
+    request: Request,
+    user: User = Depends(require_roles("admin")),
+    s: Session = DB,
+) -> Response:
+    today = local_today(request.app.state.settings)
+    rows = [
+        {
+            "id": r.vendor_id,
+            "name": r.name,
+            "units_open": r.units_open,
+            "open_tasks": r.open_tasks,
+            "late_tasks": r.late_tasks,
+            "blocked_tasks": r.blocked_tasks,
+            "committed": money(r.committed),
+            "invoiced": money(r.invoiced),
+            "over_quote": money(r.over_quote),
+            "has_over": r.over_quote > 0,
+        }
+        for r in vendor_summary(s, today=today)
+    ]
+    return render(request, "vendors/summary.html", {"rows": rows, "today": today.isoformat()})
+
+
+@router.get("/vendors/{vendor_id}/summary")
+def vendor_page(
+    request: Request,
+    vendor_id: str,
+    user: User = Depends(require_roles("admin")),
+    s: Session = DB,
+) -> Response:
+    vendor = s.get(Vendor, vendor_id)
+    if vendor is None:
+        raise LookupError("no such vendor")
+    today = local_today(request.app.state.settings)
+    units: dict[str, dict[str, Any]] = {}
+    for commission in vendor_commissions(s, vendor.id):
+        unit = s.get_one(Unit, commission.unit_id)
+        group = units.setdefault(
+            unit.id, {"id": unit.id, "code": unit.code, "label": unit.label, "commissions": []}
+        )
+        spent, over = invoiced(s, commission.id), over_quote(s, commission)
+        group["commissions"].append(
+            {
+                "status": commission.status,
+                "quote": money(commission.quote),
+                "plan": money(commission.plan_cost),
+                "invoiced": money(spent) if spent else None,
+                "over": money(over) if over is not None else None,
+                "tasks": [_task_row(s, task, today) for task in tasks_of(s, commission.id)],
+            }
+        )
+    context = {
+        "vendor": {
+            "name": vendor.name,
+            "active": vendor.active,
+            "trades": ", ".join(label(t) for t in vendor.trades),
+            "contact_name": vendor.contact_name,
+            "phone": vendor.phone,
+            "email": vendor.email,
+            "note": vendor.note,
+        },
+        "units": list(units.values()),
+    }
+    return render(request, "vendors/vendor.html", context)
+
+
+def _task_row(s: Session, task: Task, today: Any) -> dict[str, Any]:
+    from reno_agents.db.models import ScopeLine
+
+    line = s.get(ScopeLine, task.scope_line_id)
+    done = task.status == "done"
+    return {
+        "description": (line.description if line else "(line removed)")
+        + (" (rework)" if task.rework else ""),
+        "status": label(task.status),
+        "planned_finish": date_text(task.planned_finish),
+        "late": not done and task.planned_finish < today,
+        "blocked": task.status == "blocked",
+    }

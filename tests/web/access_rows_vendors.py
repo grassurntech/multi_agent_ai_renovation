@@ -82,6 +82,8 @@ _BASE = "/units/{unit_id}/commissions"
 
 ROWS: list[Row] = [
     Row("GET", "/vendors", EDITORS, ok=frozenset({200})),
+    Row("GET", "/vendors/summary", ADMIN, ok=frozenset({200})),
+    Row("GET", "/vendors/{vendor_id}/summary", ADMIN, ok=frozenset({200}), params=_vendor),
     Row("POST", "/vendors", EDITORS, ok=SEE_OTHER, data=VENDOR_FORM),
     Row("POST", "/vendors/{vendor_id}", EDITORS, ok=SEE_OTHER, data=VENDOR_FORM, params=_vendor),
     Row(

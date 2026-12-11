@@ -404,7 +404,7 @@ Rules:
       committed.
   - `CommissionTask`: `commission_id` and `task_id`, together the primary key.
   - `CostEntry.commission_id`: nullable.
-- [ ] Steps 1–5 as in Task 1:
+- [x] Steps 1–5 as in Task 1:
   - test `test_0009_tables_and_unique_vendor_name_key`, then its downgrade test;
   - implement;
   - regenerate the schema;
@@ -435,15 +435,15 @@ def active_vendors(s) -> list[Vendor]
 - The email is optional, and must contain one `@` when given.
 - A duplicate `name_key` gives `ValueError("A vendor with this name already exists")`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_pm_adds_vendor`;
   - `test_duplicate_name_any_case_refused`;
   - `test_unknown_trade_refused`;
   - `test_only_admin_deactivates`;
   - `test_inactive_vendor_not_in_active_list`.
   - Use `example.com` emails.
-- [ ] **Steps 2–4:** run, implement, run.
-- [ ] **Step 5: Commit** "feat: a company vendor list".
+- [x] **Steps 2–4:** run, implement, run.
+- [x] **Step 5: Commit** "feat: a company vendor list".
 
 ### Task 9: `services/commissions.py`
 
@@ -509,7 +509,7 @@ Rules:
   `s.get(Unit, unit_id, with_for_update=True, populate_existing=True)`. Services don't import
   `web`.
 
-- [ ] **Step 1: Write the failing tests** with exact numbers. Use install-only lines with labor
+- [x] **Step 1: Write the failing tests** with exact numbers. Use install-only lines with labor
   1200 and 800, and one supply-and-install line with materials 2000.
   - `test_quote_at_plan_commits` (2000 for the two install-only tasks).
   - `test_quote_over_plan_goes_to_am` (2100: pending, approval total 2100, original 2000).
@@ -523,8 +523,8 @@ Rules:
     cancelled: plan 700).
   - `test_pm_cannot_decide_own` and `test_work_complete_blocked_while_quote_pending`.
   - `test_shares_split_by_plan_cost_with_remainder_last`.
-- [ ] **Steps 2–4:** run, implement, run.
-- [ ] **Step 5: Commit** "feat: commission tasks to vendors; asset manager approves quotes over
+- [x] **Steps 2–4:** run, implement, run.
+- [x] **Step 5: Commit** "feat: commission tasks to vendors; asset manager approves quotes over
   plan".
 
 ### Task 10: Invoices against commissions, and the money
@@ -559,14 +559,14 @@ Rules:
   - Then take `max(that, commission-linked invoices on the line)`.
   - Then apply the existing rule: actual if done, else `max(actual, planned)`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_invoice_split_by_share_and_kind`;
   - `test_over_quote_flag`;
   - `test_projected_uses_quote_share_not_plan` (plan labor 1200, quote 1500: projected +300);
   - `test_committed_is_pos_plus_commissions`;
   - `test_daily_overspend_uses_new_projection`.
-- [ ] **Steps 2–4:** run, implement, run `uv run pytest tests/services -q`.
-- [ ] **Step 5: Commit** "feat: vendor invoices and quotes in committed and projected spend".
+- [x] **Steps 2–4:** run, implement, run `uv run pytest tests/services -q`.
+- [x] **Step 5: Commit** "feat: vendor invoices and quotes in committed and projected spend".
 
 ### Task 11: Web, PR 2
 
@@ -599,7 +599,7 @@ Rules:
 - Task checkboxes sit in the task rows and use `form="commission-form"`, so they're outside a
   nested form.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_pm_commissions_two_tasks_from_tracking`;
   - `test_quote_formats` (Review Focus 3): "$2,400" is accepted as 2400.00; "2.400,00", "-5" and
     "1000000000000" each give a 422 naming the field;
@@ -607,15 +607,15 @@ Rules:
   - `test_am_sees_vendor_quote_in_inbox_and_approves`;
   - `test_leasing_and_inspector_cannot_open_vendors`;
   - access rows for every new route.
-- [ ] **Steps 2–4:** run, implement, run `uv run pytest tests/web -q`.
-- [ ] **Step 5: Commit** "feat: vendor pages, commissions on the tracking page, quotes in the
+- [x] **Steps 2–4:** run, implement, run `uv run pytest tests/web -q`.
+- [x] **Step 5: Commit** "feat: vendor pages, commissions on the tracking page, quotes in the
   inbox".
 
 ### Task 12: PR 2 checks
-- [ ] Run the full checks as in Task 6.
-- [ ] Browser walk: add a vendor; commission paint at plan; commission flooring over plan;
+- [x] Run the full checks as in Task 6.
+- [x] Browser walk: add a vendor; commission paint at plan; commission flooring over plan;
   approve it as the asset manager; record an invoice over the quote; check the overview figures.
-- [ ] Rule 2, ask before pushing, Rule 1 after the merge, as in Task 6.
+- [x] Rule 2, ask before pushing, Rule 1 after the merge, as in Task 6.
 
 ---
 

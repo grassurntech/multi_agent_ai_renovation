@@ -301,6 +301,21 @@ class CostEntry(Base):
     commission_id: Mapped[str | None] = _fk_opt("commissions.id")
 
 
+class TaskLink(Base):
+    """The PM's "must finish before": ``before_task_id`` finishes, then ``after_task_id`` starts
+    (migration 0010). Changed only through ``services.task_links``."""
+
+    __tablename__ = "task_links"
+    __table_args__ = (UniqueConstraint("before_task_id", "after_task_id"),)
+
+    id: Mapped[str] = _pk()
+    unit_id: Mapped[str] = _fk("units.id")
+    before_task_id: Mapped[str] = _fk("tasks.id")
+    after_task_id: Mapped[str] = _fk("tasks.id")
+    created_by: Mapped[str | None] = _fk_opt("users.id")
+    created_at: Mapped[datetime] = _now()
+
+
 class Vendor(Base):
     """A company-wide record of a contractor (migration 0009). Vendors never sign in: the
     contact details are a business contact."""
