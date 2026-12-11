@@ -94,7 +94,7 @@
   <div class="table-wrap">
     <table class="data-table stack-table">
       <thead>
-        <tr><th scope="col">Code</th><th scope="col">Label</th><th scope="col">Stage</th><th scope="col">PM</th><th scope="col">Risks</th></tr>
+        <tr><th scope="col">Code</th><th scope="col">Label</th><th scope="col">Stage</th><th scope="col">PM</th><th scope="col">Status</th><th scope="col">Risks</th></tr>
       </thead>
       <tbody>
         {% for row in rows %}
@@ -103,6 +103,7 @@
           <td data-label="Label">{{ row.label }}</td>
           <td data-label="Stage"><span class="badge stage-{{ row.stage }}">{{ row.stage_label }}</span>{% if row.needs_people %} <span class="tag warn">Needs people</span>{% endif %}</td>
           <td data-label="PM">{{ row.pm_name or "—" }}</td>
+          <td data-label="Status">{% if row.chips %}<span class="status-chips">{% for name, status in row.chips %}<span class="status-chip status-{{ status.level }}">{{ name }}: {{ status.word }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
           <td data-label="Risks">{% for risk in row.risks %}<span class="tag warn">{{ risk }}</span> {% else %}—{% endfor %}</td>
         </tr>
         {% endfor %}

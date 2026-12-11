@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from reno_agents.calc.schedule import TRADE_ORDER, ScheduleTask, WorkCalendar, build_schedule
+from reno_agents.calc.status import Level, Reason, Status
 from reno_agents.config import Settings
 from reno_agents.db.models import (
     Activity,
@@ -41,12 +42,15 @@ from reno_agents.db.models import (
     Unit,
     User,
 )
+from reno_agents.domain.enums import Stage
 from reno_agents.jobs.queue import UNFINISHED
 from reno_agents.media.intake import ROOMS
-from reno_agents.services.access import ADMIN, holds, is_pm
+from reno_agents.services.access import ADMIN, LEASING, holds, is_pm
 from reno_agents.services.activity import PEOPLE_CHANGED
 from reno_agents.services.assignment import SLOTS, Slot
 from reno_agents.services.daily import unit_projection
+from reno_agents.services.overview import Milestone as OverviewMilestone
+from reno_agents.services.overview import Overview, unit_overview
 from reno_agents.services.qa_review import barred_reviewers
 from reno_agents.timeutil import local_today
 
@@ -632,6 +636,174 @@ def latest_baseline(s: Session, unit_id: str) -> Baseline | None:
     return max(rows, key=lambda b: b.version, default=None)
 
 
+# --- overview -------------------------------------------------------------------------------------
+
+_LEVEL_WORDS = {
+    Level.NOT_STARTED: "Not started",
+    Level.ON_TRACK: "On track",
+    Level.AT_RISK: "At risk",
+    Level.LATE: "Late",
+}
+
+
+@dataclass(frozen=True)
+class StatusLabel:
+    level: str  # for the CSS class ``status-<level>``
+    word: str  # the same thing in words: severity is never colour alone
+
+
+def status_label(status: Status, *, budget: bool = False) -> StatusLabel:
+    """How a status reads. A budget past its threshold is "Over", not "Late"."""
+    word = "Over" if budget and status.level is Level.LATE else _LEVEL_WORDS[status.level]
+    return StatusLabel(status.level.value.replace("_", "-"), word)
+
+
+@dataclass(frozen=True)
+class StatusCard:
+    key: str  # unit, timeline or budget
+    title: str
+    level: str
+    label: str
+    reasons: tuple[Reason, ...]
+    lines: list[str] = field(default_factory=list)
+    figures: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class OverviewDate:
+    name: str
+    value: str
+    set_here: bool  # not set, and this viewer can set it
+
+
+@dataclass(frozen=True)
+class MilestoneView:
+    name: str
+    actual: str | None
+    planned: str | None
+    difference: str | None  # how early or late a done milestone was
+    done: bool
+    is_next: bool
+
+
+def overview_section(
+    s: Session, unit: Unit, settings: Settings, viewer: User | None = None, **_: Any
+) -> dict[str, Any]:
+    ov = unit_overview(s, unit, today=local_today(settings), settings=settings)
+    stage = Stage(unit.stage)
+    pm = viewer is not None and is_pm(unit, viewer)
+    leasing = viewer is not None and (holds(viewer, ADMIN) or holds(viewer, LEASING))
+    can_ready_by = pm and stage is not Stage.READY_TO_LEASE
+    can_move_in = pm or (leasing and stage is Stage.READY_TO_LEASE)
+
+    def shown_date(name: str, value: date | None, editable: bool) -> OverviewDate:
+        return OverviewDate(
+            name, value.isoformat() if value else "Not set", editable and value is None
+        )
+
+    dates = [
+        shown_date("Ready-to-lease", ov.ready_by, can_ready_by),
+        shown_date("Move-in", ov.move_in_on, can_move_in),
+    ]
+    if ov.leased_on is not None:
+        dates.append(OverviewDate("Leased", ov.leased_on.isoformat(), False))
+    return {
+        "ov": {
+            "dates": dates,
+            "cards": [
+                _unit_card(ov, unit),
+                _timeline_card(ov, stage),
+                _budget_card(ov),
+            ],
+            "milestones": [_milestone_view(m, ov) for m in ov.milestones],
+            "can_set_ready_by": can_ready_by,
+            "can_set_move_in": can_move_in,
+            "ready_by_value": ov.ready_by.isoformat() if ov.ready_by else "",
+            "move_in_value": ov.move_in_on.isoformat() if ov.move_in_on else "",
+        }
+    }
+
+
+def _card(
+    key: str,
+    title: str,
+    status: Status,
+    lines: list[str] | None = None,
+    figures: list[tuple[str, str]] | None = None,
+) -> StatusCard:
+    shown = status_label(status, budget=key == "budget")
+    return StatusCard(
+        key, title, shown.level, shown.word, status.reasons, lines or [], figures or []
+    )
+
+
+def _unit_card(ov: Overview, unit: Unit) -> StatusCard:
+    lines = [stage_title(unit.stage)]
+    if ov.tasks_total:
+        lines.append(f"{ov.tasks_done} of {ov.tasks_total} tasks done")
+    upcoming = next((m.name for m in ov.milestones if m.is_next), None)
+    if upcoming:
+        lines.append(f"Next: {upcoming}")
+    return _card("unit", "Unit", ov.unit, lines)
+
+
+def _timeline_card(ov: Overview, stage: Stage) -> StatusCard:
+    lines = []
+    if ov.planned_finish is not None:
+        lines.append(f"Planned finish {ov.planned_finish.isoformat()}")
+    if ov.finish_unavailable:
+        lines.append("Finish can't be worked out")
+    elif ov.projected_finish is not None:
+        if stage is Stage.APPROVED:
+            word = "Estimated finish"
+        elif stage is Stage.IN_PROGRESS:
+            word = "Projected finish"
+        else:
+            word = "Finished"
+        lines.append(f"{word} {ov.projected_finish.isoformat()}")
+    return _card("timeline", "Timeline", ov.timeline, lines)
+
+
+def _budget_card(ov: Overview) -> StatusCard:
+    facts = ov.money
+    figures = []
+    if facts.budget is not None:
+        figures.append(("Budget", money(facts.budget)))
+    if facts.approved is None:
+        if facts.plan_total is not None:
+            figures.append(("Plan total", money(facts.plan_total)))
+    else:
+        figures += [
+            ("Approved", money(facts.approved)),
+            (facts.committed_label, money(facts.committed)),
+            ("Invoiced", money(facts.invoiced)),
+            ("Balance", money(facts.balance)),
+        ]
+    return _card("budget", "Budget", ov.budget, figures=figures)
+
+
+def _milestone_view(m: OverviewMilestone, ov: Overview) -> MilestoneView:
+    planned = f"Planned {m.planned.isoformat()}" if m.planned else None
+    difference = None
+    if m.actual and m.planned:
+        days = (m.actual - m.planned).days
+        if days == 0:
+            difference = "On time"
+        else:
+            count = "1 day" if abs(days) == 1 else f"{abs(days)} days"
+            difference = f"{count} {'late' if days > 0 else 'early'}"
+    elif m.name == "Work complete" and not m.actual and ov.projected_finish:
+        planned = f"{planned}, projected {ov.projected_finish.isoformat()}" if planned else None
+    return MilestoneView(
+        m.name,
+        m.actual.isoformat() if m.actual else None,
+        planned,
+        difference,
+        m.actual is not None,
+        m.is_next,
+    )
+
+
 # --- timeline -------------------------------------------------------------------------------------
 
 
@@ -801,6 +973,7 @@ class Section:
 
 # The page lists these in this order; ``GET /units/{id}/_{name}`` serves one of them.
 SECTIONS: tuple[Section, ...] = (
+    Section("overview", "Overview", overview_section),
     Section("media", "Photos and video", media_section),
     Section("issues", "Issues", issues_section),
     Section("plan", "Plan tiers", plan_section),

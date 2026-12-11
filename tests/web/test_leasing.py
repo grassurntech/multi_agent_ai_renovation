@@ -40,10 +40,10 @@ def test_field_and_qa_roles_cannot(client: TestClient, login_as: LoginAs, role: 
     assert client.get("/leasing").status_code == 403
 
 
-def test_leasing_is_read_only_and_escapes_text(
+def test_leasing_only_marks_leased_and_escapes_text(
     client: TestClient, login_as: LoginAs, factory: sessionmaker[Session]
 ) -> None:
-    add_unit(
+    unit_id = add_unit(
         factory,
         "L-HOSTILE",
         stage="ready_to_lease",
@@ -55,9 +55,12 @@ def test_leasing_is_read_only_and_escapes_text(
     page = client.get("/leasing").text
     assert "<script>alert(1)</script>" not in page
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
-    # No action forms of its own: the only form on the page is the header's sign-out.
-    assert page.count("<form") == 1
-    assert 'action="/logout"' in page
+    # Besides the header's sign-out, the one thing leasing can do here is mark the unit leased
+    # (with its move-in date).
+    assert re.findall(r'<form[^>]* action="([^"]+)"', page) == [
+        "/logout",
+        f"/leasing/{unit_id}/leased",
+    ]
     assert "750" in page  # the facts a leasing agent needs
 
 

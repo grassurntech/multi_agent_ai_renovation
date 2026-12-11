@@ -212,9 +212,7 @@ def _milestones(
         Milestone("Scope approved", None, unit.approved_on),
         Milestone("Work started", start, first(Event.FIRST_PO_SIGNED)),
         # A failed QA sends the unit back to work, so the earlier finish no longer counts.
-        Milestone(
-            "Work complete", finish, unit.completed_on if stage in _WORK_COMPLETE else None
-        ),
+        Milestone("Work complete", finish, unit.completed_on if stage in _WORK_COMPLETE else None),
         Milestone(
             "Ready to lease",
             unit.ready_by,

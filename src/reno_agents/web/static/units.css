@@ -251,3 +251,79 @@
 @media (min-width: 1024px) {
   .lease-grid { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* ---- Overview (user testing batch 4) -------------------------------------------------- */
+
+.overview { margin-bottom: var(--space-4); }
+.overview-dates { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0 0 var(--space-3); }
+.overview-dates div { display: flex; gap: var(--space-2); }
+.overview-dates dt { color: var(--gray-600); }
+.overview-dates dd { margin: 0; font-weight: 600; }
+
+.status-grid { display: grid; grid-template-columns: 1fr; gap: var(--space-3); }
+.status-grid .card + .card { margin-top: 0; }
+.status-card { min-width: 0; }
+.status-card h3 { margin-bottom: var(--space-2); }
+.status-card p { margin: 0 0 var(--space-1); }
+.status-reasons { margin: 0 0 var(--space-2); padding-left: var(--space-4); }
+.status-figures { margin: var(--space-2) 0 0; }
+.status-figures div { display: flex; justify-content: space-between; gap: var(--space-3); }
+.status-figures dt { color: var(--gray-600); }
+.status-figures dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* Severity: always a word, with colour on top. */
+.status-level, .status-chip {
+  display: inline-block;
+  border-radius: var(--radius-tag);
+  font-weight: 600;
+  background: var(--gray-100);
+  color: var(--gray-700);
+}
+.status-card .status-level { padding: var(--space-1) var(--space-3); margin-bottom: var(--space-2); }
+.status-chip { padding: 0 var(--space-2); font-size: var(--text-small); white-space: nowrap; }
+.status-on-track { background: var(--ok-bg); color: var(--ok); }
+.status-at-risk { background: var(--warn-bg); color: var(--warn); }
+.status-late { background: var(--danger-bg); color: var(--danger); }
+.status-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; }
+
+.milestones {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+.milestone {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--gray-200);
+  font-size: var(--text-small);
+  min-width: 0;
+}
+.milestone.is-done { border-left-color: var(--teal-dark); }
+.milestone.is-next { border-left-color: var(--black); background: var(--gray-50); }
+.milestone-name { font-weight: 600; }
+.milestone-planned { color: var(--gray-600); }
+
+.dates-forms { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-3); }
+.date-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin: 0; }
+.date-form .field { margin: 0; }
+
+@media (min-width: 768px) {
+  .status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .milestones { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); }
+  .milestone { border-left: 0; border-top: 3px solid var(--gray-200); padding: var(--space-2) var(--space-1); }
+  .milestone.is-done { border-top-color: var(--teal-dark); }
+  .milestone.is-next { border-top-color: var(--black); }
+}
+
+/* ---- Leasing: tabs and forms ---------------------------------------------------------- */
+
+.tabs { display: flex; gap: var(--space-2); margin-bottom: var(--space-4); }
+.tabs a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--space-4); border-bottom: 3px solid transparent; text-decoration: none; color: var(--black); }
+.tabs a[aria-current="page"] { border-bottom-color: var(--teal-dark); font-weight: 600; }
+.lease-form { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
+.lease-form .field { margin: 0; }
+.lease-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }

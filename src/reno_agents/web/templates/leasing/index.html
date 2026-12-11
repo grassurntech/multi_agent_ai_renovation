@@ -1,8 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Ready to lease{% endblock %}
+{% block title %}{{ "Leased" if tab == "leased" else "Ready to lease" }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('units.css') }}">{% endblock %}
 {% block content %}
-<h1>Ready to lease</h1>
+<h1>{{ "Leased" if tab == "leased" else "Ready to lease" }}</h1>
+{% if notice %}<p class="alert alert-ok" role="status">{{ notice }}</p>{% endif %}
+<nav class="tabs" aria-label="Leasing">
+  <a href="/leasing"{% if tab == "ready" %} aria-current="page"{% endif %}>Ready</a>
+  <a href="/leasing?tab=leased"{% if tab == "leased" %} aria-current="page"{% endif %}>Leased</a>
+</nav>
 {% if units %}
 <ul class="lease-grid">
   {% for u in units %}
@@ -14,6 +19,8 @@
       {% if u.bathrooms %}<div><dt>Bathrooms</dt><dd>{{ u.bathrooms }}</dd></div>{% endif %}
       {% if u.sq_ft %}<div><dt>Square feet</dt><dd>{{ u.sq_ft }}</dd></div>{% endif %}
       <div><dt>Completed</dt><dd>{{ u.completed_on }}</dd></div>
+      {% if u.leased_on %}<div><dt>Leased on</dt><dd>{{ u.leased_on }}</dd></div>{% endif %}
+      {% if u.move_in_on %}<div><dt>Move-in</dt><dd>{{ u.move_in_on }}</dd></div>{% endif %}
     </dl>
     {% if u.photos %}
     <ul class="thumbs">
@@ -22,11 +29,45 @@
       {% endfor %}
     </ul>
     {% endif %}
+    {% if can_lease %}
+    {% if tab == "ready" %}
+    <form method="post" action="/leasing/{{ u.id }}/leased" class="lease-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="back" value="leasing">
+      <div class="field">
+        <label for="leased-{{ u.id }}">Leased date</label>
+        <input id="leased-{{ u.id }}" type="date" name="leased_on" value="{{ today }}" max="{{ today }}">
+      </div>
+      <div class="field">
+        <label for="move-{{ u.id }}">Move-in date (optional)</label>
+        <input id="move-{{ u.id }}" type="date" name="move_in_on" value="{{ u.move_in_on or "" }}">
+      </div>
+      <div class="lease-actions">
+        <button class="btn btn-primary btn-sm" type="submit">Mark leased</button>
+        <button class="btn btn-ghost btn-sm" type="submit" formaction="/units/{{ u.id }}/move-in">Save move-in date only</button>
+      </div>
+    </form>
+    {% else %}
+    <form method="post" action="/units/{{ u.id }}/move-in" class="lease-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="back" value="leasing">
+      <div class="field">
+        <label for="move-{{ u.id }}">Move-in date</label>
+        <input id="move-{{ u.id }}" type="date" name="move_in_on" value="{{ u.move_in_on or "" }}">
+      </div>
+      <div class="lease-actions"><button class="btn btn-ghost btn-sm" type="submit">Save move-in date</button></div>
+    </form>
+    <form method="post" action="/leasing/{{ u.id }}/leased/undo" class="lease-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="lease-actions"><button class="btn btn-ghost btn-sm" type="submit">Undo leased</button></div>
+    </form>
+    {% endif %}
+    {% endif %}
   </li>
   {% endfor %}
 </ul>
 {% else %}
-<p class="muted">No units are ready to lease.</p>
+<p class="muted">{{ "No units are marked leased." if tab == "leased" else "No units are ready to lease." }}</p>
 {% endif %}
 {% include "units/_pager.html" %}
 {% endblock %}

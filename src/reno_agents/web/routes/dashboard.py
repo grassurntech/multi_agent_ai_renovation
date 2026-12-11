@@ -5,10 +5,12 @@ budget and the pending decisions come from the daily run's own figures
 (``daily.portfolio_facts``), computed over those units, so an admin's page and the morning email
 never disagree. The latest daily summary, a team-wide report, is read and shown for admins only,
 as escaped preformatted text. Units are filtered by stage, PM and at-risk, sorted in Python by
-code (TD-008) and paged 50 at a time. Admins can also filter for units that need people.
+code (TD-008) and paged 50 at a time. Admins can also filter for units that need people. From
+approval on, each row shows the unit page's three statuses.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -16,17 +18,20 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
-from reno_agents.db.models import DailySummary, User
+from reno_agents.calc.status import Status
+from reno_agents.config import Settings
+from reno_agents.db.models import DailySummary, Unit, User
 from reno_agents.domain.enums import Stage
 from reno_agents.services.access import visible_units
 from reno_agents.services.assignment import missing_people
 from reno_agents.services.daily import portfolio_facts
+from reno_agents.services.overview import unit_overview
 from reno_agents.services.planning import clean_text
 from reno_agents.timeutil import local_today
 from reno_agents.web.deps import DB, has_role, require_roles
 from reno_agents.web.paging import MAX_PAGE, make_pager, page_slice
 from reno_agents.web.templating import render
-from reno_agents.web.unit_view import money, stage_title, user_names
+from reno_agents.web.unit_view import StatusLabel, money, stage_title, status_label, user_names
 
 router = APIRouter()
 
@@ -34,6 +39,14 @@ router = APIRouter()
 # the leasing view. ``require_roles`` lists the roles that may open either page.
 UNIT_ROLES = ("field_inspector", "pm", "asset_manager", "qa_reviewer", "admin")
 UNASSIGNED = "none"
+# The stages with an approved plan to judge a unit against.
+_WITH_STATUSES = (
+    Stage.APPROVED,
+    Stage.IN_PROGRESS,
+    Stage.COMPLETE,
+    Stage.QA_REVIEW,
+    Stage.READY_TO_LEASE,
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +59,27 @@ class UnitRow:
     pm_name: str | None
     risks: list[str]
     needs_people: bool
+    statuses: tuple[Status, Status, Status] | None  # unit, timeline, budget
+
+    @property
+    def chips(self) -> list[tuple[str, StatusLabel]]:
+        if self.statuses is None:
+            return []
+        unit, timeline, budget = self.statuses
+        return [
+            ("Unit", status_label(unit)),
+            ("Timeline", status_label(timeline)),
+            ("Budget", status_label(budget, budget=True)),
+        ]
+
+
+def _statuses(
+    s: Session, unit: Unit, today: date, settings: Settings
+) -> tuple[Status, Status, Status] | None:
+    if unit.stage not in _WITH_STATUSES:
+        return None
+    overview = unit_overview(s, unit, today=today, settings=settings)
+    return overview.unit, overview.timeline, overview.budget
 
 
 @router.get("/")
@@ -65,7 +99,8 @@ def dashboard(
         raise ValueError("Unknown stage filter")
     settings = request.app.state.settings
     units = visible_units(s, user)
-    facts = portfolio_facts(s, local_today(settings), settings, units)
+    today = local_today(settings)
+    facts = portfolio_facts(s, today, settings, units)
     risks = {u["code"]: list(u["reasons"]) for u in facts["at_risk_units"]}
     admin = has_role(user, "admin")
     short: set[str] = set()  # ids of the units that need people: an admin's job to fill
@@ -99,6 +134,7 @@ def dashboard(
             if u.stage == "in_progress"
             else [],
             needs_people=u.id in short,
+            statuses=_statuses(s, u, today, settings),
         )
         for u in chunk
     ]

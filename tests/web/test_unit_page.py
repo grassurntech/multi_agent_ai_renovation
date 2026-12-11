@@ -38,6 +38,7 @@ from reno_agents.services.assignment import set_people
 from reno_agents.timeutil import local_today
 
 SECTIONS = (
+    "overview",
     "media",
     "issues",
     "plan",

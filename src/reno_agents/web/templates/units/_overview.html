@@ -1,0 +1,46 @@
+<section class="unit-section overview" id="sec-overview" aria-labelledby="h-overview">
+  <h2 id="h-overview" class="visually-hidden">Overview</h2>
+  <dl class="overview-dates">
+    {% for d in ov.dates %}
+    <div><dt>{{ d.name }}</dt><dd>{{ d.value }}{% if d.set_here %} <a href="#overview-dates-form">Set it</a>{% endif %}</dd></div>
+    {% endfor %}
+  </dl>
+  <div class="status-grid">
+    {% for card in ov.cards %}
+    <article class="card status-card" data-status="{{ card.key }}" aria-labelledby="h-status-{{ card.key }}">
+      <h3 id="h-status-{{ card.key }}">{{ card.title }}</h3>
+      <p class="status-level status-{{ card.level }}">{{ card.label }}</p>
+      {% if card.reasons %}
+      <ul class="status-reasons">
+        {% for reason in card.reasons %}
+        <li>{{ reason.text }}{% if reason.screen_only %} <span class="muted small">On screen only, no email</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% for line in card.lines %}
+      <p>{{ line }}</p>
+      {% endfor %}
+      {% if card.figures %}
+      <dl class="status-figures">
+        {% for name, value in card.figures %}
+        <div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+        {% endfor %}
+      </dl>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  <ol class="milestones" aria-label="Milestones">
+    {% for m in ov.milestones %}
+    <li class="milestone{% if m.done %} is-done{% endif %}{% if m.is_next %} is-next{% endif %}"{% if m.is_next %} aria-current="step"{% endif %}>
+      <span class="milestone-name">{{ m.name }}{% if m.is_next %} <span class="tag">Next</span>{% endif %}</span>
+      {% if m.actual %}<span class="milestone-date">{{ m.actual }}</span>{% endif %}
+      {% if m.planned %}<span class="milestone-planned">{{ m.planned }}</span>{% endif %}
+      {% if m.difference %}<span class="milestone-planned">{{ m.difference }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% if ov.can_set_ready_by or ov.can_set_move_in %}
+  {% include "units/_dates_form.html" %}
+  {% endif %}
+</section>
