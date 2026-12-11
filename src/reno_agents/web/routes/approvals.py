@@ -24,7 +24,7 @@ from starlette.responses import RedirectResponse, Response
 from reno_agents.calc.costing import over_budget
 from reno_agents.config import Settings
 from reno_agents.db.models import Approval, Commission, PurchaseOrder, Unit, User, Vendor
-from reno_agents.services.commissions import budget_change, decide_commission
+from reno_agents.services.commissions import QuoteChanged, budget_change, decide_commission
 from reno_agents.services.coordination import decide_change_request
 from reno_agents.services.planning import NOTE_MAX, clean_text, decide_am_approval
 from reno_agents.services.reference_admin import active_reference
@@ -46,6 +46,14 @@ CHANGED_SINCE_SEEN = (
 
 def _money(amount: Any) -> str:
     return f"{amount:,.2f}"
+
+
+def _seen_amount(seen: str) -> Decimal | None:
+    """The budget change the page showed, or None for a request that didn't send one."""
+    try:
+        return Decimal(seen) if seen else None
+    except ArithmeticError:
+        raise ValueError("Reload the page and try again.") from None
 
 
 def _budget_effect(change: Decimal, currency: str) -> str:
@@ -89,7 +97,7 @@ def inbox(
             ).all()
         }
         for approval, unit in rows:
-            change = quote_over = quote_effect = vendor_name = ""
+            change = quote_over = quote_effect = vendor_name = seen_effect = ""
             quoted = approval.kind == "commission"
             if quoted and approval.id in quotes:
                 commission, vendor = quotes[approval.id]
@@ -101,7 +109,9 @@ def inbox(
                 old = s.get(Commission, commission.replaces_id) if commission.replaces_id else None
                 if old is not None and old.status == "committed":
                     change += f" · committed now at {_money(old.quote)}"
-                quote_effect = _budget_effect(budget_change(s, commission), settings.currency)
+                effect = budget_change(s, commission)
+                quote_effect = _budget_effect(effect, settings.currency)
+                seen_effect = str(effect)
             elif approval.original_total is not None:
                 change = f"first approved at {_money(approval.original_total)}"
             over = None if quoted else over_budget(approval.total, approval.budget)
@@ -122,7 +132,9 @@ def inbox(
                     "requested_on": approval.created_at.date().isoformat(),
                     "change": change,
                     "over": _money(over) if over is not None else "",
-                    "seen": approval_version(s, approval) if approval.kind == "scope" else "",
+                    "seen": approval_version(s, approval)
+                    if approval.kind == "scope"
+                    else seen_effect,
                     "can_decide": approval.requested_by != user.id,
                 }
             )
@@ -218,9 +230,19 @@ def decide(
             ref=ref,
         )
     elif approval.kind == "commission":
-        decide_commission(
-            s, approval.id, approver_id=user.id, approve=approve, note=text, today=today
-        )
+        try:
+            decide_commission(
+                s,
+                approval.id,
+                approver_id=user.id,
+                approve=approve,
+                note=text,
+                today=today,
+                seen=_seen_amount(seen),
+            )
+        except QuoteChanged as exc:
+            s.rollback()
+            return error_response(request, 409, str(exc))
     else:
         decide_change_request(
             s,

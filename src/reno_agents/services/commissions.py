@@ -55,6 +55,10 @@ class TaskTaken(ValueError):
     """A task already has a vendor (the web answers 409)."""
 
 
+class QuoteChanged(ValueError):
+    """What approving would do to the budget is not what the approver was shown (409)."""
+
+
 # --- what the plan left for a task ---------------------------------------------------------------
 
 
@@ -183,12 +187,15 @@ def decide_commission(
     approve: bool,
     note: str | None,
     today: date,
+    seen: Decimal | None = None,
 ) -> Baseline | None:
     """The asset manager decides a quote over plan. Returns the new baseline, if approved.
 
     Approving commits it and moves the approved budget by ``budget_change``, with the same dates.
     ``PermissionError`` unless an active asset manager who didn't ask for it; ``ValueError`` for
-    approving work to a vendor deactivated while the quote waited.
+    approving work to a vendor deactivated while the quote waited. ``seen`` is the budget change
+    the approver was shown: ``QuoteChanged`` if approving would now do something else, because
+    an invoice was recorded on the version it replaces in the meantime.
     """
     approver = s.get(User, approver_id) if isinstance(approver_id, str) else None
     if not holds(approver, ASSET_MANAGER):
@@ -211,6 +218,10 @@ def decide_commission(
             raise ValueError(f"{vendor.name} is deactivated. Send the quote back instead.")
         base = _replaced(s, commission)
         change = budget_change(s, commission)
+        if seen is not None and change != seen:
+            raise QuoteChanged(
+                "The figures changed since this page was shown. Reload to check them."
+            )
         kept = _ZERO if base is None else _kept_raise(s, base, _dropped(s, base, commission))
         commission.budget_raise = _over_plan(commission)
         commission.status = "committed"
@@ -464,8 +475,17 @@ def _create(
     s.flush()
     if new.status == "committed" and base is not None:
         kept = _kept_raise(s, base, _dropped(s, base, new))
-        # Without the asset manager the budget can go down, never up.
-        new.budget_raise = min(_over_plan(new), max(base.budget_raise - kept, _ZERO))
+        # Without the asset manager the budget can go down, never up, and not below what was
+        # already spent above plan on the work that stays.
+        carried = _carried_lines(s, base, new)
+        paid = s.scalars(
+            select(CostEntry.amount).where(
+                CostEntry.commission_id == base.id, CostEntry.scope_line_id.in_(carried)
+            )
+        )
+        spent_over = max(sum(paid, _ZERO) - new.plan_cost, _ZERO)
+        cap = max(base.budget_raise - kept, _ZERO)
+        new.budget_raise = to_money(min(cap, max(_over_plan(new), spent_over)))
         change = new.budget_raise + kept - base.budget_raise
         base.budget_raise = kept
         _supersede(s, base, new)
@@ -501,6 +521,13 @@ def _over_plan(commission: Commission) -> Decimal:
     return to_money(max(commission.quote - commission.plan_cost, _ZERO))
 
 
+def _carried_lines(s: Session, old: Commission, new: Commission) -> set[str]:
+    """The lines whose invoices go with ``old``'s successor: those of tasks it keeps and of
+    planned work, but not of rework it adds."""
+    was = {t.id for t in tasks_of(s, old.id)}
+    return {t.scope_line_id for t in tasks_of(s, new.id) if t.id in was or not t.rework}
+
+
 def _dropped(s: Session, old: Commission, new: Commission) -> list[Task]:
     staying = {t.id for t in tasks_of(s, new.id)}
     return [t for t in tasks_of(s, old.id) if t.id not in staying]
@@ -533,11 +560,11 @@ def _replaced(s: Session, commission: Commission) -> Commission | None:
 def _supersede(s: Session, old: Commission, new: Commission) -> None:
     """``new`` takes over from ``old``, with the invoices for the work it still covers.
 
-    A line covered only by rework doesn't count: what was invoiced there paid for the planned
+    A line covered only by new rework doesn't count: what was invoiced there paid for the planned
     work, which stays spent.
     """
+    lines = _carried_lines(s, old, new)
     old.status = "superseded"
-    lines = {t.scope_line_id for t in tasks_of(s, new.id) if not t.rework}
     for entry in s.scalars(select(CostEntry).where(CostEntry.commission_id == old.id)):
         if entry.scope_line_id in lines:
             entry.commission_id = new.id
