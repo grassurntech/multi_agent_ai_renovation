@@ -301,11 +301,11 @@ def vendor_parts(s: Session, unit_id: str) -> dict[str, Decimal]:
     With a vendor committed: its share of the quote, or its invoices where higher, plus anything
     spent with vendors the work was taken from. Without one: the plan, or what was spent.
     """
+    rows = list(s.scalars(select(Commission).where(Commission.unit_id == unit_id)))
+    if not rows:  # most units: one query, whatever lists them
+        return {}
     shares: dict[str, Decimal] = {}
-    committed = select(Commission).where(
-        Commission.unit_id == unit_id, Commission.status == "committed"
-    )
-    for commission in s.scalars(committed):
+    for commission in (c for c in rows if c.status == "committed"):
         for line_id, share in line_shares(s, commission).items():
             shares[line_id] = shares.get(line_id, _ZERO) + share
     current: dict[str, Decimal] = {}

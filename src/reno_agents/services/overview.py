@@ -70,8 +70,63 @@ class Overview:
     milestones: tuple[Milestone, ...]
 
 
+@dataclass(frozen=True)
+class _Standing:
+    """The three statuses and the facts they were judged from."""
+
+    unit: Status
+    timeline: Status
+    budget: Status
+    baseline: Baseline | None
+    tasks: Sequence[Task]
+    blocked: int
+    spent: Decimal
+    projected_spend: Decimal
+    finish: date | None
+    finish_unavailable: bool
+
+
 def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) -> Overview:
     """The overview of ``unit`` as of ``today``. Never raises for a unit with half its facts."""
+    now = _standing(s, unit, today=today, settings=settings)
+    approved = None if now.baseline is None else to_money(now.baseline.approved_budget)
+    return Overview(
+        unit=now.unit,
+        timeline=now.timeline,
+        budget=now.budget,
+        tasks_done=sum(t.status == "done" for t in now.tasks),
+        tasks_total=len(now.tasks),
+        blocked=now.blocked,
+        planned_finish=None if now.baseline is None else now.baseline.planned_finish,
+        projected_finish=now.finish,
+        finish_unavailable=now.finish_unavailable,
+        ready_by=unit.ready_by,
+        move_in_on=unit.move_in_on,
+        leased_on=unit.leased_on,
+        money=MoneyFacts(
+            budget=unit.budget,
+            approved=approved,
+            committed=committed_total(s, unit.id),
+            invoiced=now.spent,
+            balance=None if approved is None else approved - now.spent,
+            projected=now.projected_spend,
+            committed_label=COMMITTED_LABEL,
+            plan_total=None if now.baseline is not None else _plan_total(s, unit.id),
+            over_quote=total_over_quote(s, unit.id),
+        ),
+        milestones=_milestones(s, unit, now.baseline, settings),
+    )
+
+
+def unit_statuses(
+    s: Session, unit: Unit, *, today: date, settings: Settings
+) -> tuple[Status, Status, Status]:
+    """The unit, timeline and budget statuses alone, for a list of units."""
+    now = _standing(s, unit, today=today, settings=settings)
+    return now.unit, now.timeline, now.budget
+
+
+def _standing(s: Session, unit: Unit, *, today: date, settings: Settings) -> _Standing:
     stage = Stage(unit.stage)
     work_complete = stage in _WORK_COMPLETE
     baseline = latest_baseline(s, unit.id)
@@ -114,7 +169,7 @@ def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) ->
         handover: date | None = today
     else:
         handover = None if finish is None else max(finish, today)
-    return Overview(
+    return _Standing(
         unit=unit_status(escalations, blocked=len(blocked)),
         timeline=timeline_status(
             escalations,
@@ -125,27 +180,13 @@ def unit_overview(s: Session, unit: Unit, *, today: date, settings: Settings) ->
             ready=stage is Stage.READY_TO_LEASE,
         ),
         budget=budget_status(escalations, approved=approved, projected=projected_spend),
-        tasks_done=sum(t.status == "done" for t in tasks),
-        tasks_total=len(tasks),
+        baseline=baseline,
+        tasks=tasks,
         blocked=len(blocked),
-        planned_finish=None if baseline is None else baseline.planned_finish,
-        projected_finish=finish,
+        spent=spent,
+        projected_spend=projected_spend,
+        finish=finish,
         finish_unavailable=finish_unavailable,
-        ready_by=unit.ready_by,
-        move_in_on=unit.move_in_on,
-        leased_on=unit.leased_on,
-        money=MoneyFacts(
-            budget=unit.budget,
-            approved=approved,
-            committed=committed_total(s, unit.id),
-            invoiced=spent,
-            balance=None if approved is None else approved - spent,
-            projected=projected_spend,
-            committed_label=COMMITTED_LABEL,
-            plan_total=None if baseline is not None else _plan_total(s, unit.id),
-            over_quote=total_over_quote(s, unit.id),
-        ),
-        milestones=_milestones(s, unit, baseline, settings),
     )
 
 
