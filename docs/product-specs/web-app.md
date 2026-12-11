@@ -16,7 +16,7 @@ limited to the units that are theirs.
 | New unit | PM, admin | Create a unit; also offered on the dashboard and the upload page |
 | Upload | Unit's inspector or PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed; one button at a time (Upload, then Assess the unit); "Not being renovated"; the PM may set a unit budget |
 | Issue review | Unit's inspector or PM | Edit, add, remove issues; yellow boxes on evidence; "Not being renovated" (rooms, categories, a note) and "Left out"; mark a photo on a hand-added issue; queue the Assessor or Planner |
-| Plan | Unit's PM edits and submits; asset manager edits a scope waiting for them; admin may view | Tiers side by side; include or drop lines; edit any field of a line; add lines and delete hand-added ones; set the unit budget; submit |
+| Plan | Unit's PM edits and submits; asset manager edits a scope waiting for them; admin may view | Tier columns or a list, grouped and sorted; a budget bar; include or drop lines; edit any field of a line; add lines and delete hand-added ones; set the unit budget; submit |
 | Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from |
 | Approvals inbox | Asset manager, PM | Decide scopes, change requests and vendor quotes over plan (each says what approving does to the budget); sign draft POs |
 | Purchase order | Unit's PM signs; asset manager and admin may view | Sign, record delivery date, download PDF |
@@ -34,9 +34,16 @@ limited to the units that are theirs.
   action is refused with "reload" and nothing is written. On the plan page this includes anything
   saved from another tab, and an asset manager's decision on a scope edited since their page
   showed it.
+- The plan reads as three tier columns or as a list, grouped by tier or room and sorted by room,
+  priority, total or what needs attention. The choice is in the page address and remembered per
+  browser.
+- A budget bar shows the included total by tier against the unit budget and the company limit,
+  and turns red once it is over either.
 - Include ticks are saved as they are made; other changes to a line with its **Save line** button.
-  A form that doesn't validate saves nothing and says why. Submit waits for a save still on its
-  way. A tick that never reaches the server is not reported (TD-030).
+  A form that doesn't validate saves nothing and says why. Whatever is sent while a save is on its
+  way (Submit, a view change, another save) waits for it, and isn't sent if the save fails. In the
+  list, or grouped by room, saving a line reloads the page at that line. Leaving by a link can
+  still lose a tick that hasn't saved (TD-030).
 - A line is **install only** (we order the item or estimate its materials; labor is rate ×
   quantity, at the company rate unless one is typed) or **supply and install** (one price, no
   purchase order).
@@ -49,8 +56,8 @@ limited to the units that are theirs.
 - The unit budget is optional and only tightens approval: a scope is approved automatically only
   at or under both the budget and the company limit. Once the scope has been submitted the PM can
   only lower it, or set one where there was none; an asset manager deciding it can change it;
-  after approval nobody can. A change
-  request goes to the asset manager whenever the unit's total with it would be over budget.
+  after approval nobody can. A change request goes to the asset manager whenever the unit's
+  total with it would be over budget.
 - Sending a file again with a room fills in a missing room; it never replaces one.
 - Uploads stop at the per-phase limit and once a unit is Ready to lease.
 - Work can't be marked complete while a room with approved scope has no after photo, or before
