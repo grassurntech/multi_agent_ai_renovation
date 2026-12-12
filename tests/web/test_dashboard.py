@@ -32,7 +32,7 @@ def stage_counts(html: str) -> dict[str, int]:
 
 # 100 units in progress take 1,007 queries today (TD-041): a ceiling that catches a per-row
 # regression without timing the runner. Lower it when the row statuses share the portfolio pass.
-QUERY_BUDGET = 1_100
+QUERY_BUDGET = 1_050
 
 
 def listed_codes(html: str) -> list[str]:
