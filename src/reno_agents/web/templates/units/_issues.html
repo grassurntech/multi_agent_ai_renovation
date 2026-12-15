@@ -18,7 +18,7 @@
             <span class="muted small">{{ issue.source }}, {{ issue.confidence }} sure</span>
           </td>
           <td data-label="Severity">{{ issue.severity }}</td>
-          <td data-label="Evidence">{% for ev in issue.evidence %}<a href="{{ evidence_url(unit.id, ev.media_id, "unit", ev.fragment) }}">{{ ev.text }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>
+          <td data-label="Evidence">{% for ev in issue.evidence %}<a href="{{ evidence_url(unit.id, ev.media_id, "unit", ev.fragment, ev=ev.ev) }}">{{ ev.text }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>
         </tr>
         {% endfor %}
       </tbody>

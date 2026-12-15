@@ -31,7 +31,7 @@ from reno_agents.media.intake import DECODE_LOCK
 from reno_agents.media.store import MediaStore
 from reno_agents.services.access import can_see
 from reno_agents.web.deps import DB, has_role, owned, require_roles
-from reno_agents.web.templating import evidence_url, render
+from reno_agents.web.templating import ALL_BOXES, evidence_url, render
 from reno_agents.web.unit_view import stamp
 
 log = logging.getLogger(__name__)
@@ -229,10 +229,25 @@ def picture_url(
     return None if frame_id is None else f"{raw}/frames/{frame_id}"
 
 
+def _photo_boxes(s: Session, unit_id: str, media_id: str) -> list[Box]:
+    """Every box on this photo from the unit's issues that haven't been removed."""
+    rows = s.scalars(
+        select(IssueEvidence)
+        .join(Issue, Issue.id == IssueEvidence.issue_id)
+        .where(
+            IssueEvidence.media_id == media_id,
+            Issue.unit_id == unit_id,
+            Issue.removed.is_(False),
+        )
+        .order_by(IssueEvidence.id)
+    )
+    return [box for row in rows if (box := stored_box(row)) is not None]
+
+
 def _evidence_box(
     s: Session, unit_id: str, media: Media, evidence_id: str
 ) -> tuple[IssueEvidence, Box] | None:
-    """The box of ``evidence_id``, only if it is on this media and its issue is in this unit."""
+    """The box of ``evidence_id``, if it is on this media and its issue is live in this unit."""
     row = s.scalar(
         select(IssueEvidence)
         .join(Issue, Issue.id == IssueEvidence.issue_id)
@@ -240,6 +255,7 @@ def _evidence_box(
             IssueEvidence.id == evidence_id,
             IssueEvidence.media_id == media.id,
             Issue.unit_id == unit_id,
+            Issue.removed.is_(False),
         )
     )
     box = None if row is None else stored_box(row)
@@ -259,7 +275,8 @@ def media_view(
     """One photo or video on a page of the app, with a way back to where the user came from.
 
     ``ev`` names an issue's evidence: its box is drawn on the photo, or on the video frame it was
-    seen in. An ``ev`` that doesn't belong to this unit and media is ignored.
+    seen in. An ``ev`` that doesn't belong to this unit and media is ignored. ``ev=all`` draws
+    every live issue's box on a photo.
     """
     media = owned(s, Media, media_id, access.unit.id)
     _may_see(access, media)
@@ -273,16 +290,18 @@ def media_view(
     src = raw
     if media.kind == "video" and t is not None:
         src = f"{raw}#t={_seconds(t)}"
-    rect, picture, at, play_url = None, None, None, None
-    found = None
-    if ev and not access.leasing_only:  # leasing never sees what was wrong
-        found = _evidence_box(s, access.unit.id, media, ev)
-    if found is not None:
+    rects: list[dict[str, int]] = []
+    picture, at, play_url = None, None, None
+    marked = ev if not access.leasing_only else ""  # leasing never sees what was wrong
+    if marked == ALL_BOXES and media.kind == "photo":
+        rects = [svg_rect(box) for box in _photo_boxes(s, access.unit.id, media.id)]
+        picture = raw
+    elif marked and (found := _evidence_box(s, access.unit.id, media, marked)) is not None:
         row, box = found
         frames = frames_by_time(s, [media.id]) if media.kind == "video" else {}
         picture = picture_url(access.unit.id, media, row.ts_s, frames)
         if picture is not None:
-            rect = svg_rect(box)
+            rects = [svg_rect(box)]
             if media.kind == "video" and row.ts_s is not None:
                 at = _seconds(float(row.ts_s))
                 play_url = evidence_url(access.unit.id, media.id, back, f"#t={at}")
@@ -299,7 +318,7 @@ def media_view(
             "raw_url": raw,
             "back_href": href.format(id=access.unit.id),
             "back_text": text,
-            "rect": rect,
+            "rects": rects,
             "picture": picture,
             "at": at,
             "play_url": play_url,
