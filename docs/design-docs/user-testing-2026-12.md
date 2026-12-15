@@ -1,8 +1,8 @@
 # User testing round 1 (December 2026): how we act on it
 
 **Date:** 2026-12-04
-**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 designed and approved (2026-12-09), its first half (editing, pricing, budget) shipped (2026-12-10, PR #19), its views and budget bar in build; batch 4 [designed](delivery-and-oversight.md), its first two PRs (unit overview; vendors and commissions) shipped (2026-12-11, PRs #27 and #28)
-**Last updated:** 2026-12-10
+**Status:** Batch 1 shipped (2026-12-07, PR #14); batch 2 and its follow-ups shipped (2026-12-08, PR #17); batch 3 shipped (2026-12-10, PRs #19 and #20); batch 4 [designed](delivery-and-oversight.md) and shipped (2026-12-11, PRs #27, #28 and #29)
+**Last updated:** 2026-12-11
 
 ## Why
 
@@ -453,6 +453,8 @@ values shown). Regenerate `docs/generated/db-schema.md`.
 - **Tiers** is today's three columns.
 - **List** is a table, one row per line: included, tier, room, description, quantity, how it's
   supplied, labor rate or price, total, and flags. "Edit line" opens the same panel as in PR 1.
+- As built: in the list, or grouped by room, saving a line reloads the page at that line instead
+  of saving in place, because the line can move and group totals change.
 
 **8. Group and sort**, in both views.
 - **Group by** Tier or Room. A group heading shows its line count and subtotal.

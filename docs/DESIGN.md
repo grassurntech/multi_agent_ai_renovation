@@ -49,7 +49,14 @@ page explains them. Branding is fixed (owner decision): a fork that wants its ow
 - **Forms:** `.field` wraps a `<label>` and `.input` (1 px `#E5E7EB`, focus ring
   `0 0 0 3px rgba(10,10,10,.08)`); `.field-error` for a field's message.
 - **Tables:** `.data-table` inside `.table-wrap` (scrolls sideways on its own, never the page);
-  `.num` cells right-align with tabular figures.
+  `.num` cells right-align with tabular figures. The plan's list adds group heading rows, and puts
+  each row's edit panel in a row beneath it, no wider than the screen.
+- **View controls** (plan): radios and a select in a plain GET form with an **Apply** button, so
+  they work without JavaScript.
+- **Budget bar** (plan, `_budget_bar.html`): SVG with all geometry in attributes (the CSP allows no
+  inline style). Segments High `--teal-deep`, Medium `--teal-mid`, Low `--teal-light`, all
+  `--danger` once over the limit; a dashed mark for the unit budget, a solid one for the company
+  limit. The same figures are written below it, so colour is never the only cue.
 - **Tags and badges:** `.tag`, `.tag.teal`, `.tag.warn`, `.tag.danger`; stage badges are
   `.badge.stage-<stage value>` for every `Stage`.
 - **Alerts:** `.alert` with `.alert-error`, `.alert-warn` (409 "this unit changed"), `.alert-ok`.
