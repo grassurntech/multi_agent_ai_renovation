@@ -1,8 +1,8 @@
 # User Testing Batch 3: The Plan Page Implementation Plan
 
 > **Outcome (2026-12-10):** shipped in PR #19 (line editing, supply and install, labor rates, unit
-> budget) and PR #20 (list view, grouping and sorting, budget bar). Open Lows are TD-030, TD-037 to
-> TD-039 and TD-047.
+> budget) and PR #20 (list view, grouping and sorting, budget bar). Follow-up in PR #31: photo links
+> open with the issue boxes drawn. Open Lows are TD-030, TD-037, TD-038, TD-047 and TD-048.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

@@ -17,13 +17,13 @@ limited to the units that are theirs.
 | Upload | Unit's inspector or PM | Phone first; the room is optional; each file uploads and retries on its own; a file not yet sent can be removed; one button at a time (Upload, then Assess the unit); "Not being renovated"; the PM may set a unit budget |
 | Issue review | Unit's inspector or PM | Edit, add, remove issues; yellow boxes on evidence; "Not being renovated" (rooms, categories, a note) and "Left out"; mark a photo on a hand-added issue; queue the Assessor or Planner |
 | Plan | Unit's PM edits and submits; asset manager edits a scope waiting for them; admin may view | Tier columns or a list, grouped and sorted; a budget bar; include or drop lines; edit any field of a line; add lines and delete hand-added ones; set the unit budget; submit |
-| Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from |
+| Evidence | Whoever may see the file | One photo, or the video at the cited second, with Back to where they came from. An issue's link draws that issue's yellow box; a gallery photo draws every issue's. Removed issues' boxes are never drawn, and leasing never sees any |
 | Approvals inbox | Asset manager, PM | Decide scopes, change requests and vendor quotes over plan (each says what approving does to the budget); sign draft POs |
 | Purchase order | Unit's PM signs; asset manager and admin may view | Sign, record delivery date, download PDF |
 | Tracking | Unit's PM edits | Overview (tasks done and blocked, approved, spent, remaining, planned finish), task status, costs, invoices, installed items, item links, start and complete work; each task's vendor, giving ticked tasks to a vendor at a quote, changing or withdrawing it, vendor invoices, and what each task must wait for ("must finish first") |
 | Vendors | PM, admin | The company vendor list: add and edit (PM, admin), deactivate (admin); admins also get a summary across units and a page per vendor (open, late and blocked tasks, committed, invoiced, over quote) |
 | Change request | Unit's PM | Add scope while in progress, priced either way (below) |
-| QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
+| QA review | Unit's reviewer decides; reviewer or PM re-runs; asset manager may view; admin may read the page only (no PDF or zip) | Verdicts with before/after evidence, pass or fail, PDF and evidence zip |
 | Leasing | Leasing; also PM, asset manager, admin | Ready-to-lease units and their finished-work photos, in Ready and Leased tabs; leasing and admins set the move-in date, mark a unit leased and undo it |
 | Admin | Admin | Users and roles, read-only settings, reference uploads with rollback, email outbox, jobs |
 
