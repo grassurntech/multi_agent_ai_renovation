@@ -165,13 +165,13 @@ def test_pm_who_is_also_qa_reviewer_cannot_decide_own_unit(
         assert report is not None and report.decision == "pending"
 
 
-def test_admin_alone_cannot_open_qa_or_decide(
+def test_admin_alone_reads_qa_but_cannot_decide(
     qa_client: TestClient, qa_factory: sessionmaker[Session], qa_make_user: MakeUser
 ) -> None:
     world = qa_support.make_qa_unit(qa_factory, code="U-QA-D")
     admin = qa_make_user("admin")
     assert login(qa_client, admin.email).status_code == 303
-    assert qa_client.get(f"/units/{world.unit_id}/qa").status_code == 403
+    assert qa_client.get(f"/units/{world.unit_id}/qa").status_code == 200  # read only
     resp = post(
         qa_client,
         f"/units/{world.unit_id}/qa/decide",

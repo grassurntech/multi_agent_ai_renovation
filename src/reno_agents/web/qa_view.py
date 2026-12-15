@@ -36,7 +36,16 @@ from reno_agents.media.intake import normalize_room
 from reno_agents.services.qa_review import REWORK_VERDICTS
 from reno_agents.web.bundle import MediaCsvRow, PoCsvRow, ScopeCsvRow
 from reno_agents.web.pdf import QaPdfLine, QaPdfReport
-from reno_agents.web.unit_view import label, money, number, room_rank, stamp, user_names
+from reno_agents.web.templating import ALL_BOXES
+from reno_agents.web.unit_view import (
+    boxed_media,
+    label,
+    money,
+    number,
+    room_rank,
+    stamp,
+    user_names,
+)
 
 EARLIER_LIMIT = 20  # earlier reports listed under the latest one
 MEDIA_LINKS_PER_SIDE = 6
@@ -64,6 +73,7 @@ class MediaLink:
     media_id: str
     text: str
     fragment: str  # "" or "#t=4.5"
+    ev: str = ""  # the box to draw: an evidence id, ``ALL_BOXES``, or "" for none
 
 
 @dataclass(frozen=True)
@@ -178,16 +188,16 @@ def _kind_label(kind: str) -> str:
     return "Video" if kind == "video" else "Photo"
 
 
-def _links(items: Iterable[tuple[Media, str]]) -> list[MediaLink]:
+def _links(items: Iterable[tuple[Media, str, str]]) -> list[MediaLink]:
     """Numbered links, ``Photo 1``, ``Video 2``, in the order given (capped per side)."""
     out: list[MediaLink] = []
     counts = {"photo": 0, "video": 0}
-    for media, fragment in items:
+    for media, fragment, ev in items:
         counts[media.kind] = counts.get(media.kind, 0) + 1
         text = f"{_kind_label(media.kind)} {counts[media.kind]}"
         if fragment:
             text += f" at {fragment.removeprefix('#t=')} s"
-        out.append(MediaLink(media.id, text, fragment))
+        out.append(MediaLink(media.id, text, fragment, ev))
         if len(out) >= MEDIA_LINKS_PER_SIDE:
             break
     return out
@@ -267,6 +277,7 @@ def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) ->
             if e.media_id in media_by_id:  # only the unit's own media is ever linked
                 evidence.setdefault(e.issue_id, []).append(e)
 
+    boxed = boxed_media(s, unit.id)
     views: list[LineView] = []
     for row in verdict_rows:
         line = lines.get(row["line_id"])
@@ -275,11 +286,23 @@ def report_view(s: Session, unit: Unit, report: QaReport, settings: Settings) ->
         verdict = _str(row.get("verdict"))
         room = _room(line, issues)
         key = _room_key(room)
-        before_items: list[tuple[Media, str]] = [
-            (media_by_id[e.media_id], f"#t={number(e.ts_s)}" if e.ts_s is not None else "")
+        # The line's issue's own evidence, each with that issue's box; without any, the room's
+        # "before" photos with whatever is marked on them. "After" photos have nothing marked.
+        before_items: list[tuple[Media, str, str]] = [
+            (
+                media_by_id[e.media_id],
+                f"#t={number(e.ts_s)}" if e.ts_s is not None else "",
+                e.id if e.box_x1 is not None else "",
+            )
             for e in evidence.get(line.issue_id or "", [])
-        ] or [(m, "") for m in media if m.phase == "before" and _room_key(m.room) == key]
-        after_items = [(m, "") for m in media if m.phase == "after" and _room_key(m.room) == key]
+        ] or [
+            (m, "", ALL_BOXES if m.kind == "photo" and m.id in boxed else "")
+            for m in media
+            if m.phase == "before" and _room_key(m.room) == key
+        ]
+        after_items = [
+            (m, "", "") for m in media if m.phase == "after" and _room_key(m.room) == key
+        ]
         views.append(
             LineView(
                 line_id=line.id,
